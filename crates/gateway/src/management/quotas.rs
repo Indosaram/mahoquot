@@ -191,11 +191,30 @@ pub(crate) async fn reset_quota(
     }
 }
 
+async fn clear_benches(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    let pool = state.pool.load();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    let mut cleared = 0usize;
+    for member in &pool.members {
+        if member.clear_all_quota_benches(now_ms) {
+            cleared += 1;
+        }
+    }
+    response(
+        axum::http::StatusCode::OK,
+        json!({"status": "ok", "cleared_accounts": cleared}),
+    )
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/quota/providers", get(providers))
         .route("/quota/fetch", post(fetch_quota))
         .route("/quota/reset", post(reset_quota))
+        .route("/quota/benches/clear", post(clear_benches))
 }
 
 #[cfg(test)]
