@@ -2441,6 +2441,97 @@ impl AccountMember {
         headers
     }
 
+    /// Clears every bench that gates `model` on this account: the quota
+    /// group's cooldown, the single-model cause and credit bench, the
+    /// account-wide cause, and a timed account-wide cooldown that is still in
+    /// the future. Auth states (`AuthFailed`, `Disabled`) are deliberately
+    /// untouched — a quota probe must not bypass authentication. Returns true
+    /// when any state changed.
+    pub fn clear_model_quota_bench(&self, model: &str, now_unix_ms: i64) -> bool {
+        let mut cleared = false;
+        if let Some(group) = self.quota_group_for(model) {
+            cleared |= self
+                .group_cooldowns
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(group)
+                .is_some();
+        }
+        cleared |= self
+            .bench_kinds
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&model_bench_key(model))
+            .is_some();
+        cleared |= self
+            .credit_benched
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&model_bench_key(model))
+            .is_some();
+        cleared |= self
+            .bench_kinds
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(ACCOUNT_BENCH_SCOPE)
+            .is_some();
+        let stale = match *self.health.read().unwrap_or_else(|p| p.into_inner()) {
+            Health::Cooldown { until_unix_ms } => until_unix_ms > now_unix_ms,
+            _ => false,
+        };
+        if stale {
+            *self.health.write().unwrap_or_else(|p| p.into_inner()) = Health::Available;
+            cleared = true;
+        }
+        cleared
+    }
+
+    /// [`Self::clear_model_quota_bench`] for every group at once, plus the
+    /// account-wide scope. Used by the management surface to clear benches
+    /// without a gateway restart.
+    pub fn clear_all_quota_benches(&self, now_unix_ms: i64) -> bool {
+        let mut cleared = false;
+        {
+            let mut guard = self
+                .group_cooldowns
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if !guard.is_empty() {
+                guard.clear();
+                cleared = true;
+            }
+        }
+        {
+            let mut guard = self
+                .credit_benched
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if !guard.is_empty() {
+                guard.clear();
+                cleared = true;
+            }
+        }
+        {
+            let mut guard = self
+                .bench_kinds
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if !guard.is_empty() {
+                guard.clear();
+                cleared = true;
+            }
+        }
+        let stale = match *self.health.read().unwrap_or_else(|p| p.into_inner()) {
+            Health::Cooldown { until_unix_ms } => until_unix_ms > now_unix_ms,
+            _ => false,
+        };
+        if stale {
+            *self.health.write().unwrap_or_else(|p| p.into_inner()) = Health::Available;
+            cleared = true;
+        }
+        cleared
+    }
+
     /// The benched-group reset (unix secs) for `model`, when this account's
     /// provider meters it in a currently-benched group. Mirrors
     /// `group_available`'s group resolution so exhaustion ETAs and routability

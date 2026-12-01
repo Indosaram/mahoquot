@@ -2568,6 +2568,31 @@ fn cooldown_deadline_ms(now_ms: i64, retry_after_secs: i64) -> i64 {
     now_ms.saturating_add(bounded.saturating_mul(1000))
 }
 
+/// Minimum spacing between exhaustion probes for one canonical model. A
+/// probe forwards the live client request to benched accounts; without
+/// spacing, a busy client would turn every refusal into an upstream attempt.
+const QUOTA_PROBE_INTERVAL_SECS: i64 = 60;
+
+/// True at most once per [`QUOTA_PROBE_INTERVAL_SECS`] per canonical model.
+/// Records the probe time on true, so consecutive refusals stay cheap while
+/// still letting one live request re-validate a bench whose recorded reset
+/// outlived the upstream's own cooldown.
+fn quota_probe_allowed(state: &AppState, canonical_model: Option<&str>) -> bool {
+    let now = now_unix_secs();
+    let key = canonical_model.unwrap_or_default().to_string();
+    let mut probes = state
+        .quota_probes
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let last = probes.get(&key).copied().unwrap_or(i64::MIN);
+    if now.saturating_sub(last) >= QUOTA_PROBE_INTERVAL_SECS {
+        probes.insert(key, now);
+        true
+    } else {
+        false
+    }
+}
+
 /// Parses a Retry-After header value in either RFC 9110 form: an integer
 /// number of seconds, or an HTTP-date. The date form is honoured because an
 /// upstream that sends it expects the account to return at that instant;
@@ -7105,15 +7130,13 @@ pub async fn handle_relay(
             "no permitted accounts/providers available for this API key",
         );
     }
-    let max_attempts = std::cmp::min(eligible.len(), state.max_failover);
+    let mut max_attempts = std::cmp::min(eligible.len(), state.max_failover);
     // While Home is authoritative it owns credential selection, so an empty
     // local pool is not a reason to refuse: dispatch through Home instead.
     let home_authoritative = crate::home::is_home_authoritative() && state.home_client().is_some();
-    let max_attempts = if max_attempts == 0 && home_authoritative {
-        1
-    } else {
-        max_attempts
-    };
+    if max_attempts == 0 && home_authoritative {
+        max_attempts = 1;
+    }
     if max_attempts == 0 {
         let model = plan.model.as_deref().unwrap_or_default();
         if !pool.members.is_empty()
@@ -7130,9 +7153,41 @@ pub async fn handle_relay(
         let canonical_model = route
             .as_ref()
             .map(|r| r.canonical_model.as_str())
-            .or(plan.model.as_deref());
-        if earliest_exhaustion_reset_unix_secs(&pool, canonical_model).is_some() {
-            return exhaustion_failure_response(&pool, canonical_model);
+            .or(plan.model.as_deref())
+            .map(str::to_string);
+        if earliest_exhaustion_reset_unix_secs(&pool, canonical_model.as_deref()).is_some() {
+            // Every account that can serve the model is benched on a recorded
+            // reset. Upstream clears its own cooldowns dynamically, so the
+            // recorded deadline can outlive the real limit, and a benched
+            // account never sees the traffic that would clear it. Let one
+            // request through per interval as a live probe: success releases
+            // the bench via record_ok, failure re-benches through the normal
+            // outcome path.
+            if quota_probe_allowed(&state, canonical_model.as_deref()) {
+                let probe_now_ms = now_unix_secs().saturating_mul(1000);
+                for member in &pool.members {
+                    member.clear_model_quota_bench(
+                        canonical_model.as_deref().unwrap_or_default(),
+                        probe_now_ms,
+                    );
+                }
+                state.scheduler.reconcile(&pool.members);
+                eligible = eligible_indices(
+                    &pool,
+                    route.as_ref(),
+                    plan.model.as_deref(),
+                    probe_now_ms,
+                    binding.as_ref(),
+                    scoped_key.as_deref(),
+                    &state,
+                );
+                max_attempts = std::cmp::min(eligible.len(), state.max_failover);
+                if max_attempts == 0 {
+                    return exhaustion_failure_response(&pool, canonical_model.as_deref());
+                }
+            } else {
+                return exhaustion_failure_response(&pool, canonical_model.as_deref());
+            }
         }
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -9566,6 +9621,35 @@ mod routing_tests {
         let text = read_body(exhaustion_failure_response(&pool, Some(model))).await;
         assert!(text.contains("temporarily rate-limited"), "{text}");
         assert!(!text.contains("daily-exhausted"), "{text}");
+
+        let _ = std::fs::remove_dir_all(auth_dir);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_model_bench_releases_the_exhaustion_refusal() {
+        let (state, auth_dir) = state_with_credentials(
+            "bench-clear",
+            &[("generic-cline.json", cline_credential("cline-bc"))],
+        );
+        let pool = state.pool.load_full();
+
+        let model = "z-ai/glm-5.3-flash";
+        let until = (now_unix_secs() + 120) * 1000;
+        let member = pool.members[0].clone();
+        bench_exhausted_quota(
+            &member,
+            Some(model),
+            until,
+            crate::account::BenchKind::RateLimited,
+        );
+        assert!(earliest_exhaustion_reset_unix_secs(&pool, Some(model)).is_some());
+
+        member.clear_model_quota_bench(model, now_unix_secs() * 1000);
+        assert_eq!(
+            earliest_exhaustion_reset_unix_secs(&pool, Some(model)),
+            None,
+            "a cleared bench must stop refusing the model"
+        );
 
         let _ = std::fs::remove_dir_all(auth_dir);
     }

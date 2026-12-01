@@ -942,6 +942,11 @@ pub struct AppState {
     pub refreshed: AtomicU64,
     pub max_failover: usize,
     pub model_restrictions: AtomicBool,
+    /// Last exhaustion probe per canonical model (unix ms): when every
+    /// account that can serve a model is benched on a recorded reset, one
+    /// live request per interval is allowed through to re-validate the bench
+    /// instead of refusing until the deadline.
+    pub quota_probes: Arc<std::sync::Mutex<std::collections::HashMap<String, i64>>>,
     pub settings: Arc<SettingsStore>,
     pub scheduler: crate::scheduler::SchedulerRegistry,
     pub claude_reset_order: crate::claude_reset_order::ClaudeResetOrder,
@@ -1360,6 +1365,7 @@ impl AppState {
                 config.max_failover
             },
             model_restrictions: AtomicBool::new(false),
+            quota_probes: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             devin_cache: Arc::new(crate::devin_catalog::DevinDiscoveryCache::new()),
             finalizer_notifiers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             outcome_recordings_in_flight: Arc::new(tokio::sync::watch::channel(0).0),
