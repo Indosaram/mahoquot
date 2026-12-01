@@ -8086,6 +8086,32 @@ pub async fn handle_relay(
                                 continue;
                             }
                             if stream_status == 400 || stream_status == 404 {
+                                let body_snippet = String::from_utf8_lossy(&stream_body);
+                                let body_snippet = body_snippet
+                                    .chars()
+                                    .take(512)
+                                    .collect::<String>()
+                                    .replace('\n', "\\n")
+                                    .replace('\r', "\\r");
+                                let target_snippet = String::from_utf8_lossy(&target_body);
+                                let target_snippet = target_snippet
+                                    .chars()
+                                    .take(4000)
+                                    .collect::<String>()
+                                    .replace('\n', "\\n")
+                                    .replace('\r', "\\r");
+                                tracing::warn!(
+                                    event = "kiro_upstream_client_error",
+                                    account = %member.id(),
+                                    model = ?plan.model,
+                                    status = stream_status,
+                                    bytes_in = plan.original_body.len(),
+                                    bytes_out = stream_body.len(),
+                                    content_type = "application/json",
+                                    body = %body_snippet,
+                                    target_body_prefix = %target_snippet,
+                                    "Kiro upstream returned 4xx; captured body snippet for diagnosis"
+                                );
                                 return body_response(
                                     stream_failure.status,
                                     Some("application/json"),
@@ -8575,6 +8601,35 @@ pub async fn handle_relay(
                 failure.status,
                 failure.content_type.as_deref(),
                 failure.body,
+            );
+        }
+
+        if member.kind() == crate::account::ProviderKind::Kiro && (400..500).contains(&status_code) {
+            let body_snippet = String::from_utf8_lossy(&failure.body);
+            let body_snippet = body_snippet
+                .chars()
+                .take(512)
+                .collect::<String>()
+                .replace('\n', "\\n")
+                .replace('\r', "\\r");
+            let target_snippet = String::from_utf8_lossy(&target_body);
+            let target_snippet = target_snippet
+                .chars()
+                .take(4000)
+                .collect::<String>()
+                .replace('\n', "\\n")
+                .replace('\r', "\\r");
+            tracing::warn!(
+                event = "kiro_upstream_client_error",
+                account = %member.id(),
+                model = ?plan.model,
+                status = status_code,
+                bytes_in = plan.original_body.len(),
+                bytes_out = failure.body.len(),
+                content_type = ?failure.content_type,
+                body = %body_snippet,
+                target_body_prefix = %target_snippet,
+                "Kiro upstream returned 4xx; captured body snippet for diagnosis"
             );
         }
 

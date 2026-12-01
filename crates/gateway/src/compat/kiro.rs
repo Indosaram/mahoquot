@@ -148,7 +148,7 @@ pub fn openai_to_kiro_with_profile_and_session(
                     .get("parameters")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                sanitize_schema(&mut schema);
+                sanitize_tool_schema(&mut schema);
                 json!({
                     "toolSpecification": {
                         "name": function["name"],
@@ -259,11 +259,7 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                     "summary": [],
                     "encrypted_content": encrypted,
                 }));
-            } else if message
-                .get("reasoning_redacted")
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            } else if message.get("reasoning_redacted").and_then(Value::as_bool) == Some(true) {
                 if let Some(sig) = message
                     .get("reasoning_signature")
                     .or_else(|| message.get("signature"))
@@ -360,6 +356,12 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
     if input.is_empty() {
         return Err("messages contain no user turn".to_string());
     }
+    if !system.is_empty() {
+        // This account class rejects `instructions` with
+        // `400 systemPrompt field is not enabled for this user`, so system text
+        // rides inside the leading user turn exactly as the chat path does.
+        merge_system_into_input(&mut input, &system.join("\n\n"));
+    }
 
     let mut payload = json!({
         "model": model,
@@ -371,11 +373,6 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
             "kiro:conversation_id": stable_kiro_conversation_id(session_id),
         },
     });
-    if !system.is_empty() {
-        payload["instructions"] = Value::String(system.join("
-
-"));
-    }
     if let Some(tools) = body.get("tools").and_then(Value::as_array) {
         let converted: Vec<Value> = tools
             .iter()
@@ -390,7 +387,7 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                     .or_else(|| function.get("input_schema"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                sanitize_schema(&mut schema);
+                sanitize_tool_schema(&mut schema);
                 Some(json!({
                     "type": "function",
                     "name": name,
@@ -522,7 +519,8 @@ fn documents_content(value: &Value) -> Vec<Value> {
                             .map(|b64| format!("data:{media};base64,{b64}")),
                         Some("text") => source.get("data").and_then(Value::as_str).map(|txt| {
                             use base64::Engine as _;
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(txt.as_bytes());
+                            let b64 =
+                                base64::engine::general_purpose::STANDARD.encode(txt.as_bytes());
                             format!("data:{media};base64,{b64}")
                         }),
                         _ => None,
@@ -627,19 +625,194 @@ fn images_content(value: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Kiro validates tool input schemas against draft 2020-12 and answers
+/// `400 Improperly formed request` for anything outside its subset. The root
+/// must be an object schema; a root-level `array` is refused outright (nested
+/// arrays are fine), so a non-object root degrades to a permissive object.
+fn sanitize_tool_schema(schema: &mut Value) {
+    if schema.is_object() {
+        sanitize_schema(schema);
+        if schema.get("type").and_then(Value::as_str) == Some("object") {
+            return;
+        }
+    }
+    *schema = json!({"type": "object", "properties": {}});
+}
+
+/// Prepends system text to the first user turn of a Responses `input` array.
+fn merge_system_into_input(input: &mut [Value], system: &str) {
+    if system.is_empty() {
+        return;
+    }
+    let Some(first_user) = input.iter_mut().find(|entry| {
+        entry.get("type").is_none() && entry.get("role").and_then(Value::as_str) == Some("user")
+    }) else {
+        return;
+    };
+    match first_user.get_mut("content") {
+        Some(Value::String(text)) => {
+            *text = if text.is_empty() {
+                system.to_string()
+            } else {
+                format!("{system}\n\n{text}")
+            };
+        }
+        Some(Value::Array(parts)) => {
+            parts.insert(0, json!({"type": "input_text", "text": system}));
+        }
+        _ => {
+            first_user["content"] = json!(system);
+        }
+    }
+}
+
+/// Only member schemas recurse. The `properties` container is a name-to-schema
+/// map, not a schema: handing it to `sanitize_schema` made a property literally
+/// named `type`/`items`/`properties` be read as a schema keyword, after which
+/// the container gained an injected `"type"` member that draft 2020-12 rejects
+/// (this is the real shape of the `todo` tool and the reported 400). DROP_KEYS
+/// also never runs on the container, so a property named `title`, `format` or
+/// `default` survives instead of being silently deleted from the user schema.
 fn sanitize_schema(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            map.remove("additionalProperties");
-            if map
+            // Kiro rejects these keywords with "Improperly formed request".
+            const DROP_KEYS: &[&str] = &[
+                "additionalProperties",
+                "$schema",
+                "$id",
+                "$ref",
+                "$defs",
+                "definitions",
+                "title",
+                "examples",
+                "default",
+                "pattern",
+                "format",
+                "minLength",
+                "maxLength",
+                "minimum",
+                "maximum",
+                "exclusiveMinimum",
+                "exclusiveMaximum",
+                "minItems",
+                "maxItems",
+                "uniqueItems",
+                "minProperties",
+                "maxProperties",
+                "patternProperties",
+                "const",
+                "if",
+                "then",
+                "else",
+                "not",
+                "dependentRequired",
+                "dependentSchemas",
+            ];
+            for key in DROP_KEYS {
+                map.remove(*key);
+            }
+
+            // Kiro rejects required/properties when they are present but not the
+            // expected array/object shape.
+            if !matches!(map.get("required"), Some(Value::Array(_))) {
+                map.remove("required");
+            } else if map
                 .get("required")
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
             {
                 map.remove("required");
             }
-            for child in map.values_mut() {
-                sanitize_schema(child);
+            if !matches!(map.get("properties"), Some(Value::Object(_))) {
+                map.remove("properties");
+            }
+            if !matches!(map.get("items"), Some(Value::Object(_) | Value::Array(_))) {
+                map.remove("items");
+            }
+
+            // Property values are schemas; a string or number where a schema
+            // belongs is invalid and cannot be repaired, so it is dropped.
+            if let Some(Value::Object(props)) = map.get_mut("properties") {
+                let invalid: Vec<String> = props
+                    .iter()
+                    .filter(|(_, value)| !value.is_object())
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in invalid {
+                    props.remove(&name);
+                }
+                for value in props.values_mut() {
+                    sanitize_schema(value);
+                }
+            }
+
+            // Kiro's tool schema parser rejects union combinators. Flatten a
+            // single-variant combinator; otherwise degrade to a permissive object.
+            for combiner in ["oneOf", "anyOf", "allOf"] {
+                if let Some(Value::Array(mut variants)) = map.remove(combiner) {
+                    variants.retain(|v| v.is_object());
+                    if variants.len() == 1 {
+                        if let Value::Object(variant_obj) = variants.remove(0) {
+                            for (k, v) in variant_obj {
+                                map.entry(k).or_insert(v);
+                            }
+                        }
+                    } else {
+                        // Keep description, drop the invalid combinator shape.
+                        map.entry("type".to_string())
+                            .or_insert(Value::String("object".to_string()));
+                    }
+                }
+            }
+
+            // A declared type must be a string; malformed values become "object".
+            match map.get("type") {
+                Some(Value::String(_)) => {}
+                Some(_) => {
+                    map.insert("type".to_string(), Value::String("object".to_string()));
+                }
+                None => {
+                    // If the node looks like a schema but lacks type, infer a safe one.
+                    if map.contains_key("properties")
+                        || map.contains_key("required")
+                        || map.contains_key("additionalProperties")
+                    {
+                        map.insert("type".to_string(), Value::String("object".to_string()));
+                    } else if map.contains_key("items") {
+                        map.insert("type".to_string(), Value::String("array".to_string()));
+                    }
+                }
+            }
+
+            // Ensure object schemas have a properties map (Kiro expects it).
+            if map.get("type").and_then(Value::as_str) == Some("object")
+                && !map.contains_key("properties")
+            {
+                map.insert("properties".to_string(), Value::Object(Map::new()));
+            }
+            // If required names are not in properties, drop them.
+            if let (Some(Value::Array(required)), Some(Value::Object(props))) =
+                (map.get("required").cloned(), map.get("properties"))
+            {
+                let filtered: Vec<Value> = required
+                    .into_iter()
+                    .filter(|r| r.as_str().is_some_and(|name| props.contains_key(name)))
+                    .collect();
+                if filtered.is_empty() {
+                    map.remove("required");
+                } else {
+                    map.insert("required".to_string(), Value::Array(filtered));
+                }
+            }
+
+            match map.get_mut("items") {
+                Some(Value::Object(_)) => {
+                    let items = map.get_mut("items").expect("checked above");
+                    sanitize_schema(items);
+                }
+                Some(Value::Array(variants)) => variants.iter_mut().for_each(sanitize_schema),
+                _ => {}
             }
         }
         Value::Array(values) => values.iter_mut().for_each(sanitize_schema),
@@ -1063,7 +1236,10 @@ impl KiroResponsesDecoder {
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
-        let event_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match event_type {
             "kiro:keep_alive" => {}
             "response.created" => {
@@ -1196,10 +1372,9 @@ impl KiroResponsesDecoder {
                     .and_then(Value::as_str)
                     .and_then(|id| self.tool_indices.get(id).copied())
                     .or(self.last_tool_index);
-                if let (Some(output_index), Some(delta)) = (
-                    output_index,
-                    value.get("delta").and_then(Value::as_str),
-                ) {
+                if let (Some(output_index), Some(delta)) =
+                    (output_index, value.get("delta").and_then(Value::as_str))
+                {
                     if !delta.is_empty() {
                         self.argued_tools.insert(output_index);
                         out.push(CodexEvent::ToolArgsDelta {
@@ -1338,8 +1513,14 @@ impl KiroResponsesDecoder {
 
 fn encode_kiro_redacted_reasoning_envelope(raw: &str) -> String {
     if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-        if parsed.get("redactedContent").and_then(Value::as_str).is_some()
-            || parsed.pointer("/reasoningText/text").and_then(Value::as_str).is_some()
+        if parsed
+            .get("redactedContent")
+            .and_then(Value::as_str)
+            .is_some()
+            || parsed
+                .pointer("/reasoningText/text")
+                .and_then(Value::as_str)
+                .is_some()
         {
             return raw.to_string();
         }
@@ -2053,5 +2234,290 @@ mod tests {
         assert!(events.iter().any(
             |event| matches!(event, CodexEvent::ToolArgsDelta { delta, .. } if delta.contains("ls"))
         ));
+    }
+
+    #[test]
+    fn sanitize_schema_drops_keywords_and_flattens_unions_for_kiro() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "do_thing",
+                    "description": "d",
+                    "parameters": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "a": {
+                                "oneOf": [
+                                    {"type":"string","format":"date-time","pattern":"^x"},
+                                    {"type":"number"}
+                                ]
+                            },
+                            "b": {
+                                "type": "object",
+                                "properties": {"x": {"type":"string","minLength":1}},
+                                "required": [],
+                                "additionalProperties": false
+                            },
+                            "c": {
+                                "anyOf": [{"type":"string"}]
+                            }
+                        },
+                        "required": ["a", "ghost"]
+                    }
+                }
+            }]
+        }))
+        .expect("translation");
+
+        let schema = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"];
+        assert!(schema.get("additionalProperties").is_none());
+        // required kept only for properties that exist
+        let req = schema["required"].as_array().expect("required array");
+        assert_eq!(req, &vec![json!("a")]);
+
+        let props = schema["properties"].as_object().expect("props");
+        // oneOf with >1 variants degraded to object, no combinator key
+        let a = &props["a"];
+        assert!(a.get("oneOf").is_none());
+        assert!(a.get("anyOf").is_none());
+        assert!(a.get("format").is_none());
+        assert!(a.get("pattern").is_none());
+        assert_eq!(a.get("type").and_then(Value::as_str), Some("object"));
+
+        // b: empty required removed, additionalProperties removed, minLength removed
+        let b = &props["b"];
+        assert!(b.get("required").is_none());
+        assert!(b.get("additionalProperties").is_none());
+        let bx = &b["properties"]["x"];
+        assert!(bx.get("minLength").is_none());
+        assert_eq!(bx.get("type").and_then(Value::as_str), Some("string"));
+
+        // c: single-variant anyOf flattened
+        let c = &props["c"];
+        assert!(c.get("anyOf").is_none());
+        assert_eq!(c.get("type").and_then(Value::as_str), Some("string"));
+    }
+
+    /// The live `todo` schema (dumped from the 400 that started this) carries a
+    /// stray `"type": "array"` member beside real properties, and properties
+    /// literally named `type`/`items`/`properties`. Sanitizing the `properties`
+    /// map as if it were a schema used to inject `"type"` into that map, which
+    /// draft 2020-12 rejects.
+    #[test]
+    fn sanitize_schema_keeps_property_names_that_shadow_keywords() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "todo",
+                    "description": "d",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string"},
+                            "list": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "phase": {"type": "string"},
+                                        "items": {"type": "array", "items": {"type": "string"}},
+                                        "type": "array"
+                                    },
+                                    "required": ["phase", "items"]
+                                }
+                            },
+                            "type": "array",
+                            "title": {"type": "string"},
+                            "default": {"type": "string"},
+                            "properties": {"type": "string"},
+                            "items": {"type": "string"}
+                        }
+                    }
+                }
+            }]
+        }))
+        .expect("translation");
+
+        let schema = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"];
+        let props = schema["properties"].as_object().expect("props");
+
+        // The stray string member is not a schema and is dropped; crucially the
+        // container itself never gains a keyword of its own, which is what made
+        // draft 2020-12 reject the tool.
+        assert!(props.get("type").is_none());
+        // Object-valued properties named after schema keywords survive instead
+        // of being deleted by the container's DROP_KEYS pass.
+        assert_eq!(props["title"], json!({"type": "string"}));
+        assert_eq!(props["default"], json!({"type": "string"}));
+        assert_eq!(props["properties"], json!({"type": "string"}));
+        assert_eq!(props["items"], json!({"type": "string"}));
+
+        let list = &props["list"];
+        assert_eq!(list["type"], "array");
+        let inner = &list["items"];
+        assert_eq!(inner["type"], "object");
+        let inner_props = inner["properties"].as_object().expect("inner props");
+        assert!(inner_props.get("type").is_none());
+        assert_eq!(inner_props["items"]["type"], "array");
+        assert_eq!(inner["required"], json!(["phase", "items"]));
+    }
+
+    /// A root `array` schema is refused as `Improperly formed request` by a
+    /// different validation path than the draft one, so the root degrades to a
+    /// permissive object while nested arrays stay intact.
+    #[test]
+    fn sanitize_tool_schema_degrades_non_object_root() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "arr", "description": "d", "parameters": {"type": "array", "items": {"type": "string"}}}
+            }, {
+                "type": "function",
+                "function": {"name": "none", "description": "d"}
+            }]
+        }))
+        .expect("translation");
+
+        let tools = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"];
+        let arr = &tools[0]["toolSpecification"]["inputSchema"]["json"];
+        assert_eq!(arr["type"], "object");
+        assert_eq!(arr["properties"], json!({}));
+        // Nested arrays are legal and must not be flattened by the root guard.
+        let nested = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "t", "description": "d", "parameters": {
+                    "type": "object",
+                    "properties": {"tags": {"type": "array", "items": {"type": "string"}}}
+                }}
+            }]
+        }))
+        .unwrap();
+        let tags = &nested["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"]
+            ["properties"]["tags"];
+        assert_eq!(tags["type"], "array");
+        assert_eq!(tags["items"]["type"], "string");
+        // A tool without parameters still gets a valid object schema.
+        let none = &tools[1]["toolSpecification"]["inputSchema"]["json"];
+        assert_eq!(none["type"], "object");
+    }
+
+    /// Some Kiro account classes answer `400 systemPrompt field is not enabled
+    /// for this user` with `param: instructions`, so the Responses path must not
+    /// send `instructions`; the system text belongs to the leading user turn.
+    #[test]
+    fn responses_path_merges_system_into_first_user_turn_instead_of_instructions() {
+        let payload = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/claude-opus-5.5",
+                "messages": [
+                    {"role":"system","content":"be brief"},
+                    {"role":"system","content":"stay in Korean"},
+                    {"role":"user","content":"ping"},
+                    {"role":"user","content":"pong"}
+                ]
+            }),
+            None,
+        )
+        .expect("translation");
+
+        assert!(payload.get("instructions").is_none());
+        let input = payload["input"].as_array().expect("input");
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"], "be brief\n\nstay in Korean\n\nping");
+        // Only the first user turn carries the system text.
+        assert_eq!(input[1]["content"], "pong");
+
+        // Structured content keeps its parts and gains a leading system part.
+        let parts = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/claude-opus-5.5",
+                "messages": [
+                    {"role":"system","content":"be brief"},
+                    {"role":"user","content":[{"type":"text","text":"see image"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}
+                ]
+            }),
+            None,
+        )
+        .expect("translation");
+        let input = parts["input"].as_array().expect("input");
+        assert!(parts.get("instructions").is_none());
+        let content = input[0]["content"].as_array().expect("parts");
+        assert_eq!(
+            content[0],
+            json!({"type": "input_text", "text": "be brief"})
+        );
+        assert_eq!(content[1]["type"], "input_text");
+        assert_eq!(content[2]["type"], "input_image");
+    }
+
+    /// Shapes taken from the real 400 dump: required names that are not
+    /// properties, a `const` keyword, and a nested array parameter.
+    #[test]
+    fn sanitize_schema_repairs_real_kiro_400_dump_shapes() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [
+                {"type":"function","function":{
+                    "name":"show_html_page","description":"d",
+                    "parameters":{
+                        "type":"object",
+                        "properties":{"html":{"type":"string"},"height":{"type":"integer"}},
+                        "required":["html","title"]
+                    }
+                }},
+                {"type":"function","function":{
+                    "name":"ast_grep_search","description":"d",
+                    "parameters":{
+                        "type":"object",
+                        "properties":{"lang":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}},
+                        "required":["pattern","lang"]
+                    }
+                }},
+                {"type":"function","function":{
+                    "name":"eval","description":"d",
+                    "parameters":{
+                        "type":"object",
+                        "properties":{
+                            "action":{"type":"object","properties":{}},
+                            "language":{"description":"kernel","const":"js","type":"string"}
+                        }
+                    }
+                }}
+            ]
+        }))
+        .expect("translation");
+
+        let tools = payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"]
+            .as_array()
+            .expect("tools");
+        let show = &tools[0]["toolSpecification"]["inputSchema"]["json"];
+        assert_eq!(show["required"], json!(["html"]));
+        assert!(show["properties"].get("title").is_none());
+
+        let ast = &tools[1]["toolSpecification"]["inputSchema"]["json"];
+        assert_eq!(ast["required"], json!(["lang"]));
+        assert!(ast["properties"].get("pattern").is_none());
+
+        let ev = &tools[2]["toolSpecification"]["inputSchema"]["json"];
+        assert!(ev["properties"]["language"].get("const").is_none());
+        assert_eq!(ev["properties"]["language"]["type"], "string");
     }
 }

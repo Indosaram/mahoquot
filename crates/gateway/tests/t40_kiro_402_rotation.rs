@@ -589,7 +589,12 @@ async fn kiro_v3_routes_create_response_experiment_accounts_to_v1_responses() {
                 && ua.ends_with("acp-client/kiro-cli")
         }));
     assert_eq!(post_req.body["origin"], "KIRO_CLI");
-    assert_eq!(post_req.body["instructions"], "be brief");
+    // Kiro create-response accounts reject a top-level instructions field with
+    // 400 systemPrompt field is not enabled for this user (param: instructions),
+    // so system text rides inside the leading user turn.
+    assert!(post_req.body.get("instructions").is_none());
+    let input = post_req.body["input"].as_array().expect("input array");
+    assert_eq!(input[0]["content"], "be brief\n\nping");
     assert_eq!(post_req.body["stream"], true);
 
     gateway_task.abort();
