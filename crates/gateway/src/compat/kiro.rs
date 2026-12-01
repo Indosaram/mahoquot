@@ -279,17 +279,24 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                 .and_then(Value::as_str)
                 .filter(|v| !v.is_empty())
             {
-                let signature = message
+                // Kiro rejects a replayed thinking block that carries no
+                // signature (`400 messages.N.content.0.thinking.signature:
+                // Field required`, code `kiro:thinking_signature_invalid`), and
+                // a signature cannot be reconstructed from the transcript, so
+                // unsigned reasoning is dropped instead of replayed.
+                if let Some(signature) = message
                     .get("reasoning_signature")
                     .or_else(|| message.get("signature"))
                     .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty());
-                let encrypted = encode_kiro_text_reasoning_envelope(text, signature);
-                input.push(json!({
-                    "type": "reasoning",
-                    "summary": [],
-                    "encrypted_content": encrypted,
-                }));
+                    .filter(|v| !v.is_empty())
+                {
+                    let encrypted = encode_kiro_text_reasoning_envelope(text, Some(signature));
+                    input.push(json!({
+                        "type": "reasoning",
+                        "summary": [],
+                        "encrypted_content": encrypted,
+                    }));
+                }
             }
             if !content.is_empty() {
                 input.push(json!({
@@ -2464,6 +2471,56 @@ mod tests {
         );
         assert_eq!(content[1]["type"], "input_text");
         assert_eq!(content[2]["type"], "input_image");
+    }
+
+    /// Kiro rejects a replayed thinking block with no signature
+    /// (`400 messages.N.content.0.thinking.signature: Field required`, code
+    /// `kiro:thinking_signature_invalid`). The transcript cannot reconstruct a
+    /// signature, so unsigned reasoning is dropped rather than replayed.
+    #[test]
+    fn responses_path_drops_unsigned_reasoning_instead_of_replaying_it() {
+        let payload = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/claude-opus-5.5",
+                "messages": [
+                    {"role":"user","content":"ping"},
+                    {"role":"assistant","content":"pong","reasoning_content":"unsigned"},
+                    {"role":"user","content":"again"}
+                ]
+            }),
+            None,
+        )
+        .expect("translation");
+        let input = payload["input"].as_array().expect("input");
+        assert!(
+            input.iter().all(|item| item["type"] != "reasoning"),
+            "unsigned reasoning must not be replayed: {input:?}"
+        );
+        assert_eq!(input[1]["role"], "assistant");
+        assert_eq!(input[1]["content"], "pong");
+
+        // A signed block is still replayed with its signature intact.
+        let signed = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/claude-opus-5.5",
+                "messages": [
+                    {"role":"user","content":"ping"},
+                    {"role":"assistant","content":"pong",
+                     "reasoning_content":"signed","reasoning_signature":"sig-1"}
+                ]
+            }),
+            None,
+        )
+        .expect("translation");
+        let input = signed["input"].as_array().expect("input");
+        let reasoning = input
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("signed reasoning is replayed");
+        let envelope: Value =
+            serde_json::from_str(reasoning["encrypted_content"].as_str().unwrap()).unwrap();
+        assert_eq!(envelope["reasoningText"]["text"], "signed");
+        assert_eq!(envelope["reasoningText"]["signature"], "sig-1");
     }
 
     /// Shapes taken from the real 400 dump: required names that are not

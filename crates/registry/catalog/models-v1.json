@@ -512,6 +512,105 @@
         "max_output_tokens": "128000"
       }
     },
+    "claude-opus-5-5-low": {
+      "id": "claude-opus-5-5-low",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-opus-5-5-medium": {
+      "id": "claude-opus-5-5-medium",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-opus-5-5-high": {
+      "id": "claude-opus-5-5-high",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
     "claude-sonnet-4-5": {
       "id": "claude-sonnet-4-5",
       "owned_by": "anthropic",
@@ -718,6 +817,105 @@
       "metadata": {
         "context_limit": "1000000",
         "thinking.claude": "{\"zero_allowed\":true,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-sonnet-5-5-low": {
+      "id": "claude-sonnet-5-5-low",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-sonnet-5-5-medium": {
+      "id": "claude-sonnet-5-5-medium",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-sonnet-5-5-high": {
+      "id": "claude-sonnet-5-5-high",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
         "max_output_tokens": "128000"
       }
     },
@@ -2089,6 +2287,298 @@
         "max_output_tokens": "65536"
       }
     },
+    "gemini-4-carbon": {
+      "id": "gemini-4-carbon",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100,
+          "upstream_model_id": "gemini-4-carbon-high"
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-carbon-high": {
+      "id": "gemini-4-carbon-high",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536",
+        "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
+      }
+    },
+    "gemini-4-carbon-medium": {
+      "id": "gemini-4-carbon-medium",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-carbon-low": {
+      "id": "gemini-4-carbon-low",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-hydrogen": {
+      "id": "gemini-4-hydrogen",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100,
+          "upstream_model_id": "gemini-4-hydrogen-high"
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-hydrogen-high": {
+      "id": "gemini-4-hydrogen-high",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536",
+        "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
+      }
+    },
+    "gemini-4-hydrogen-medium": {
+      "id": "gemini-4-hydrogen-medium",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-hydrogen-low": {
+      "id": "gemini-4-hydrogen-low",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
+    "gemini-4-hydrogen-xhigh": {
+      "id": "gemini-4-hydrogen-xhigh",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536"
+      }
+    },
     "gemini-pro-agent": {
       "id": "gemini-pro-agent",
       "owned_by": "google",
@@ -2120,6 +2610,105 @@
         "context_limit": "1048576",
         "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}",
         "max_output_tokens": "65536"
+      }
+    },
+    "gemini-pro-orchestrator-neon": {
+      "id": "gemini-pro-orchestrator-neon",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536",
+        "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
+      }
+    },
+    "gemini-pro-orchestrator": {
+      "id": "gemini-pro-orchestrator",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536",
+        "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
+      }
+    },
+    "gemini-pro-orchestrator-argon": {
+      "id": "gemini-pro-orchestrator-argon",
+      "owned_by": "google",
+      "capabilities": [
+        "chat",
+        "tools"
+      ],
+      "bindings": {
+        "antigravity": {
+          "provider_id": "antigravity",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1048576",
+        "max_output_tokens": "65536",
+        "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
       }
     },
     "glm-4.6": {

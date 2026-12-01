@@ -104,8 +104,9 @@ pub fn contents_not_specified() -> Value {
 
 /// Wrapper `requestType` (proto field 7, TYPE_STRING) sent on the
 /// v1internal GenerateContentRequest. Local captures of the client (1.4.12 and
-/// 1.5.0; 1.5.1 not captured) show the main agent turn sends `"agent"`, and
-/// computeRequestID uses the same field as the requestId label.
+/// 1.5.0; 1.5.1 and 1.5.20 not captured in this workspace) show the main agent
+/// turn sends `"agent"`, and computeRequestID uses the same field as the
+/// requestId label.
 pub const ANTIGRAVITY_REQUEST_TYPE: &str = "agent";
 
 /// The client shapes these ids as random v4 UUIDs. They are derived from the

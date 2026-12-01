@@ -66,11 +66,30 @@ pub fn openai_to_command_code(body: &Value) -> Result<Value, String> {
             let name = calls
                 .remove(id)
                 .ok_or("tool result without matching call")?;
+            let mut has_image = false;
             let text = content
                 .iter()
-                .map(|part| part["text"].as_str().unwrap_or("[image]"))
+                .filter_map(|part| {
+                    if let Some(t) = part["text"].as_str() {
+                        Some(t.to_string())
+                    } else if part["type"].as_str() == Some("image")
+                        || part.get("image_url").is_some()
+                        || part.get("image").is_some()
+                    {
+                        has_image = true;
+                        Some("[image]".to_string())
+                    } else {
+                        None
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("");
+            if has_image {
+                tracing::debug!(
+                    tool_call_id = %id,
+                    "Command Code tool result contained image parts; images are not representable in CLI tool-result text and were replaced with placeholders"
+                );
+            }
             content = vec![
                 json!({"type":"tool-result", "toolCallId":id, "toolName":name,
                 "output":{"type":if message["is_error"].as_bool() == Some(true) {"error-text"} else {"text"},"value":text}}),
@@ -81,8 +100,20 @@ pub fn openai_to_command_code(body: &Value) -> Result<Value, String> {
     if !calls.is_empty() {
         return Err("Command Code assistant tool call missing result".into());
     }
-    let tools = body["tools"].as_array().into_iter().flatten().filter_map(|tool| tool.get("function")).map(|function|
-        json!({"name":function["name"],"description":function["description"],"input_schema":function.get("parameters").cloned().unwrap_or(json!({}))})).collect::<Vec<_>>();
+    let mut tools = Vec::new();
+    for (index, tool) in body["tools"].as_array().into_iter().flatten().enumerate() {
+        let Some(function) = tool.get("function") else {
+            return Err(format!("tool[{index}] missing function"));
+        };
+        let Some(name) = function.get("name").and_then(Value::as_str) else {
+            return Err(format!("tool[{index}] missing function.name"));
+        };
+        tools.push(json!({
+            "name": name,
+            "description": function.get("description").cloned().unwrap_or(Value::Null),
+            "input_schema": function.get("parameters").cloned().unwrap_or(json!({}))
+        }));
+    }
     let mut params = json!({"model": model.strip_prefix("command-code/").unwrap_or(model),
         "messages": wire_messages, "tools": tools, "system": system,
         "stream": true, "max_tokens": body.get("max_tokens").or_else(|| body.get("max_completion_tokens")).cloned().unwrap_or(json!(64000))});
@@ -276,5 +307,32 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn tool_result_image_parts_become_text_placeholders() {
+        let wire = openai_to_command_code(&json!({
+            "model":"command-code/test",
+            "messages":[
+                {"role":"user","content":"look"},
+                {"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"view","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"c1","content":[{"type":"text","text":"ok"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}
+            ]
+        })).unwrap();
+        let msgs = wire["params"]["messages"].as_array().unwrap();
+        let tool_msg = msgs.iter().find(|m| m["role"] == "tool").unwrap();
+        let value = tool_msg["content"][0]["output"]["value"].as_str().unwrap();
+        assert!(value.contains("ok"));
+        assert!(value.contains("[image]"));
+    }
+
+    #[test]
+    fn malformed_tool_definition_is_rejected() {
+        let err = openai_to_command_code(&json!({
+            "model":"command-code/test",
+            "messages":[{"role":"user","content":"hi"}],
+            "tools":[{"type":"function"}]
+        })).unwrap_err();
+        assert!(err.contains("missing function"));
     }
 }
