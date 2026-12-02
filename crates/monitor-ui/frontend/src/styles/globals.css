@@ -4915,6 +4915,13 @@ h2 {
   transition: opacity 0.18s ease;
 }
 .notch-shell.expanded .notch-handle {
+  /* Opening resizes the window to 420x560 in a single frame while the island
+     is still translated off the right edge. Fading the 5x88 edge handle out
+     over 0.18s left it floating alone inside the grown window: a gray bar
+     that flashed up-left of the island and then vanished. Drop it on the
+     first expanded frame. The collapse side keeps the fade because the shell
+     un-expands 400ms before the window shrinks back. */
+  transition: none;
   opacity: 0;
 }
 
