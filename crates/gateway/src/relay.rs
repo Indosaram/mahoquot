@@ -10775,3 +10775,45 @@ mod native_responses_tests {
         assert!(scan.saw_terminal);
     }
 }
+
+#[cfg(test)]
+mod kiro_tools_snippet_tests {
+    use super::*;
+
+    #[test]
+    fn tools_snippet_keeps_schemas_that_prefix_truncation_would_lose() {
+        let history = "x".repeat(4200);
+        let body = format!(
+            r#"{{"conversationState":{{"history":"{history}"}},"tools":[{{"name":"read_file","parameters":{{"type":"object","properties":{{"path":{{"type":"string","format":"uri"}}}}}}}}]}}"#
+        );
+        let snippet = kiro_tools_snippet(body.as_bytes(), 8000).expect("tools are present");
+        assert!(snippet.contains("read_file"));
+        assert!(snippet.contains("format"));
+        assert!(!snippet.contains("conversationState"));
+    }
+
+    #[test]
+    fn tools_snippet_is_absent_when_the_body_has_no_tools() {
+        assert_eq!(kiro_tools_snippet(br#"{"model":"x"}"#, 8000), None);
+        assert_eq!(kiro_tools_snippet(br#"{"tools":[]}"#, 8000), None);
+        assert_eq!(kiro_tools_snippet(b"not json", 8000), None);
+    }
+
+    #[test]
+    fn tools_snippet_respects_the_char_limit() {
+        let body = format!(
+            r#"{{"tools":[{{"name":"t","parameters":{{"description":"{}"}}}}]}}"#,
+            "y".repeat(500)
+        );
+        let snippet = kiro_tools_snippet(body.as_bytes(), 40).expect("tools are present");
+        assert_eq!(snippet.chars().count(), 40);
+    }
+
+    #[test]
+    fn tools_snippet_escapes_newlines_for_single_line_logging() {
+        let snippet = kiro_tools_snippet(br#"{"tools":[{"name":"t","description":"a\nb"}]}"#, 8000)
+            .expect("tools are present");
+        assert!(!snippet.contains('\n'));
+        assert!(snippet.contains("\\n"));
+    }
+}
