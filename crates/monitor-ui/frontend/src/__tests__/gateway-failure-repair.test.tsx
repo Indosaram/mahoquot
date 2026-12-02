@@ -65,6 +65,7 @@ const installTauriMock = (): NativeCalls => {
               action: null,
               gateway_running: false,
               notch: "compact",
+              notch_position: "middle",
             };
           default:
             return null;

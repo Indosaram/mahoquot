@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
-use crate::notch::{CursorPoint, Rect, Size};
+use crate::notch::{CursorPoint, Rect, Size, VerticalAnchor};
 
 const NS_STATUS_WINDOW_LEVEL: i64 = 25;
 const NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY: i64 = (1 << 0) | (1 << 8);
@@ -65,6 +65,7 @@ pub fn set_notch_window_frame<R: Runtime>(
 ) -> tauri::Result<()> {
     use objc::{class, msg_send, sel, sel_impl};
 
+    let anchor = crate::notch_anchor(app);
     let is_main: bool = unsafe { msg_send![class!(NSThread), isMainThread] };
     if !is_main {
         let app_handle = app.clone();
@@ -85,10 +86,17 @@ pub fn set_notch_window_frame<R: Runtime>(
         let frame: CgRect = msg_send![ns_window, frame];
         let dw = size.width - frame.size.width;
         let dh = size.height - frame.size.height;
+        // AppKit origins are bottom-left based: growing upward means keeping
+        // the bottom edge, which is the anchor's complement in this axis.
+        let anchored_y = match anchor {
+            VerticalAnchor::Top => frame.origin.y + frame.size.height - size.height,
+            VerticalAnchor::Middle => frame.origin.y - dh / 2.0,
+            VerticalAnchor::Bottom => frame.origin.y,
+        };
         let new_frame = CgRect {
             origin: CgPoint {
                 x: frame.origin.x - dw,
-                y: frame.origin.y - dh / 2.0,
+                y: anchored_y,
             },
             size: CgSize {
                 width: size.width,

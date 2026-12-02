@@ -7,6 +7,7 @@ import { cn } from "../lib/cn";
 import type {
   GatewayLifecycleStatus,
   NativeSettingsState,
+  NotchPosition,
   SecretStoreError,
   TunnelStatus,
   UpdateStatus,
@@ -111,6 +112,7 @@ export interface SettingsSurfaceProps {
   readonly nativeSettings?: NativeSettingsState | null;
   readonly nativeSettingsBusy?: boolean;
   readonly onLoginStartChange?: (enabled: boolean) => void | Promise<void>;
+  readonly onNotchPositionChange?: (anchor: NotchPosition) => void | Promise<void>;
   readonly onRequestNotificationPermission?: () => void | Promise<void>;
   readonly updateStatus?: UpdateStatus | null;
   readonly updateBusy?: boolean;
@@ -205,6 +207,7 @@ export function SettingsSurface({
   nativeSettings = null,
   nativeSettingsBusy = false,
   onLoginStartChange = () => undefined,
+  onNotchPositionChange = () => undefined,
   onRequestNotificationPermission = () => undefined,
   updateStatus = null,
   updateBusy = false,
@@ -721,6 +724,34 @@ export function SettingsSurface({
                 />
                 <span>Start at login</span>
               </label>
+            </Card>
+
+            <Card className="settings-row-card">
+              <div className="settings-row-copy">
+                <h3>Notch position</h3>
+                <p>
+                  Where the notch docks vertically. It always hugs the right edge of the primary
+                  display.
+                </p>
+              </div>
+              <div className="settings-inline-select">
+                <select
+                  aria-label="Notch position"
+                  className="input"
+                  value={nativeSettings?.notch_position ?? "middle"}
+                  disabled={nativeSettingsBusy}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value;
+                    void onNotchPositionChange(
+                      next === "top" || next === "bottom" ? next : "middle",
+                    );
+                  }}
+                >
+                  <option value="top">Top</option>
+                  <option value="middle">Middle</option>
+                  <option value="bottom">Bottom</option>
+                </select>
+              </div>
             </Card>
 
             <Card className="settings-card settings-compact-card">

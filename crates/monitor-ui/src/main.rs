@@ -17,6 +17,7 @@ mod native_input_probe;
 #[cfg(test)]
 mod native_reservation_tests;
 mod notch;
+mod notch_settings;
 mod oauth_callback;
 mod os_integration;
 mod platform;
@@ -1120,7 +1121,8 @@ async fn native_settings_state(
     let is_running = gateway_available(&process, &config).await;
     Ok(
         os_integration::NativeSettingsState::new(is_running, notification_service_status(&app))
-            .with_login_start(login_start_enabled),
+            .with_login_start(login_start_enabled)
+            .with_notch_position(notch_anchor(&app)),
     )
 }
 
@@ -1140,7 +1142,36 @@ async fn set_login_start(
     let is_running = gateway_available(&process, &config).await;
     Ok(
         os_integration::NativeSettingsState::new(is_running, notification_service_status(&app))
-            .with_login_start(enabled),
+            .with_login_start(enabled)
+            .with_notch_position(notch_anchor(&app)),
+    )
+}
+
+#[tauri::command]
+async fn set_notch_position(
+    app: tauri::AppHandle,
+    process: tauri::State<'_, GatewayProcess>,
+    config: tauri::State<'_, Config>,
+    anchor: notch::VerticalAnchor,
+) -> Result<os_integration::NativeSettingsState, String> {
+    let home = tray::current_home()?;
+    notch_settings::save(
+        &notch_settings::store_path(std::path::Path::new(&home)),
+        anchor,
+    )?;
+    if let Some(state) = app.try_state::<NotchAnchorState>() {
+        state.set(anchor);
+    }
+    if let Some(window) = app.get_webview_window(NOTCH_WINDOW_LABEL) {
+        if let Err(error) = position_notch_window(&app, &window) {
+            tracing::error!(%error, "failed to reposition notch after anchor change");
+        }
+    }
+    let is_running = gateway_available(&process, &config).await;
+    Ok(
+        os_integration::NativeSettingsState::new(is_running, notification_service_status(&app))
+            .with_login_start(app.autolaunch().is_enabled().unwrap_or(false))
+            .with_notch_position(anchor),
     )
 }
 
@@ -1162,7 +1193,8 @@ async fn request_notification_permission(
     };
     let is_running = gateway_available(&process, &config).await;
     Ok(os_integration::NativeSettingsState::new(is_running, status)
-        .with_login_start(app.autolaunch().is_enabled().unwrap_or(false)))
+        .with_login_start(app.autolaunch().is_enabled().unwrap_or(false))
+        .with_notch_position(notch_anchor(&app)))
 }
 
 #[derive(serde::Serialize)]
@@ -1596,6 +1628,28 @@ fn notched_monitor<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Option<tauri
     app.primary_monitor()
 }
 
+struct NotchAnchorState(std::sync::Mutex<notch::VerticalAnchor>);
+
+impl NotchAnchorState {
+    fn new(anchor: notch::VerticalAnchor) -> Self {
+        Self(std::sync::Mutex::new(anchor))
+    }
+
+    fn get(&self) -> notch::VerticalAnchor {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn set(&self, anchor: notch::VerticalAnchor) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = anchor;
+    }
+}
+
+fn notch_anchor<R: Runtime>(app: &AppHandle<R>) -> notch::VerticalAnchor {
+    app.try_state::<NotchAnchorState>()
+        .map(|state| state.get())
+        .unwrap_or_default()
+}
+
 fn position_notch_window<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
@@ -1636,7 +1690,7 @@ fn position_notch_window_sized<R: Runtime>(
         width: f64::from(monitor_size.width) / scale_factor,
         height: f64::from(monitor_size.height) / scale_factor,
     };
-    let (x, y) = notch::physical_origin(display, logical, scale_factor);
+    let (x, y) = notch::physical_origin(display, logical, notch_anchor(app), scale_factor);
 
     window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
     window.set_size(LogicalSize::new(logical.width, logical.height))
@@ -2624,6 +2678,9 @@ fn main() {
         .manage(gateway)
         .manage(NativeStateObserver::default())
         .manage(StartupContext { login_start })
+        .manage(NotchAnchorState::new(notch_settings::load_or_default(
+            &notch_settings::store_path(std::path::Path::new(&home)),
+        )))
         .manage(ZcodeCallback::default())
         .manage(tunnel::TunnelManager::new(
             tunnel::default_cloudflared_path().expect("cannot initialize tunnel home"),
@@ -2676,6 +2733,7 @@ fn main() {
             stop_codex_instance,
             native_settings_state,
             set_login_start,
+            set_notch_position,
             request_notification_permission,
             check_for_update,
             install_update,

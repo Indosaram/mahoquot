@@ -90,6 +90,7 @@ const nativeInvoke = (
         action: null,
         gateway_running: true,
         notch: "compact",
+        notch_position: "middle",
       };
     }
     return null;

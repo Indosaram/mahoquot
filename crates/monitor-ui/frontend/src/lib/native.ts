@@ -88,12 +88,15 @@ export const takeZcodeCallback = async (expectedState: string): Promise<string |
 
 export type NotificationServiceStatus = "available" | "permission_denied" | "service_unavailable";
 
+export type NotchPosition = "top" | "middle" | "bottom";
+
 export interface NativeSettingsState {
   readonly login_start_enabled: boolean;
   readonly notifications: NotificationServiceStatus;
   readonly action: string | null;
   readonly gateway_running: boolean;
   readonly notch: "compact";
+  readonly notch_position: NotchPosition;
 }
 
 const browserNativeSettings: NativeSettingsState = {
@@ -102,10 +105,15 @@ const browserNativeSettings: NativeSettingsState = {
   action: "Desktop startup and notifications require the native app.",
   gateway_running: true,
   notch: "compact",
+  notch_position: "middle",
 };
 
 const invokeNativeSettings = async (
-  command: "native_settings_state" | "set_login_start" | "request_notification_permission",
+  command:
+    | "native_settings_state"
+    | "set_login_start"
+    | "set_notch_position"
+    | "request_notification_permission",
   args?: Record<string, unknown>,
 ): Promise<NativeSettingsState> => {
   const native = internals();
@@ -118,6 +126,9 @@ export const getNativeSettings = (): Promise<NativeSettingsState> =>
 
 export const setLoginStart = (enabled: boolean): Promise<NativeSettingsState> =>
   invokeNativeSettings("set_login_start", { enabled });
+
+export const setNotchPosition = (anchor: NotchPosition): Promise<NativeSettingsState> =>
+  invokeNativeSettings("set_notch_position", { anchor });
 
 export const requestNativeNotificationPermission = (): Promise<NativeSettingsState> =>
   invokeNativeSettings("request_notification_permission");

@@ -49,6 +49,7 @@ import {
   type CodexLaunchRequest,
   type GatewayFailure,
   type NativeSettingsState,
+  type NotchPosition,
   SecretStoreError,
   type UpdateStatus,
   checkForUpdate,
@@ -72,6 +73,7 @@ import {
   restoreCliAgent,
   saveGatewayConnection,
   setLoginStart,
+  setNotchPosition,
   startManagedGateway,
   startTunnel,
   stopCodexInstance,
@@ -2205,6 +2207,18 @@ export default function App() {
     }
   };
 
+  const changeNotchPosition = async (anchor: NotchPosition): Promise<void> => {
+    setNativeSettingsBusy(true);
+    try {
+      setNativeSettings(await setNotchPosition(anchor));
+      setNotice(`Notch moved to the ${anchor} of the screen.`);
+    } catch (error) {
+      setNotice(actionFailed(error));
+    } finally {
+      setNativeSettingsBusy(false);
+    }
+  };
+
   const enableNativeNotifications = async (): Promise<void> => {
     setNativeSettingsBusy(true);
     try {
@@ -2716,6 +2730,7 @@ export default function App() {
                 });
               }}
               onLoginStartChange={changeLoginStart}
+              onNotchPositionChange={changeNotchPosition}
               onRequestNotificationPermission={enableNativeNotifications}
               onBaseUrlChange={(val) => {
                 setBaseUrlState(val);

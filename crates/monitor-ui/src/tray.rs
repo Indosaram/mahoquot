@@ -31,11 +31,6 @@ pub struct WindowDimensions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NotchInsets {
-    pub vertical_offset: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowPosition {
     pub x: f64,
     pub y: f64,
@@ -195,26 +190,39 @@ pub fn resolve_tray_menu_action(id: &str) -> Option<TrayMenuAction> {
     }
 }
 
+/// Notch placement is owned by `notch::frame_for_size_anchored`; this adapter
+/// only translates the tray-facing types so both paths cannot drift apart.
 pub fn calculate_notch_window_position(
     display: &DisplayBounds,
     window: &WindowDimensions,
-    insets: &NotchInsets,
+    anchor: crate::notch::VerticalAnchor,
 ) -> WindowPosition {
-    let max_y = display.origin_y + display.height - window.height;
+    let frame = crate::notch::frame_on_display(
+        crate::notch::Rect {
+            x: display.origin_x,
+            y: display.origin_y,
+            width: display.width,
+            height: display.height,
+        },
+        crate::notch::Size {
+            width: window.width,
+            height: window.height,
+        },
+        anchor,
+    );
     WindowPosition {
-        x: (display.origin_x + display.width - window.width).max(display.origin_x),
-        y: (display.origin_y + (display.height - window.height) / 2.0 + insets.vertical_offset)
-            .clamp(display.origin_y, max_y.max(display.origin_y)),
+        x: frame.x,
+        y: frame.y,
     }
 }
 
 pub fn calculate_notch_window_physical_position(
     display: &DisplayBounds,
     window: &WindowDimensions,
-    insets: &NotchInsets,
+    anchor: crate::notch::VerticalAnchor,
     scale_factor: f64,
 ) -> WindowPosition {
-    let logical = calculate_notch_window_position(display, window, insets);
+    let logical = calculate_notch_window_position(display, window, anchor);
     WindowPosition {
         x: logical.x * scale_factor,
         y: logical.y * scale_factor,

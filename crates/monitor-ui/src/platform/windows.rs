@@ -10,7 +10,7 @@ use windows::Win32::{
     },
 };
 
-use crate::notch::{CursorPoint, Rect, Size};
+use crate::notch::{CursorPoint, Rect, Size, VerticalAnchor};
 
 const HOVER_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
 
@@ -28,11 +28,12 @@ fn hwnd<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<HWND> {
 }
 
 pub fn set_notch_window_frame<R: Runtime>(
-    _app: &AppHandle<R>,
+    app: &AppHandle<R>,
     window: &WebviewWindow<R>,
     _window_label: &'static str,
     size: Size,
 ) -> tauri::Result<()> {
+    let anchor = crate::notch_anchor(app);
     let handle = hwnd(window)?;
     let scale = window.scale_factor()?;
     // Enforce the toolwindow/no-activate styles on every resize: other
@@ -53,7 +54,11 @@ pub fn set_notch_window_frame<R: Runtime>(
     let width = (size.width * scale).round() as i32;
     let height = (size.height * scale).round() as i32;
     let x = rect.left - (width - current_width);
-    let y = rect.top - (height - current_height) / 2;
+    let y = match anchor {
+        VerticalAnchor::Top => rect.top,
+        VerticalAnchor::Middle => rect.top - (height - current_height) / 2,
+        VerticalAnchor::Bottom => rect.top - (height - current_height),
+    };
     unsafe {
         SetWindowPos(
             handle,

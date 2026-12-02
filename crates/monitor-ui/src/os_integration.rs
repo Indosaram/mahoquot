@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::notch::PlatformTarget;
+use crate::notch::{PlatformTarget, VerticalAnchor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -256,6 +256,7 @@ pub struct NativeSettingsState {
     pub action: Option<String>,
     pub gateway_running: bool,
     pub notch: NotchStartup,
+    pub notch_position: VerticalAnchor,
 }
 
 impl NativeSettingsState {
@@ -275,11 +276,17 @@ impl NativeSettingsState {
             action,
             gateway_running,
             notch: NotchStartup::Compact,
+            notch_position: VerticalAnchor::default(),
         }
     }
 
     pub fn with_login_start(mut self, enabled: bool) -> Self {
         self.login_start_enabled = enabled;
+        self
+    }
+
+    pub fn with_notch_position(mut self, position: VerticalAnchor) -> Self {
+        self.notch_position = position;
         self
     }
 }

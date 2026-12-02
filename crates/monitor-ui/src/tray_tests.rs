@@ -1,10 +1,11 @@
+use crate::notch::VerticalAnchor;
 use crate::tray::{
     calculate_notch_window_physical_position, calculate_notch_window_position,
     cursor_to_window_local, cursor_within, cursor_within_edge_corridor, default_auth_dir,
     gateway_startup_action, hover_cursor_inside, pick_notched_monitor_index,
     resolve_gateway_binary, screen_rect_touches_display, CursorPoint, DisplayBounds,
-    GatewayStartup, LocalPoint, MonitorSummary, NotchInsets, ScreenRect, WindowDimensions,
-    WindowPosition, MENU_ID_GATEWAY, MENU_ID_QUIT, MENU_ID_REFRESH, MENU_ID_TOGGLE,
+    GatewayStartup, LocalPoint, MonitorSummary, ScreenRect, WindowDimensions, WindowPosition,
+    MENU_ID_GATEWAY, MENU_ID_QUIT, MENU_ID_REFRESH, MENU_ID_TOGGLE,
 };
 
 #[test]
@@ -352,11 +353,9 @@ fn notch_position_centers_island_on_right_edge() {
         width: 76.0,
         height: 420.0,
     };
-    let insets = NotchInsets {
-        vertical_offset: 0.0,
-    };
 
-    let pos: WindowPosition = calculate_notch_window_position(&screen, &window, &insets);
+    let pos: WindowPosition =
+        calculate_notch_window_position(&screen, &window, VerticalAnchor::Middle);
 
     assert_eq!(pos.x, 1652.0);
     assert_eq!(pos.y, 348.5);
@@ -374,51 +373,59 @@ fn notch_position_centers_island_on_secondary_display() {
         width: 76.0,
         height: 420.0,
     };
-    let insets = NotchInsets {
-        vertical_offset: 0.0,
-    };
 
-    let pos = calculate_notch_window_position(&screen, &window, &insets);
+    let pos = calculate_notch_window_position(&screen, &window, VerticalAnchor::Middle);
 
     assert_eq!(pos.x, 3764.0);
     assert_eq!(pos.y, 330.0);
 }
 
 #[test]
-fn shipped_notch_sizes_dock_right_and_stay_vertically_centered() {
-    let operator_display = DisplayBounds {
+fn shipped_notch_sizes_dock_right_and_honour_every_vertical_anchor() {
+    let display = DisplayBounds {
         origin_x: 0.0,
         origin_y: 0.0,
         width: 3840.0,
         height: 1600.0,
     };
-    let insets = NotchInsets {
-        vertical_offset: crate::notch::VERTICAL_OFFSET,
-    };
 
     let idle = calculate_notch_window_position(
-        &operator_display,
+        &display,
         &WindowDimensions {
             width: crate::notch::COMPACT.width,
             height: crate::notch::COMPACT.height,
         },
-        &insets,
+        VerticalAnchor::Middle,
     );
 
     assert_eq!(idle.x, 3832.0);
     assert_eq!(idle.y, 710.0);
 
     let expanded = calculate_notch_window_position(
-        &operator_display,
+        &display,
         &WindowDimensions {
             width: crate::notch::EXPANDED.width,
             height: crate::notch::EXPANDED.height,
         },
-        &insets,
+        VerticalAnchor::Middle,
     );
 
     assert_eq!(expanded.x, 3420.0);
     assert_eq!(expanded.y, 520.0);
+
+    let size = WindowDimensions {
+        width: crate::notch::EXPANDED.width,
+        height: crate::notch::EXPANDED.height,
+    };
+    let top = calculate_notch_window_position(&display, &size, VerticalAnchor::Top);
+    let bottom = calculate_notch_window_position(&display, &size, VerticalAnchor::Bottom);
+
+    assert_eq!((top.x, top.y), (3420.0, 0.0));
+    assert_eq!((bottom.x, bottom.y), (3420.0, 1040.0));
+    // Docking is horizontal-only: every anchor keeps the same right edge.
+    for pos in [top, expanded, bottom] {
+        assert_eq!(pos.x + size.width, display.origin_x + display.width);
+    }
 }
 
 #[test]
@@ -433,14 +440,11 @@ fn notch_position_clamps_when_window_exceeds_display_bounds() {
         width: 76.0,
         height: 420.0,
     };
-    let insets = NotchInsets {
-        vertical_offset: 12.0,
-    };
 
-    let pos = calculate_notch_window_position(&screen, &oversized_window, &insets);
+    let pos = calculate_notch_window_position(&screen, &oversized_window, VerticalAnchor::Bottom);
 
     // A window larger than the display pins to the display's origin corner:
-    // x = 40 - 76 clamps to 0, y = (400 - 420) / 2 + 12 = 2 clamps to 0.
+    // x = 40 - 76 clamps to 0 and every anchor clamps y into the display.
     assert_eq!(pos.x, 0.0);
     assert_eq!(pos.y, 0.0);
 }
@@ -457,11 +461,9 @@ fn notch_position_physical_calculation_applies_scale_factor() {
         width: 76.0,
         height: 420.0,
     };
-    let insets = NotchInsets {
-        vertical_offset: 0.0,
-    };
 
-    let physical_pos = calculate_notch_window_physical_position(&screen, &window, &insets, 2.0);
+    let physical_pos =
+        calculate_notch_window_physical_position(&screen, &window, VerticalAnchor::Middle, 2.0);
 
     assert_eq!(physical_pos.x, 3304.0);
     assert_eq!(physical_pos.y, 697.0);

@@ -8,7 +8,6 @@ pub const EXPANDED: Size = Size {
     width: 420.0,
     height: 560.0,
 };
-pub const VERTICAL_OFFSET: f64 = 0.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformTarget {
@@ -39,7 +38,9 @@ pub struct PlatformContract {
     pub compact: Size,
     pub expanded: Size,
     pub right_anchored: bool,
-    pub vertically_centered: bool,
+    /// Every certified platform honours the operator's vertical anchor instead
+    /// of hardcoding a centred frame.
+    pub anchor_selectable: bool,
     pub hover_expands: bool,
     pub immediate_visual_collapse: bool,
     pub native_frame_cleanup: bool,
@@ -63,7 +64,7 @@ const FULL_NATIVE_CONTRACT: PlatformContract = PlatformContract {
     compact: COMPACT,
     expanded: EXPANDED,
     right_anchored: true,
-    vertically_centered: true,
+    anchor_selectable: true,
     hover_expands: true,
     immediate_visual_collapse: true,
     native_frame_cleanup: true,
@@ -142,17 +143,60 @@ pub struct Size {
     pub height: f64,
 }
 
+/// Where the notch sits vertically inside its display. Horizontal docking is
+/// always the right edge; only this axis is user-selectable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalAnchor {
+    Top,
+    #[default]
+    Middle,
+    Bottom,
+}
+
+impl VerticalAnchor {
+    /// Stable wire token shared with the frontend setting and the settings
+    /// store, so a persisted value survives without a translation table.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerticalAnchor::Top => "top",
+            VerticalAnchor::Middle => "middle",
+            VerticalAnchor::Bottom => "bottom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "top" => Some(VerticalAnchor::Top),
+            "middle" => Some(VerticalAnchor::Middle),
+            "bottom" => Some(VerticalAnchor::Bottom),
+            _ => None,
+        }
+    }
+}
+
 pub fn frame_for_size(frame: Rect, size: Size) -> Rect {
+    frame_for_size_anchored(frame, size, VerticalAnchor::Middle)
+}
+
+/// Right-docked placement for `size`, with the vertical inset selected by the
+/// operator's notch position setting. Kept pure so every platform shares one
+/// anchoring rule.
+pub fn frame_for_size_anchored(frame: Rect, size: Size, anchor: VerticalAnchor) -> Rect {
     Rect {
         x: frame.x + frame.width - size.width,
-        y: frame.y + (frame.height - size.height) / 2.0,
+        y: match anchor {
+            VerticalAnchor::Top => frame.y,
+            VerticalAnchor::Middle => frame.y + (frame.height - size.height) / 2.0,
+            VerticalAnchor::Bottom => frame.y + frame.height - size.height,
+        },
         width: size.width,
         height: size.height,
     }
 }
 
-pub fn frame_on_display(display: Rect, size: Size) -> Rect {
-    let frame = frame_for_size(display, size);
+pub fn frame_on_display(display: Rect, size: Size, anchor: VerticalAnchor) -> Rect {
+    let frame = frame_for_size_anchored(display, size, anchor);
     Rect {
         x: frame.x.max(display.x),
         y: frame.y.clamp(
@@ -163,8 +207,13 @@ pub fn frame_on_display(display: Rect, size: Size) -> Rect {
     }
 }
 
-pub fn physical_origin(display: Rect, size: Size, scale_factor: f64) -> (f64, f64) {
-    let frame = frame_on_display(display, size);
+pub fn physical_origin(
+    display: Rect,
+    size: Size,
+    anchor: VerticalAnchor,
+    scale_factor: f64,
+) -> (f64, f64) {
+    let frame = frame_on_display(display, size, anchor);
     (frame.x * scale_factor, frame.y * scale_factor)
 }
 
@@ -356,6 +405,71 @@ mod tests {
     }
 
     #[test]
+    fn vertical_anchor_selects_top_middle_or_bottom_while_docking_right() {
+        let display = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let size = Size {
+            width: 420.0,
+            height: 560.0,
+        };
+
+        let top = frame_for_size_anchored(display, size, VerticalAnchor::Top);
+        let middle = frame_for_size_anchored(display, size, VerticalAnchor::Middle);
+        let bottom = frame_for_size_anchored(display, size, VerticalAnchor::Bottom);
+
+        assert_eq!((top.x, top.y), (1500.0, 0.0));
+        assert_eq!((middle.x, middle.y), (1500.0, 260.0));
+        assert_eq!((bottom.x, bottom.y), (1500.0, 520.0));
+        // Horizontal docking is identical for every anchor.
+        for frame in [top, middle, bottom] {
+            assert_eq!(frame.x + frame.width, display.x + display.width);
+        }
+        // The default anchor reproduces the historic centred placement.
+        assert_eq!(frame_for_size(display, size), middle);
+    }
+
+    #[test]
+    fn anchored_placement_stays_inside_the_display() {
+        // A display shorter than the expanded island must still yield an origin
+        // the window manager can honour: clamping keeps every anchor in range.
+        let display = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 480.0,
+        };
+        let size = EXPANDED;
+        for anchor in [
+            VerticalAnchor::Top,
+            VerticalAnchor::Middle,
+            VerticalAnchor::Bottom,
+        ] {
+            let frame = frame_on_display(display, size, anchor);
+            assert!(frame.y >= display.y);
+            assert!(frame.y <= display.y + display.height);
+            assert!(frame.x >= display.x);
+            assert_eq!(frame.x + frame.width, display.x + display.width);
+        }
+    }
+
+    #[test]
+    fn vertical_anchor_wire_tokens_round_trip() {
+        for anchor in [
+            VerticalAnchor::Top,
+            VerticalAnchor::Middle,
+            VerticalAnchor::Bottom,
+        ] {
+            assert_eq!(VerticalAnchor::parse(anchor.as_str()), Some(anchor));
+        }
+        assert_eq!(VerticalAnchor::parse("center"), None);
+        assert_eq!(VerticalAnchor::default(), VerticalAnchor::Middle);
+    }
+
+    #[test]
     fn removed_monitor_falls_back_to_primary() {
         let monitors = [
             Monitor {
@@ -412,7 +526,7 @@ mod tests {
             assert_eq!(contract.compact, COMPACT);
             assert_eq!(contract.expanded, EXPANDED);
             assert!(contract.right_anchored);
-            assert!(contract.vertically_centered);
+            assert!(contract.anchor_selectable);
             assert!(contract.hover_expands);
             assert!(contract.immediate_visual_collapse);
             assert!(contract.native_frame_cleanup);
