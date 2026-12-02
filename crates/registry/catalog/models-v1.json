@@ -3843,7 +3843,8 @@
       "owned_by": "kiro",
       "capabilities": [
         "chat",
-        "tools"
+        "tools",
+        "reasoning"
       ],
       "bindings": {
         "kiro": {
@@ -3852,7 +3853,8 @@
           "source": "embedded_fallback",
           "capabilities": [
             "chat",
-            "tools"
+            "tools",
+            "reasoning"
           ],
           "authority": {
             "models": true,

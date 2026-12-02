@@ -377,6 +377,10 @@ pub enum ModelCapability {
     Embedding,
     Audio,
     Tools,
+    /// The model emits a separate reasoning/thinking stream. Clients gate their
+    /// thinking controls on this flag, so a reasoning-capable model that omits
+    /// it is treated as unable to think at all.
+    Reasoning,
 }
 
 impl ModelCapability {
@@ -390,6 +394,7 @@ impl ModelCapability {
             ModelCapability::Embedding => "embedding",
             ModelCapability::Audio => "audio",
             ModelCapability::Tools => "tools",
+            ModelCapability::Reasoning => "reasoning",
         }
     }
 
@@ -404,6 +409,7 @@ impl ModelCapability {
             "embedding" | "embeddings" => Some(ModelCapability::Embedding),
             "audio" => Some(ModelCapability::Audio),
             "tools" | "function_calling" => Some(ModelCapability::Tools),
+            "reasoning" | "thinking" | "reasoning_content" => Some(ModelCapability::Reasoning),
             _ => None,
         }
     }

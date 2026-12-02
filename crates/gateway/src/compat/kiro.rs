@@ -148,7 +148,7 @@ pub fn openai_to_kiro_with_profile_and_session(
                     .get("parameters")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                sanitize_tool_schema(&mut schema);
+                sanitize_tool_schema(&mut schema, function["name"].as_str().unwrap_or(""));
                 json!({
                     "toolSpecification": {
                         "name": function["name"],
@@ -394,7 +394,7 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                     .or_else(|| function.get("input_schema"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                sanitize_tool_schema(&mut schema);
+                sanitize_tool_schema(&mut schema, name);
                 Some(json!({
                     "type": "function",
                     "name": name,
@@ -632,17 +632,24 @@ fn images_content(value: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Kiro validates tool input schemas against draft 2020-12 and answers
-/// `400 Improperly formed request` for anything outside its subset. The root
-/// must be an object schema; a root-level `array` is refused outright (nested
-/// arrays are fine), so a non-object root degrades to a permissive object.
-fn sanitize_tool_schema(schema: &mut Value) {
+/// Kiro validates tool input schemas against draft 2020-12. The root must be
+/// an object schema; a root-level `array`, an array-of-objects root, and the
+/// empty schema all answer `400 kiro:request_body_invalid` (nested arrays are
+/// fine). A non-object root therefore degrades to a permissive object - the
+/// only repair that keeps the request valid - and the loss is logged because
+/// the model then sees a parameter shape the caller never declared.
+fn sanitize_tool_schema(schema: &mut Value, tool_name: &str) {
     if schema.is_object() {
         sanitize_schema(schema);
         if schema.get("type").and_then(Value::as_str) == Some("object") {
             return;
         }
     }
+    tracing::warn!(
+        tool = %tool_name,
+        original = %schema,
+        "Kiro requires an object root schema; the tool's parameters were replaced with a permissive object"
+    );
     *schema = json!({"type": "object", "properties": {}});
 }
 
@@ -673,63 +680,35 @@ fn merge_system_into_input(input: &mut [Value], system: &str) {
     }
 }
 
-/// Only member schemas recurse. The `properties` container is a name-to-schema
-/// map, not a schema: handing it to `sanitize_schema` made a property literally
-/// named `type`/`items`/`properties` be read as a schema keyword, after which
-/// the container gained an injected `"type"` member that draft 2020-12 rejects
-/// (this is the real shape of the `todo` tool and the reported 400). DROP_KEYS
-/// also never runs on the container, so a property named `title`, `format` or
-/// `default` survives instead of being silently deleted from the user schema.
+/// Kiro validates tool input schemas against draft 2020-12. Live probes of
+/// `runtime.<region>.kiro.dev/v1/responses` show it accepts the ordinary
+/// keyword set (`format`, `pattern`, `minLength`, `default`, `title`, `$ref`,
+/// `$defs`, `const`, `enum`, `anyOf`, `oneOf`, nested `items`, and
+/// `additionalProperties`) and refuses only structural damage:
+///
+/// - a root that is not an object schema (`root array`, `array of objects`, and
+///   the empty schema `{}` all answer `400 kiro:request_body_invalid`), which
+///   [`sanitize_tool_schema`] repairs;
+/// - `properties` that is present but not an object;
+/// - `required` that is present but not an array;
+/// - `items` that is present but neither an object nor an array;
+/// - a member value that is not a schema at all.
+///
+/// Everything else is forwarded unchanged: dropping a well-formed keyword only
+/// hides the contract from the model without fixing any request.
 fn sanitize_schema(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            // Kiro rejects these keywords with "Improperly formed request".
-            const DROP_KEYS: &[&str] = &[
-                "additionalProperties",
-                "$schema",
-                "$id",
-                "$ref",
-                "$defs",
-                "definitions",
-                "title",
-                "examples",
-                "default",
-                "pattern",
-                "format",
-                "minLength",
-                "maxLength",
-                "minimum",
-                "maximum",
-                "exclusiveMinimum",
-                "exclusiveMaximum",
-                "minItems",
-                "maxItems",
-                "uniqueItems",
-                "minProperties",
-                "maxProperties",
-                "patternProperties",
-                "const",
-                "if",
-                "then",
-                "else",
-                "not",
-                "dependentRequired",
-                "dependentSchemas",
-            ];
-            for key in DROP_KEYS {
-                map.remove(*key);
-            }
-
-            // Kiro rejects required/properties when they are present but not the
-            // expected array/object shape.
-            if !matches!(map.get("required"), Some(Value::Array(_))) {
-                map.remove("required");
-            } else if map
-                .get("required")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-            {
-                map.remove("required");
+            // Shape checks only. See the doc comment above: these are the sole
+            // structural faults the upstream rejects. An absent `required` is
+            // fine, so only a present-but-wrong shape is removed - which also
+            // covers the empty array, itself a rejected shape.
+            match map.get("required") {
+                Some(Value::Array(names)) if !names.is_empty() => {}
+                Some(_) => {
+                    map.remove("required");
+                }
+                None => {}
             }
             if !matches!(map.get("properties"), Some(Value::Object(_))) {
                 map.remove("properties");
@@ -754,11 +733,18 @@ fn sanitize_schema(value: &mut Value) {
                 }
             }
 
-            // Kiro's tool schema parser rejects union combinators. Flatten a
-            // single-variant combinator; otherwise degrade to a permissive object.
+            // Combinators are accepted by the upstream (live probes: `oneOf`,
+            // `anyOf`, and nested combinators all answer 200), so a multi-variant
+            // combinator is preserved verbatim; replacing it with a permissive
+            // object used to erase the real contract from the model's view. A
+            // single-variant combinator is flattened because it means exactly
+            // what its variant means. Either way the variants are sanitized
+            // *before* they are merged, so a keyword that round-trips through
+            // the flattening still passes the shape checks.
             for combiner in ["oneOf", "anyOf", "allOf"] {
                 if let Some(Value::Array(mut variants)) = map.remove(combiner) {
                     variants.retain(|v| v.is_object());
+                    variants.iter_mut().for_each(sanitize_schema);
                     if variants.len() == 1 {
                         if let Value::Object(variant_obj) = variants.remove(0) {
                             for (k, v) in variant_obj {
@@ -766,16 +752,18 @@ fn sanitize_schema(value: &mut Value) {
                             }
                         }
                     } else {
-                        // Keep description, drop the invalid combinator shape.
-                        map.entry("type".to_string())
-                            .or_insert(Value::String("object".to_string()));
+                        map.insert(combiner.to_string(), Value::Array(variants));
                     }
                 }
             }
 
-            // A declared type must be a string; malformed values become "object".
+            // A declared type may be a string or a union array of strings (both
+            // answer 200 upstream). Anything else is malformed and becomes
+            // "object" so the schema stays usable.
             match map.get("type") {
                 Some(Value::String(_)) => {}
+                Some(Value::Array(types))
+                    if !types.is_empty() && types.iter().all(Value::is_string) => {}
                 Some(_) => {
                     map.insert("type".to_string(), Value::String("object".to_string()));
                 }
@@ -798,20 +786,9 @@ fn sanitize_schema(value: &mut Value) {
             {
                 map.insert("properties".to_string(), Value::Object(Map::new()));
             }
-            // If required names are not in properties, drop them.
-            if let (Some(Value::Array(required)), Some(Value::Object(props))) =
-                (map.get("required").cloned(), map.get("properties"))
-            {
-                let filtered: Vec<Value> = required
-                    .into_iter()
-                    .filter(|r| r.as_str().is_some_and(|name| props.contains_key(name)))
-                    .collect();
-                if filtered.is_empty() {
-                    map.remove("required");
-                } else {
-                    map.insert("required".to_string(), Value::Array(filtered));
-                }
-            }
+            // `required` naming a property that is absent is accepted upstream
+            // (live probe: 200), so it is forwarded as written rather than
+            // silently filtered down to the declared subset.
 
             match map.get_mut("items") {
                 Some(Value::Object(_)) => {
@@ -2244,7 +2221,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_schema_drops_keywords_and_flattens_unions_for_kiro() {
+    fn sanitize_schema_preserves_accepted_keywords_and_flattens_single_variant_unions() {
         let payload = openai_to_kiro(&json!({
             "model": "kiro/claude-opus-5.5",
             "messages": [{"role":"user","content":"hi"}],
@@ -2282,26 +2259,26 @@ mod tests {
 
         let schema = &payload["conversationState"]["currentMessage"]["userInputMessage"]
             ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"];
-        assert!(schema.get("additionalProperties").is_none());
-        // required kept only for properties that exist
+        // Every keyword below answers 200 on the live endpoint, so it survives.
+        assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
+        // `required` is forwarded as written, including a name with no property.
         let req = schema["required"].as_array().expect("required array");
-        assert_eq!(req, &vec![json!("a")]);
+        assert_eq!(req, &vec![json!("a"), json!("ghost")]);
 
         let props = schema["properties"].as_object().expect("props");
-        // oneOf with >1 variants degraded to object, no combinator key
+        // A multi-variant combinator is preserved: the upstream accepts it.
         let a = &props["a"];
-        assert!(a.get("oneOf").is_none());
-        assert!(a.get("anyOf").is_none());
-        assert!(a.get("format").is_none());
-        assert!(a.get("pattern").is_none());
-        assert_eq!(a.get("type").and_then(Value::as_str), Some("object"));
+        let variants = a["oneOf"].as_array().expect("oneOf preserved");
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0]["format"], json!("date-time"));
+        assert_eq!(variants[0]["pattern"], json!("^x"));
 
-        // b: empty required removed, additionalProperties removed, minLength removed
+        // b: an empty required is the one shape upstream rejects, so it goes.
         let b = &props["b"];
         assert!(b.get("required").is_none());
-        assert!(b.get("additionalProperties").is_none());
+        assert_eq!(b.get("additionalProperties"), Some(&json!(false)));
         let bx = &b["properties"]["x"];
-        assert!(bx.get("minLength").is_none());
+        assert_eq!(bx["minLength"], json!(1));
         assert_eq!(bx.get("type").and_then(Value::as_str), Some("string"));
 
         // c: single-variant anyOf flattened
@@ -2424,6 +2401,95 @@ mod tests {
         assert_eq!(none["type"], "object");
     }
 
+    /// Union combinators are accepted upstream (live probes of `oneOf`,
+    /// `anyOf`, and nested combinators all answer 200), so a multi-variant
+    /// combinator used to be replaced by a permissive object, which erased the
+    /// real parameter contract from the model's view. It must survive intact.
+    #[test]
+    fn sanitize_schema_preserves_multi_variant_combinators() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{"type":"function","function":{"name":"t","description":"d","parameters":
+                {"type":"object","properties":{
+                    "value": {"oneOf":[{"type":"string"},{"type":"number"}]},
+                    "tags": {"anyOf":[{"type":"string"},{"type":"null"}]}
+                }}
+            }}]
+        }))
+        .unwrap();
+        let props = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"]
+            ["properties"];
+        let value = props["value"]["oneOf"].as_array().expect("oneOf preserved");
+        assert_eq!(value.len(), 2);
+        assert_eq!(value[0]["type"], json!("string"));
+        assert_eq!(value[1]["type"], json!("number"));
+        let tags = props["tags"]["anyOf"].as_array().expect("anyOf preserved");
+        assert_eq!(tags.len(), 2);
+    }
+
+    /// A single-variant combinator means exactly what its variant means, so it
+    /// is flattened - but the variant must still pass the shape checks after
+    /// being merged. Previously the merge happened after sanitizing, so a
+    /// `required` that is not an array, or an empty one, leaked through.
+    #[test]
+    fn sanitize_schema_rechecks_merged_single_variant() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{"type":"function","function":{"name":"t","description":"d","parameters":
+                {"type":"object","properties":{
+                    "a": {"oneOf":[{"type":"object","required":[],"properties":{"x":{"type":"string"}}}]}
+                }}
+            }}]
+        }))
+        .unwrap();
+        let a = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"]
+            ["properties"]["a"];
+        assert!(a.get("oneOf").is_none(), "single variant flattened");
+        assert_eq!(a["type"], json!("object"));
+        // An empty `required` is a shape the upstream rejects, so it must not
+        // survive the merge.
+        assert!(a.get("required").is_none(), "empty required leaked: {a}");
+    }
+
+    /// `required` is forwarded as written, including a name with no matching
+    /// property: the live endpoint answers 200 for that shape, and filtering it
+    /// only hid the contract from the model.
+    #[test]
+    fn sanitize_schema_forwards_required_with_unknown_names() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{"type":"function","function":{"name":"t","description":"d","parameters":
+                {"type":"object","required":["a","ghost"],"properties":{"a":{"type":"string"}}}
+            }}]
+        }))
+        .unwrap();
+        let schema = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"];
+        assert_eq!(schema["required"], json!(["a", "ghost"]));
+    }
+
+    /// Union `type` arrays are accepted upstream, so they reach the wire intact.
+    #[test]
+    fn sanitize_schema_preserves_type_unions() {
+        let payload = openai_to_kiro(&json!({
+            "model": "kiro/claude-opus-5.5",
+            "messages": [{"role":"user","content":"hi"}],
+            "tools": [{"type":"function","function":{"name":"t","description":"d","parameters":
+                {"type":"object","properties":{"a":{"type":["string","null"]}}}
+            }}]
+        }))
+        .unwrap();
+        let a = &payload["conversationState"]["currentMessage"]["userInputMessage"]
+            ["userInputMessageContext"]["tools"][0]["toolSpecification"]["inputSchema"]["json"]
+            ["properties"]["a"];
+        assert_eq!(a["type"], json!(["string", "null"]));
+    }
+
     /// Some Kiro account classes answer `400 systemPrompt field is not enabled
     /// for this user` with `param: instructions`, so the Responses path must not
     /// send `instructions`; the system text belongs to the leading user turn.
@@ -2523,8 +2589,9 @@ mod tests {
         assert_eq!(envelope["reasoningText"]["signature"], "sig-1");
     }
 
-    /// Shapes taken from the real 400 dump: required names that are not
-    /// properties, a `const` keyword, and a nested array parameter.
+    /// Real tool shapes from the 400 dump. Only the structural faults are
+    /// repaired: a keyword the upstream accepts (a `const`, a nested array
+    /// parameter, a `required` name with no property) is forwarded as written.
     #[test]
     fn sanitize_schema_repairs_real_kiro_400_dump_shapes() {
         let payload = openai_to_kiro(&json!({
@@ -2566,15 +2633,15 @@ mod tests {
             .as_array()
             .expect("tools");
         let show = &tools[0]["toolSpecification"]["inputSchema"]["json"];
-        assert_eq!(show["required"], json!(["html"]));
-        assert!(show["properties"].get("title").is_none());
+        assert_eq!(show["required"], json!(["html", "title"]));
+        assert_eq!(show["properties"]["height"]["type"], json!("integer"));
 
         let ast = &tools[1]["toolSpecification"]["inputSchema"]["json"];
-        assert_eq!(ast["required"], json!(["lang"]));
-        assert!(ast["properties"].get("pattern").is_none());
+        assert_eq!(ast["required"], json!(["pattern", "lang"]));
+        assert_eq!(ast["properties"]["paths"]["items"]["type"], json!("string"));
 
         let ev = &tools[2]["toolSpecification"]["inputSchema"]["json"];
-        assert!(ev["properties"]["language"].get("const").is_none());
+        assert_eq!(ev["properties"]["language"]["const"], json!("js"));
         assert_eq!(ev["properties"]["language"]["type"], "string");
     }
 }
