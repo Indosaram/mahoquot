@@ -2593,6 +2593,29 @@ fn quota_probe_allowed(state: &AppState, canonical_model: Option<&str>) -> bool 
     }
 }
 
+/// The `tools` array of a Kiro wire body, serialized on its own.
+///
+/// `target_body_prefix` keeps only the first 4000 chars, and `conversationState`
+/// occupies the front of a Kiro body, so tool schemas are exactly what gets cut
+/// off - and a tool schema is the usual cause of a 400. Returns `None` when the
+/// body has no tools, letting the caller skip the field.
+fn kiro_tools_snippet(target_body: &[u8], limit: usize) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(target_body).ok()?;
+    let tools = parsed.get("tools")?;
+    if tools.as_array().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    Some(
+        tools
+            .to_string()
+            .chars()
+            .take(limit)
+            .collect::<String>()
+            .replace('\n', "\\n")
+            .replace('\r', "\\r"),
+    )
+}
+
 /// Parses a Retry-After header value in either RFC 9110 form: an integer
 /// number of seconds, or an HTTP-date. The date form is honoured because an
 /// upstream that sends it expects the account to return at that instant;
@@ -8155,6 +8178,7 @@ pub async fn handle_relay(
                                     .collect::<String>()
                                     .replace('\n', "\\n")
                                     .replace('\r', "\\r");
+                                let tools_snippet = kiro_tools_snippet(&target_body, 8000);
                                 tracing::warn!(
                                     event = "kiro_upstream_client_error",
                                     account = %member.id(),
@@ -8165,6 +8189,7 @@ pub async fn handle_relay(
                                     content_type = "application/json",
                                     body = %body_snippet,
                                     target_body_prefix = %target_snippet,
+                                    tools = ?tools_snippet,
                                     "Kiro upstream returned 4xx; captured body snippet for diagnosis"
                                 );
                                 return body_response(
@@ -8674,6 +8699,7 @@ pub async fn handle_relay(
                 .collect::<String>()
                 .replace('\n', "\\n")
                 .replace('\r', "\\r");
+            let tools_snippet = kiro_tools_snippet(&target_body, 8000);
             tracing::warn!(
                 event = "kiro_upstream_client_error",
                 account = %member.id(),
@@ -8684,6 +8710,7 @@ pub async fn handle_relay(
                 content_type = ?failure.content_type,
                 body = %body_snippet,
                 target_body_prefix = %target_snippet,
+                tools = ?tools_snippet,
                 "Kiro upstream returned 4xx; captured body snippet for diagnosis"
             );
         }
