@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { groupNotchProviders, providerAtPoint } from "../lib/notch";
+import {
+  NOTCH_WHEEL_STEP_PX,
+  advanceNotchPage,
+  clampPageStart,
+  groupNotchProviders,
+  providerAtPoint,
+} from "../lib/notch";
 
 describe("providerAtPoint", () => {
   const icons = [
@@ -159,5 +165,68 @@ describe("groupNotchProviders", () => {
     expect(groups[0]?.accountCount).toBe(3);
     expect(groups[0]?.rows[0]?.usedPercent).toBe(70);
     expect(groups[0]?.rows[0]?.resetSeconds).toBe(300);
+  });
+});
+
+describe("clampPageStart", () => {
+  it("pins the window at zero when every provider fits", () => {
+    expect(clampPageStart(3, 4, 6)).toBe(0);
+    expect(clampPageStart(-2, 6, 6)).toBe(0);
+  });
+
+  it("keeps the last page full instead of trailing empty rows", () => {
+    expect(clampPageStart(0, 9, 6)).toBe(0);
+    expect(clampPageStart(5, 9, 6)).toBe(3);
+    expect(clampPageStart(99, 9, 6)).toBe(3);
+  });
+
+  it("normalises a non-numeric offset to the first page", () => {
+    expect(clampPageStart(Number.NaN, 9, 6)).toBe(0);
+  });
+});
+
+describe("advanceNotchPage", () => {
+  const start = { pageStart: 0, carried: 0 };
+
+  it("moves one provider per wheel step", () => {
+    expect(advanceNotchPage(start, NOTCH_WHEEL_STEP_PX, 9, 6)).toEqual({
+      pageStart: 1,
+      carried: 0,
+    });
+    expect(advanceNotchPage(start, -NOTCH_WHEEL_STEP_PX, 9, 6)).toEqual({
+      pageStart: 0,
+      carried: 0,
+    });
+  });
+
+  it("accumulates sub-step trackpad motion until it crosses a step", () => {
+    const first = advanceNotchPage(start, 24, 9, 6);
+    expect(first).toEqual({ pageStart: 0, carried: 24 });
+    const second = advanceNotchPage(first, 24, 9, 6);
+    expect(second).toEqual({ pageStart: 1, carried: 0 });
+  });
+
+  it("drops the remainder after a step so a flick cannot queue jumps", () => {
+    expect(advanceNotchPage(start, NOTCH_WHEEL_STEP_PX * 4, 9, 6)).toEqual({
+      pageStart: 1,
+      carried: 0,
+    });
+  });
+
+  it("starts fresh when the direction flips mid-gesture", () => {
+    const carried = advanceNotchPage(start, 30, 9, 6);
+    expect(carried.carried).toBe(30);
+    expect(advanceNotchPage(carried, -NOTCH_WHEEL_STEP_PX, 9, 6)).toEqual({
+      pageStart: 0,
+      carried: 0,
+    });
+  });
+
+  it("ignores wheel input when every provider fits", () => {
+    expect(advanceNotchPage(start, NOTCH_WHEEL_STEP_PX, 6, 6)).toEqual({
+      pageStart: 0,
+      carried: 0,
+    });
+    expect(advanceNotchPage(start, 0, 9, 6)).toEqual({ pageStart: 0, carried: 0 });
   });
 });

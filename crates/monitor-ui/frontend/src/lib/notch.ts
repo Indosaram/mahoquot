@@ -15,6 +15,61 @@ export interface HoverTarget {
   };
 }
 
+/**
+ * Wheel travel, in logical pixels, that advances the island by one provider.
+ * A classic mouse notch is ~3 lines; the native shell normalises lines to 16px
+ * so one notch clears this threshold while a trackpad gesture steps smoothly.
+ */
+export const NOTCH_WHEEL_STEP_PX = 40;
+
+export interface NotchWheelState {
+  /** Index of the first provider rendered at the top of the dial column. */
+  readonly pageStart: number;
+  /** Sub-threshold remainder, so slow trackpad motion still accumulates. */
+  readonly carried: number;
+}
+
+export interface NotchScrollDelta {
+  readonly deltaY: number;
+  /** Monotonic stamp: identical deltas must still reach the surface. */
+  readonly seq: number;
+}
+
+/**
+ * The column scrolls provider by provider rather than in fixed pages, so the
+ * last providers are reachable without a partly empty trailing page. The start
+ * clamps to `total - pageSize` because the column always renders a full page.
+ */
+export const clampPageStart = (pageStart: number, total: number, pageSize: number): number => {
+  if (total <= pageSize) return 0;
+  const maxStart = total - pageSize;
+  if (!Number.isFinite(pageStart)) return 0;
+  return Math.min(Math.max(0, Math.trunc(pageStart)), maxStart);
+};
+
+/**
+ * One wheel notch moves one provider. macOS delivers dozens of sub-pixel
+ * deltas per gesture, so the remainder carries between events instead of each
+ * one rounding to zero; a direction flip starts fresh rather than paying off
+ * the previous gesture's debt. Excess travel is dropped after a step so a fast
+ * flick cannot queue up a burst of later jumps.
+ */
+export const advanceNotchPage = (
+  state: NotchWheelState,
+  deltaY: number,
+  total: number,
+  pageSize: number,
+): NotchWheelState => {
+  const pageStart = clampPageStart(state.pageStart, total, pageSize);
+  if (total <= pageSize || !Number.isFinite(deltaY) || deltaY === 0) {
+    return { pageStart, carried: 0 };
+  }
+  const sameDirection = state.carried === 0 || Math.sign(state.carried) === Math.sign(deltaY);
+  const pending = (sameDirection ? state.carried : 0) + deltaY;
+  if (Math.abs(pending) < NOTCH_WHEEL_STEP_PX) return { pageStart, carried: pending };
+  return { pageStart: clampPageStart(pageStart + Math.sign(pending), total, pageSize), carried: 0 };
+};
+
 export const providerAtPoint = (
   point: LocalPoint | null | undefined,
   targets: readonly HoverTarget[],

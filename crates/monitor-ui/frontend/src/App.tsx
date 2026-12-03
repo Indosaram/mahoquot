@@ -17,7 +17,11 @@ import { AccountsSurface, accountMenuItems } from "./components/AccountsSurface"
 import { AgentsSurface } from "./components/AgentsSurface";
 import { ContextMenu, useContextMenu } from "./components/ContextMenu";
 import { DurableLogs } from "./components/DurableLogs";
-import { type NotchLocalPoint, NotchSurface } from "./components/NotchSurface";
+import {
+  type NotchLocalPoint,
+  type NotchScrollDelta,
+  NotchSurface,
+} from "./components/NotchSurface";
 import { OverviewDashboard } from "./components/OverviewDashboard";
 import { ProviderGlyph, providerLabel } from "./components/ProviderGlyph";
 import { ProviderModelsPanel, withModelDisabled } from "./components/ProviderModelsPanel";
@@ -1186,6 +1190,7 @@ export default function App() {
   // App owns both subscriptions and NotchSurface only renders the result.
   const [notchExpanded, setNotchExpanded] = useState(false);
   const [nativeCursor, setNativeCursor] = useState<NotchLocalPoint | null>(null);
+  const [notchScroll, setNotchScroll] = useState<NotchScrollDelta | null>(null);
   useEffect(() => {
     if (surface !== "notch") return;
     const hover = (event: Event) => {
@@ -1194,8 +1199,12 @@ export default function App() {
     const cursor = (event: Event) => {
       setNativeCursor(((event as CustomEvent<unknown>).detail as NotchLocalPoint | null) ?? null);
     };
+    const scroll = (event: Event) => {
+      setNotchScroll(((event as CustomEvent<unknown>).detail as NotchScrollDelta | null) ?? null);
+    };
     window.addEventListener("mahoquot:notch-hover", hover);
     window.addEventListener("mahoquot:notch-cursor", cursor);
+    window.addEventListener("mahoquot:notch-scroll", scroll);
     const api = (
       window as {
         __TAURI__?: {
@@ -1225,10 +1234,14 @@ export default function App() {
     subscribe("notch-cursor", (payload) =>
       setNativeCursor((payload as NotchLocalPoint | null) ?? null),
     );
+    subscribe("notch-scroll", (payload) =>
+      setNotchScroll((payload as NotchScrollDelta | null) ?? null),
+    );
     return () => {
       cancelled = true;
       window.removeEventListener("mahoquot:notch-hover", hover);
       window.removeEventListener("mahoquot:notch-cursor", cursor);
+      window.removeEventListener("mahoquot:notch-scroll", scroll);
       for (const dispose of disposers) dispose();
     };
   }, [surface]);
@@ -2380,6 +2393,7 @@ export default function App() {
         clineQuotaDisplay={clineQuotaDisplay}
         notchExpanded={notchExpanded}
         nativeCursor={nativeCursor}
+        notchScroll={notchScroll}
       />
     );
   }

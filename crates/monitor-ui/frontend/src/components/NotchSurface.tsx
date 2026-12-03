@@ -5,6 +5,10 @@ import { type NormalizedAccount, formatResetTime } from "@/lib/accounts";
 import {
   type NotchAccountEntry,
   type NotchProviderGroup,
+  type NotchScrollDelta,
+  type NotchWheelState,
+  advanceNotchPage,
+  clampPageStart,
   groupNotchProviders,
   providerAtPoint,
 } from "@/lib/notch";
@@ -19,8 +23,13 @@ import { providerLabel } from "./ProviderGlyph";
 // ViewBox 0 0 108 520, shared by shadow/glass/edge layers.
 const NOTCH_ISLAND_PATH = "M108 0 C108 22 0 33 0 55 V465 C0 487 108 498 108 520 Z";
 
-/** CSS sizes the dials for at most seven rings; the DOM renders in lockstep. */
-const MAX_NOTCH_RING_ITEMS = 7;
+/**
+ * How many dials fit inside the island at once. Measured against the expanded
+ * silhouette (464px tall): six rings keep ~20px of clearance top and bottom,
+ * while seven overflows it by 15px above and 11px below. The column therefore
+ * pages in windows of six instead of clipping the overflow away.
+ */
+const NOTCH_PAGE_ITEMS = 6;
 
 type NotchEmptyState = "empty" | Exclude<LoadState, "online">;
 
@@ -176,6 +185,9 @@ const NotchGlyph = ({ provider }: { provider: string }) => {
 /** Cursor position in notch-local coordinates, forwarded by the native shell. */
 export type NotchLocalPoint = { x: number; y: number };
 
+/** Wheel delta in notch-local terms, forwarded by the native shell. */
+export type { NotchScrollDelta } from "@/lib/notch";
+
 interface NotchSurfaceProps {
   accounts: readonly NormalizedAccount[];
   loadState: LoadState;
@@ -184,6 +196,8 @@ interface NotchSurfaceProps {
   notchExpanded: boolean;
   /** Native cursor forwarded by App; drives stage-two tooltip hover. */
   nativeCursor: NotchLocalPoint | null;
+  /** Native wheel delta forwarded by App; pages the dial column. */
+  notchScroll?: NotchScrollDelta | null;
   /** Bare slugs of Cline models whose daily bucket renders (Settings). */
   clineQuotaDisplay?: readonly string[];
 }
@@ -199,9 +213,14 @@ export function NotchSurface({
   showRemaining,
   notchExpanded,
   nativeCursor,
+  notchScroll = null,
   clineQuotaDisplay = CLINE_QUOTA_DISPLAY_DEFAULT,
 }: NotchSurfaceProps) {
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null);
+  const [pageStart, setPageStart] = useState(0);
+  // Wheel travel accumulates across events, so it must not trigger renders.
+  const wheelState = useRef<NotchWheelState>({ pageStart: 0, carried: 0 });
+  const lastScrollSeq = useRef(0);
   const tooltipId = useId();
   const rimId = `notch-rim-${useId().replace(/:/g, "")}`;
   const focusedProvider = useRef<string | null>(null);
@@ -234,6 +253,14 @@ export function NotchSurface({
 
   useEffect(() => {
     if (!notchExpanded) setActiveTooltip(null);
+  }, [notchExpanded]);
+
+  // The dock always reopens at the first provider: a half-scrolled column
+  // would hide whichever provider just hit its limit.
+  useEffect(() => {
+    if (notchExpanded) return;
+    wheelState.current = { pageStart: 0, carried: 0 };
+    setPageStart(0);
   }, [notchExpanded]);
 
   // The webview gets no pointer events while another app is frontmost, so the
@@ -276,10 +303,36 @@ export function NotchSurface({
           })),
         )
       : [];
-  // data-count and the rendered ring must stay in lockstep: with eight or more
-  // providers the column would otherwise outgrow the island, since the CSS
-  // sizes dials only for counts 1-7.
-  const visibleNotchGroups = notchGroups.slice(0, MAX_NOTCH_RING_ITEMS);
+  // The island shows a fixed-size window onto the provider list: six dials is
+  // the most the silhouette holds, and the column slides one provider per
+  // wheel notch so the last providers stay reachable. Clamping on read (rather
+  // than only on write) keeps the window valid when accounts disappear.
+  const pageStartClamped = clampPageStart(pageStart, notchGroups.length, NOTCH_PAGE_ITEMS);
+  const visibleNotchGroups = notchGroups.slice(
+    pageStartClamped,
+    pageStartClamped + NOTCH_PAGE_ITEMS,
+  );
+  const paged = notchGroups.length > NOTCH_PAGE_ITEMS;
+  const pageProgress = paged ? pageStartClamped / (notchGroups.length - NOTCH_PAGE_ITEMS) : 0;
+  const pageRatio = NOTCH_PAGE_ITEMS / Math.max(notchGroups.length, NOTCH_PAGE_ITEMS);
+
+  // Paging is native-driven for the same reason hover is: the notch window
+  // never becomes key, so WKWebView sees no wheel events while another app is
+  // frontmost. The shell forwards wheel deltas and this effect only advances
+  // the window. `seq` dedupes, because the effect also re-runs on cursor moves.
+  useEffect(() => {
+    if (!notchScroll || notchScroll.seq === lastScrollSeq.current) return;
+    lastScrollSeq.current = notchScroll.seq;
+    if (!notchExpanded || notchGroups.length <= NOTCH_PAGE_ITEMS) return;
+    const next = advanceNotchPage(
+      wheelState.current,
+      notchScroll.deltaY,
+      notchGroups.length,
+      NOTCH_PAGE_ITEMS,
+    );
+    wheelState.current = next;
+    setPageStart(next.pageStart);
+  }, [notchScroll, notchExpanded, notchGroups.length]);
   const emptyState: NotchEmptyState = loadState === "online" ? "empty" : loadState;
   const emptyCopy = EMPTY_RING_COPY[emptyState];
   const emptyTone: NotchTone =
@@ -383,7 +436,6 @@ export function NotchSurface({
         data-state={emptyState}
       >
         <div className="notch-trigger-strip" data-testid="notch-trigger-strip" />
-        <span className="notch-handle" data-testid="notch-handle" aria-hidden="true" />
         <div className="notch-body">
           <div className="notch-island-shape" aria-hidden="true">
             <svg
@@ -418,7 +470,25 @@ export function NotchSurface({
           <div
             className={`notch-surface${notchExpanded ? " expanded" : ""}`}
             data-count={visibleNotchGroups.length}
+            data-paged={paged ? "true" : undefined}
           >
+            {paged ? (
+              // A scrollbar, not a page counter: the column is only 34px wide
+              // and six dials already fill the silhouette, so the affordance
+              // has to overlay the empty gutter beside the rings.
+              <span
+                className="notch-scroll-rail"
+                data-testid="notch-scroll-rail"
+                aria-hidden="true"
+              >
+                <i
+                  style={{
+                    height: `${pageRatio * 100}%`,
+                    top: `${(1 - pageRatio) * pageProgress * 100}%`,
+                  }}
+                />
+              </span>
+            ) : null}
             {visibleNotchGroups.length ? (
               visibleNotchGroups.map((group) => {
                 const worst = dialUsedPercent(group);

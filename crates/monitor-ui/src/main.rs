@@ -372,6 +372,10 @@ struct NotchHoverState {
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(target_os = "macos")]
     last_hit_test_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Monotonic stamp on forwarded wheel deltas. The webview dedupes on it,
+    /// so two identical deltas in a row must not collapse into one.
+    #[cfg(target_os = "macos")]
+    scroll_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(serde::Serialize)]
@@ -1830,6 +1834,48 @@ fn sync_notch_hover(
     }
 }
 
+/// Forwards a wheel notch to the notch document. `NSEvent` reports line-based
+/// deltas for a classic wheel and point-based ones for a trackpad; the frontend
+/// steps one provider per 40px, so lines are scaled to that same unit here and
+/// the surface can accumulate both sources without knowing which it got.
+#[cfg(target_os = "macos")]
+fn forward_notch_scroll(
+    app: &AppHandle,
+    expanded: &std::sync::atomic::AtomicBool,
+    scroll_seq: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    event: *mut objc::runtime::Object,
+) {
+    use objc::{msg_send, sel, sel_impl};
+    use std::sync::atomic::Ordering;
+
+    if !expanded.load(Ordering::Relaxed) || event.is_null() {
+        return;
+    }
+    let Some(window) = app.get_webview_window(NOTCH_WINDOW_LABEL) else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Some(rect) = platform::notch_screen_rect(&window) else {
+        return;
+    };
+    let cursor = platform::cursor_location();
+    if !notch::cursor_within(&rect, &cursor) {
+        return;
+    }
+    let (delta, precise): (f64, bool) =
+        unsafe { (msg_send![event, deltaY], msg_send![event, hasPreciseScrollingDeltas]) };
+    let pixels = if precise { delta } else { delta * 16.0 };
+    if !pixels.is_finite() || pixels == 0.0 {
+        return;
+    }
+    let seq = scroll_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('mahoquot:notch-scroll',{{detail:{{deltaY:{pixels:.2},seq:{seq}}}}}));"
+    ));
+}
+
 /// Logical bounds of every connected display in AppKit screen space (origin
 /// bottom-left). Tauri reports physical coordinates with a top-left origin;
 /// positions only flip vertically, so each monitor's y range survives a
@@ -2701,6 +2747,8 @@ fn main() {
             generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(target_os = "macos")]
             last_hit_test_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(target_os = "macos")]
+            scroll_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
         .manage(Config {
             base_url,

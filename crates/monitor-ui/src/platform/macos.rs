@@ -52,7 +52,7 @@ struct CgRect {
     size: CgSize,
 }
 
-pub struct NotchHoverMonitors(pub std::sync::Mutex<[*mut objc::runtime::Object; 3]>);
+pub struct NotchHoverMonitors(pub std::sync::Mutex<[*mut objc::runtime::Object; 5]>);
 
 unsafe impl Send for NotchHoverMonitors {}
 unsafe impl Sync for NotchHoverMonitors {}
@@ -236,8 +236,39 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
     })
     .copy();
 
+    // The island pages its provider column on wheel input. WKWebView cannot
+    // deliver that: the notch window never becomes key, so while another app
+    // is frontmost the webview sees no scroll events at all. The monitors read
+    // the wheel themselves and forward a normalized delta to the same document.
+    // Global covers other apps being frontmost; local covers our own windows
+    // (global monitors stay silent for events delivered to this process).
+    let scroll_handle = app.clone();
+    let scroll_expanded = state.expanded.clone();
+    let scroll_seq = state.scroll_seq.clone();
+    let scroll_handler = ConcreteBlock::new(move |event: *mut objc::runtime::Object| {
+        crate::forward_notch_scroll(&scroll_handle, &scroll_expanded, &scroll_seq, event);
+    })
+    .copy();
+
+    let local_scroll_handle = app.clone();
+    let local_scroll_expanded = state.expanded.clone();
+    let local_scroll_seq = state.scroll_seq.clone();
+    let local_scroll_handler = ConcreteBlock::new(
+        move |event: *mut objc::runtime::Object| -> *mut objc::runtime::Object {
+            crate::forward_notch_scroll(
+                &local_scroll_handle,
+                &local_scroll_expanded,
+                &local_scroll_seq,
+                event,
+            );
+            event
+        },
+    )
+    .copy();
+
     unsafe {
         let mouse_moved_mask: u64 = 1 << 5;
+        let scroll_wheel_mask: u64 = 1 << 22;
         let global_token: *mut objc::runtime::Object = msg_send![
             class!(NSEvent),
             addGlobalMonitorForEventsMatchingMask: mouse_moved_mask
@@ -247,6 +278,16 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
             class!(NSEvent),
             addLocalMonitorForEventsMatchingMask: mouse_moved_mask
             handler: &*local_handler
+        ];
+        let scroll_token: *mut objc::runtime::Object = msg_send![
+            class!(NSEvent),
+            addGlobalMonitorForEventsMatchingMask: scroll_wheel_mask
+            handler: &*scroll_handler
+        ];
+        let local_scroll_token: *mut objc::runtime::Object = msg_send![
+            class!(NSEvent),
+            addLocalMonitorForEventsMatchingMask: scroll_wheel_mask
+            handler: &*local_scroll_handler
         ];
 
         // Observe screen configuration/resolution/arrangement changes
@@ -267,6 +308,8 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
         app.manage(NotchHoverMonitors(std::sync::Mutex::new([
             global_token,
             local_token,
+            scroll_token,
+            local_scroll_token,
             screen_observer_token,
         ])));
     }
@@ -288,9 +331,15 @@ pub fn cleanup_notch_hover_watch(app: &AppHandle) {
                 let _: () = msg_send![class!(NSEvent), removeMonitor: tokens[1]];
             }
             if !tokens[2].is_null() {
+                let _: () = msg_send![class!(NSEvent), removeMonitor: tokens[2]];
+            }
+            if !tokens[3].is_null() {
+                let _: () = msg_send![class!(NSEvent), removeMonitor: tokens[3]];
+            }
+            if !tokens[4].is_null() {
                 let center: *mut objc::runtime::Object =
                     msg_send![class!(NSNotificationCenter), defaultCenter];
-                let _: () = msg_send![center, removeObserver: tokens[2]];
+                let _: () = msg_send![center, removeObserver: tokens[4]];
             }
         }
     };

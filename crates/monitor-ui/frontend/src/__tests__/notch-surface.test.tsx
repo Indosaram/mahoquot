@@ -54,7 +54,7 @@ const account = (overrides: {
   }) as unknown as NormalizedAccount;
 
 describe("NotchSurface ring sizing", () => {
-  it("renders at most seven providers so data-count matches the DOM", () => {
+  it("renders one page of six providers and pages the rest by wheel", () => {
     const providers = [
       "codex",
       "claude",
@@ -66,21 +66,82 @@ describe("NotchSurface ring sizing", () => {
       "kiro",
       "groq",
     ];
-    const { container } = render(
+    const accounts = providers.map((provider, index) => account({ id: `acct-${index}`, provider }));
+    const { container, rerender } = render(
       <NotchSurface
-        accounts={providers.map((provider, index) => account({ id: `acct-${index}`, provider }))}
+        accounts={accounts}
         loadState="online"
         showRemaining={false}
-        notchExpanded={false}
+        notchExpanded
         nativeCursor={null}
       />,
     );
 
     const surface = container.querySelector(".notch-surface");
-    expect(surface?.getAttribute("data-count")).toBe("7");
-    expect(container.querySelectorAll(".notch-ring-item")).toHaveLength(7);
+    // Nine providers, but the silhouette only holds six dials: the column pages.
+    expect(surface?.getAttribute("data-count")).toBe("6");
+    expect(surface?.getAttribute("data-paged")).toBe("true");
+    expect(container.querySelectorAll(".notch-ring-item")).toHaveLength(6);
     expect(screen.getByTestId("notch-ring-codex")).toBeTruthy();
     expect(screen.queryByTestId("notch-ring-groq")).toBeNull();
+
+    const rail = screen.getByTestId("notch-scroll-rail");
+    // Six of nine providers visible: the thumb fills two thirds from the top.
+    const railThumb = rail.querySelector("i");
+    expect(railThumb?.style.top).toBe("0%");
+    expect(Number.parseFloat(railThumb?.style.height ?? "")).toBeCloseTo(66.67, 1);
+
+    // One wheel notch (>= 40px) advances a single provider, not a whole page.
+    rerender(
+      <NotchSurface
+        accounts={accounts}
+        loadState="online"
+        showRemaining={false}
+        notchExpanded
+        nativeCursor={null}
+        notchScroll={{ deltaY: 48, seq: 1 }}
+      />,
+    );
+    expect(screen.queryByTestId("notch-ring-codex")).toBeNull();
+    expect(screen.getByTestId("notch-ring-kimi")).toBeTruthy();
+
+    // Scrolling to the end stops at the last full page: three notches is the
+    // whole range, so the ninth provider is on screen and the first three are
+    // gone rather than the column running off into blank rows.
+    for (const seq of [2, 3]) {
+      rerender(
+        <NotchSurface
+          accounts={accounts}
+          loadState="online"
+          showRemaining={false}
+          notchExpanded
+          nativeCursor={null}
+          notchScroll={{ deltaY: 48, seq }}
+        />,
+      );
+    }
+    expect(screen.queryByTestId("notch-ring-antigravity")).toBeNull();
+    expect(screen.getByTestId("notch-ring-groq")).toBeTruthy();
+    expect(container.querySelectorAll(".notch-ring-item")).toHaveLength(6);
+  });
+
+  it("does not page when every provider fits", () => {
+    const providers = ["codex", "claude", "antigravity"];
+    const { container } = render(
+      <NotchSurface
+        accounts={providers.map((provider, index) => account({ id: `acct-${index}`, provider }))}
+        loadState="online"
+        showRemaining={false}
+        notchExpanded
+        nativeCursor={null}
+        notchScroll={{ deltaY: 48, seq: 1 }}
+      />,
+    );
+
+    const surface = container.querySelector(".notch-surface");
+    expect(surface?.getAttribute("data-count")).toBe("3");
+    expect(surface?.getAttribute("data-paged")).toBeNull();
+    expect(screen.getByTestId("notch-ring-codex")).toBeTruthy();
   });
 });
 
