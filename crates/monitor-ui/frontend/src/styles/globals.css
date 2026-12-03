@@ -4914,13 +4914,31 @@ h2 {
   transform: translateY(-50%);
   transition: opacity 0.18s ease;
 }
+/* Opening runs native-first: `set_notch_window_frame` grows the window to
+   420x560 and only then does the app eval the `mahoquot:notch-hover` event, so
+   there is always at least one painted frame where the CSS still says
+   "collapsed" inside an already-grown window. In that frame the 8px shell sits
+   at the far right of a 420px viewport and every other notch layer is hidden,
+   leaving this 5x88 pill painting alone as a gray bar off the island's corner.
+   React state cannot close that gap - it only lands after the event - so the
+   guard has to be layout-synchronous. The compact window is 8px wide and the
+   expanded one 420px, so viewport width alone identifies a grown frame and
+   drops the handle in the same layout pass, before any event is delivered.
+   The `.expanded` rule below stays as the second layer once state catches up. */
+@media (min-width: 100px) {
+  .notch-shell .notch-handle {
+    /* `transition: none` is not decoration: the guard flips opacity from 1 to
+       0 in the grown frame, and the handle's own 0.18s fade would animate that
+       flip, repainting the gray bar for exactly the 180ms the user sees. With
+       the fade suppressed the handle is gone in the same layout pass. */
+    transition: none;
+    opacity: 0;
+  }
+}
 .notch-shell.expanded .notch-handle {
-  /* Opening resizes the window to 420x560 in a single frame while the island
-     is still translated off the right edge. Fading the 5x88 edge handle out
-     over 0.18s left it floating alone inside the grown window: a gray bar
-     that flashed up-left of the island and then vanished. Drop it on the
-     first expanded frame. The collapse side keeps the fade because the shell
-     un-expands 400ms before the window shrinks back. */
+  /* Collapse keeps the fade: the shell un-expands 400ms before the window
+     shrinks back to 8px, and the media guard above only re-arms the handle
+     once the window is actually small again. */
   transition: none;
   opacity: 0;
 }
