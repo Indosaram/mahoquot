@@ -166,6 +166,22 @@ describe("groupNotchProviders", () => {
     expect(groups[0]?.rows[0]?.usedPercent).toBe(70);
     expect(groups[0]?.rows[0]?.resetSeconds).toBe(300);
   });
+
+  it("reads in the console's provider-tab order, not gateway array order", () => {
+    const entries = ["zulu", "alpha", "mike"].map((provider) => ({ provider, rows: [] }));
+
+    // No saved order: the console falls back to alphabetical, and so must the dock.
+    expect(groupNotchProviders(entries).map((group) => group.provider)).toEqual([
+      "alpha",
+      "mike",
+      "zulu",
+    ]);
+
+    // A dragged tab order wins on both surfaces, and unknown providers trail alphabetically.
+    expect(
+      groupNotchProviders(entries, ["mike", "gone", "zulu"]).map((group) => group.provider),
+    ).toEqual(["mike", "zulu", "alpha"]);
+  });
 });
 
 describe("clampPageStart", () => {

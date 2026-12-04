@@ -2388,6 +2388,7 @@ export default function App() {
     return (
       <NotchSurface
         accounts={accounts}
+        providerOrder={providerOrder}
         loadState={loadState}
         showRemaining={showRemaining}
         clineQuotaDisplay={clineQuotaDisplay}

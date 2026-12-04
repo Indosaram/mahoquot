@@ -67,9 +67,13 @@ describe("NotchSurface ring sizing", () => {
       "groq",
     ];
     const accounts = providers.map((provider, index) => account({ id: `acct-${index}`, provider }));
+    // Paging is the subject here, so the tab order is pinned instead of being
+    // left to the alphabetical default.
+    const ordered = { providerOrder: providers };
     const { container, rerender } = render(
       <NotchSurface
         accounts={accounts}
+        {...ordered}
         loadState="online"
         showRemaining={false}
         notchExpanded
@@ -95,6 +99,7 @@ describe("NotchSurface ring sizing", () => {
     rerender(
       <NotchSurface
         accounts={accounts}
+        {...ordered}
         loadState="online"
         showRemaining={false}
         notchExpanded
@@ -112,6 +117,7 @@ describe("NotchSurface ring sizing", () => {
       rerender(
         <NotchSurface
           accounts={accounts}
+          {...ordered}
           loadState="online"
           showRemaining={false}
           notchExpanded

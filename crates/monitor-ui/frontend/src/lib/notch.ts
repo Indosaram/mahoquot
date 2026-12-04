@@ -1,4 +1,5 @@
 import { normalizeToQuotioProviderId } from "./provider-catalog";
+import { orderProviders } from "./storage";
 
 export interface LocalPoint {
   readonly x: number;
@@ -159,6 +160,7 @@ const worstAccount = (
 
 export const groupNotchProviders = (
   entries: readonly NotchProviderEntry[],
+  savedOrder: readonly string[] = [],
 ): readonly NotchProviderGroup[] => {
   const order: string[] = [];
   const counts = new Map<string, number>();
@@ -205,7 +207,12 @@ export const groupNotchProviders = (
     }
   }
 
-  return order.map((provider) => ({
+  // The dock must read in the same order as the console's provider tabs. First
+  // appearance is the gateway's array order, which says nothing about how the
+  // user arranged the tabs, so the same saved-order rule is applied here.
+  const displayOrder = orderProviders(order, savedOrder);
+
+  return displayOrder.map((provider) => ({
     provider,
     accountCount: counts.get(provider) ?? 0,
     accounts: accountsByProvider.get(provider) ?? [],

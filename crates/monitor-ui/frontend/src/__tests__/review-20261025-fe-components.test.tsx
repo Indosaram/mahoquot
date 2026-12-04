@@ -193,6 +193,7 @@ describe("component accessibility contracts", () => {
     render(
       <NotchSurface
         accounts={[account, { ...account, id: "claude-1", provider: "claude" }]}
+        providerOrder={["codex", "claude"]}
         loadState="online"
         showRemaining
         notchExpanded

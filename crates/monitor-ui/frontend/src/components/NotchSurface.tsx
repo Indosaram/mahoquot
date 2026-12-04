@@ -190,6 +190,11 @@ export type { NotchScrollDelta } from "@/lib/notch";
 
 interface NotchSurfaceProps {
   accounts: readonly NormalizedAccount[];
+  /**
+   * The console's saved provider-tab order. The dock has to read in the same
+   * order as the tabs, so it shares that rule instead of gateway array order.
+   */
+  providerOrder?: readonly string[];
   loadState: LoadState;
   showRemaining: boolean;
   /** Native hover is the sole expansion owner; App forwards it as a prop. */
@@ -209,6 +214,7 @@ interface NotchSurfaceProps {
  */
 export function NotchSurface({
   accounts,
+  providerOrder = [],
   loadState,
   showRemaining,
   notchExpanded,
@@ -301,6 +307,7 @@ export function NotchSurface({
               resetSeconds: row.resetSeconds,
             })),
           })),
+          providerOrder,
         )
       : [];
   // The island shows a fixed-size window onto the provider list: six dials is
