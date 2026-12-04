@@ -4780,9 +4780,8 @@ h2 {
 
 .notch-shell:not(.expanded) .notch-island-shape {
   /* Collapsed, the dock is 8px wide and the silhouette is 108px: its flat wall
-     would paint an opaque 8x180 black band down the screen edge behind the
-     edge handle, so the dock read as two stacked shapes. The dock's only
-     affordance is the handle; the silhouette belongs to the expanded island.
+     would paint an opaque 8x180 black band down the screen edge, so the dock
+     read as two stacked shapes. The silhouette belongs to the expanded island.
      Height stays pinned so the reveal transition has a start state. */
   height: 300px;
   opacity: 0;
