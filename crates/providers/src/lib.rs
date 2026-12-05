@@ -12,6 +12,7 @@ pub mod codex;
 pub mod credential_file;
 pub mod cursor;
 pub mod devin;
+pub mod google_ai_ultra;
 pub mod kiro;
 pub mod kiro_idc;
 pub mod mimo;

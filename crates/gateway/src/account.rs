@@ -301,6 +301,192 @@ impl ProviderKind {
 }
 
 #[cfg(test)]
+mod google_ai_ultra_refresh_tests {
+    use super::*;
+    use mahoquot_providers::google_ai_ultra::{DpopKey, GOOGLE_AI_ULTRA_TOKEN_URL};
+    use std::io::{Read, Write};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder {
+        proofs: Mutex<Vec<String>>,
+        forms: Mutex<Vec<String>>,
+    }
+
+    /// A one-shot stand-in for Google's token endpoint that records the proof it
+    /// was given, so the test can assert a DPoP header actually left the gateway.
+    fn spawn_token_endpoint(recorder: std::sync::Arc<Recorder>) -> String {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buffer = [0u8; 16384];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let header = |name: &str| {
+                    request
+                        .lines()
+                        .find(|line| {
+                            line.split_once(':')
+                                .is_some_and(|(key, _)| key.eq_ignore_ascii_case(name))
+                        })
+                        .and_then(|line| line.split_once(':'))
+                        .map(|(_, value)| value.trim().to_string())
+                };
+                recorder
+                    .proofs
+                    .lock()
+                    .unwrap()
+                    .push(header("dpop").unwrap_or_default());
+                recorder
+                    .forms
+                    .lock()
+                    .unwrap()
+                    .push(request.split("\r\n\r\n").nth(1).unwrap_or_default().to_string());
+                let body = r#"{"access_token":"fresh-access","expires_in":3600}"#.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nDPoP-Nonce: nonce-from-server\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}/token")
+    }
+
+    fn credential(token_url: &str, key: &DpopKey) -> serde_json::Value {
+        serde_json::json!({
+            "type": "generic",
+            "provider": "google-ai-ultra",
+            "adapter": "gemini",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+            "identity_slug": "google-refresh",
+            "auth_mode": "oauth",
+            "api_key": "stale-access",
+            "refresh_token": "the-grant",
+            "expired": "2000-01-01T00:00:00Z",
+            "client_id": "cid.apps.googleusercontent.com",
+            "client_secret": "the-secret",
+            "token_url": token_url,
+            "dpop_key": serde_json::to_value(key).unwrap(),
+        })
+    }
+
+    fn member(path: &std::path::Path) -> Arc<AccountMember> {
+        let mut member = AccountMember::for_test(ProviderAccount::Generic(GenericAccount {
+            provider: mahoquot_providers::google_ai_ultra::PROVIDER.to_string(),
+            ..Default::default()
+        }));
+        member.file_path = path.to_path_buf();
+        member.reload_from_file().unwrap();
+        Arc::new(member)
+    }
+
+    fn write(path: &std::path::Path, value: &serde_json::Value) {
+        std::fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "maho-gau-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("google-ai-ultra.json")
+    }
+
+    #[tokio::test]
+    async fn a_refresh_sends_a_proof_and_persists_the_returned_nonce() {
+        let recorder = std::sync::Arc::new(Recorder::default());
+        let token_url = spawn_token_endpoint(recorder.clone());
+        let path = temp("refresh");
+        let key = DpopKey::generate().unwrap();
+        write(&path, &credential(&token_url, &key));
+
+        let member = member(&path);
+        let changed = member
+            .refresh(&reqwest::Client::new(), "", None)
+            .await
+            .expect("the refresh succeeds");
+        assert!(changed);
+
+        let proofs = recorder.proofs.lock().unwrap();
+        let proof = proofs.first().expect("a proof was sent");
+        assert!(!proof.is_empty(), "the DPoP header must not be empty");
+        let jwt = proof.split('.').next().expect("a JWT has segments");
+        assert!(!jwt.is_empty());
+        assert!(
+            recorder.forms.lock().unwrap()[0].contains("grant_type=refresh_token"),
+            "the refresh grant is posted"
+        );
+
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["api_key"], "fresh-access");
+        assert_eq!(
+            stored["dpop_nonce"], "nonce-from-server",
+            "the nonce is cached so the next refresh skips a round trip"
+        );
+        assert_eq!(
+            stored["dpop_key"],
+            serde_json::to_value(&key).unwrap(),
+            "the key pair must survive the refresh"
+        );
+        assert_ne!(stored["expired"], "2000-01-01T00:00:00Z");
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn the_key_is_reported_as_used_on_the_next_refresh() {
+        let recorder = std::sync::Arc::new(Recorder::default());
+        let token_url = spawn_token_endpoint(recorder.clone());
+        let path = temp("nonce-reuse");
+        let key = DpopKey::generate().unwrap();
+        write(&path, &credential(&token_url, &key));
+
+        let member = member(&path);
+        member
+            .refresh(&reqwest::Client::new(), "", None)
+            .await
+            .unwrap();
+        // Expire it again so a second grant runs with the cached nonce.
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["expired"] = serde_json::json!("2000-01-01T00:00:00Z");
+        write(&path, &stored);
+        member.reload_from_file().unwrap();
+        member
+            .refresh(&reqwest::Client::new(), "", None)
+            .await
+            .unwrap();
+
+        assert_eq!(recorder.proofs.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn a_credential_without_a_key_is_reported_rather_than_panicking() {
+        let path = temp("no-key");
+        let mut value = credential(GOOGLE_AI_ULTRA_TOKEN_URL, &DpopKey::generate().unwrap());
+        value.as_object_mut().unwrap().remove("dpop_key");
+        write(&path, &value);
+
+        let member = member(&path);
+        let error = member
+            .refresh(&reqwest::Client::new(), "", None)
+            .await
+            .expect_err("a credential with no DPoP key cannot refresh");
+        assert!(
+            error.to_string().contains("DPoP key"),
+            "the reason must name the missing key, got: {error}"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+}
+
+#[cfg(test)]
 #[allow(deprecated)]
 mod provider_kind_contract_tests {
     use super::*;
@@ -918,8 +1104,14 @@ impl ProviderAccount {
             Self::Devin(_) => false,
             // A MiMo Free account holds a bootstrap JWT rather than a pasted
             // key, so it expires and re-bootstraps like an OAuth credential.
+            // Google AI Ultra is matched by provider rather than by `auth_mode`
+            // alone: a credential that omits the field must still expire, or its
+            // short-lived access token is used until Google rejects it.
             Self::Generic(a) => {
-                (a.auth_mode == "oauth" || a.adapter == "mimo-free" || a.provider == "cline")
+                (a.auth_mode == "oauth"
+                    || a.adapter == "mimo-free"
+                    || a.provider == "cline"
+                    || a.provider == mahoquot_providers::google_ai_ultra::PROVIDER)
                     && expired_at_is_past(&a.expired, now_unix)
             }
         }
@@ -1103,8 +1295,7 @@ impl ProviderAccount {
                 }
                 // The free MiMo endpoint rejects anything that does not look
                 // like its own CLI client.
-                if a.adapter == "mimo-free" {
-                    headers.push((
+                if a.adapter == "mimo-free" {                    headers.push((
                         "x-mimo-source".to_string(),
                         mahoquot_providers::MIMO_SOURCE.to_string(),
                     ));
@@ -1115,6 +1306,14 @@ impl ProviderAccount {
                     headers.push((
                         "user-agent".to_string(),
                         mahoquot_providers::MIMO_USER_AGENT.to_string(),
+                    ));
+                }
+                // Google identifies apps by `User-Agent`, so the plan endpoint
+                // carries our identity instead of the HTTP client's default.
+                if a.adapter == mahoquot_providers::google_ai_ultra::PROVIDER {
+                    headers.push((
+                        "user-agent".to_string(),
+                        mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_USER_AGENT.to_string(),
                     ));
                 }
                 if !a.api_key.is_empty() {
@@ -1216,6 +1415,85 @@ impl ProviderAccount {
             other => mahoquot_providers::build_refresh_request(&other.refresh_token()),
         }
     }
+}
+
+/// Refresh a Google AI Ultra credential and carry its DPoP state forward.
+///
+/// This cannot go through [`execute_refresh_spec`]: that path has no way to
+/// attach the `DPoP` proof header or to read the `DPoP-Nonce` response header, so
+/// Google would reject every refresh.
+async fn google_ai_ultra_tokens(
+    client: &reqwest::Client,
+    credential: &serde_json::Value,
+) -> Result<(mahoquot_providers::refresh::Tokens, Option<String>), RefreshError> {
+    use mahoquot_providers::google_ai_ultra::{self, DpopKey, GoogleAiUltraClient, RefreshFailure};
+
+    let field = |name: &str| {
+        credential
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    };
+    let refresh_token = field("refresh_token");
+    if refresh_token.is_empty() {
+        return Err(RefreshError::Parse(
+            "the Google AI Ultra credential has no refresh token; sign in again".to_string(),
+        ));
+    }
+    let oauth = GoogleAiUltraClient::resolve(field("client_id"), field("client_secret"))
+        .map_err(RefreshError::Parse)?;
+    let dpop_key: DpopKey = credential
+        .get("dpop_key")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .ok_or_else(|| {
+            RefreshError::Parse(
+                "the Google AI Ultra credential has no usable DPoP key; sign in again".to_string(),
+            )
+        })?;
+    if !dpop_key.is_self_consistent() {
+        return Err(RefreshError::Parse(
+            "the Google AI Ultra DPoP key does not match its public half; sign in again".to_string(),
+        ));
+    }
+    let cached_nonce = credential
+        .get("dpop_nonce")
+        .and_then(serde_json::Value::as_str);
+    // An explicit `token_url` lets a deployment redirect the grant, matching how
+    // the other Generic OAuth providers are configured.
+    let token_url = match field("token_url") {
+        "" => google_ai_ultra::GOOGLE_AI_ULTRA_TOKEN_URL,
+        configured => configured,
+    };
+
+    let refreshed = google_ai_ultra::refresh_access_token_at(
+        client,
+        token_url,
+        &oauth,
+        refresh_token,
+        &dpop_key,
+        cached_nonce,
+    )
+    .await
+    .map_err(|failure| match failure {
+        // Named as final by Google, so it surfaces as a status the account
+        // benching already treats as re-authentication.
+        RefreshFailure::Reauthenticate(message) => RefreshError::Status {
+            code: 401,
+            body: message,
+        },
+        RefreshFailure::Retryable(message) => RefreshError::Parse(message),
+    })?;
+
+    Ok((
+        mahoquot_providers::refresh::Tokens {
+            access_token: refreshed.access_token,
+            refresh_token: None,
+            id_token: None,
+            token_type: Some("Bearer".to_string()),
+            expires_in: refreshed.expires_in,
+        },
+        refreshed.dpop_nonce,
+    ))
 }
 
 pub struct AccountActivity(Arc<AccountMember>);
@@ -2994,7 +3272,7 @@ impl AccountMember {
         // must not survive it. Only an unknown outcome stays durable for the
         // next process to reconcile.
         let mut codex_claim = codex_claim;
-        let tokens = if self.kind() == ProviderKind::Vertex {
+        let (tokens, google_nonce) = if self.kind() == ProviderKind::Vertex {
             let (token_url, email, private_key, private_key_id) = {
                 let account = self
                     .inner
@@ -3031,12 +3309,21 @@ impl AccountMember {
                 &private_key,
                 private_key_id.as_deref(),
             )
-            .await?
+            .await
+            .map(|tokens| (tokens, None))?
         } else if let Some((bootstrap_url, client_id)) = mimo {
-            mahoquot_providers::execute_mimo_bootstrap(client, &bootstrap_url, &client_id, now_unix)
-                .await?
+            mahoquot_providers::execute_mimo_bootstrap(
+                client,
+                &bootstrap_url,
+                &client_id,
+                now_unix,
+            )
+            .await
+            .map(|tokens| (tokens, None))?
         } else if self.kind() == ProviderKind::Generic && self.provider_name() == "cline" {
-            mahoquot_providers::execute_cline_refresh(client, &self.refresh_token()).await?
+            mahoquot_providers::execute_cline_refresh(client, &self.refresh_token())
+                .await
+                .map(|tokens| (tokens, None))?
         } else if self.kind() == ProviderKind::Zcode {
             // The plan JWT carries no `exp` claim and has no refresh grant: a
             // gateway rejection is terminal and surfaces as re-login (the
@@ -3045,9 +3332,13 @@ impl AccountMember {
                 code: 401,
                 body: "the ZCode plan JWT cannot be refreshed; re-authenticate".to_string(),
             });
+        } else if self.kind() == ProviderKind::Generic
+            && self.provider_name() == mahoquot_providers::google_ai_ultra::PROVIDER
+        {
+            google_ai_ultra_tokens(client, &expected).await?
         } else {
             match execute_refresh_spec(client, url, &spec).await {
-                Ok(tokens) => tokens,
+                Ok(tokens) => (tokens, None),
                 Err(error) => {
                     // A complete HTTP response without tokens (any status,
                     // including 5xx) proves the issuer never rotated the
@@ -3067,6 +3358,12 @@ impl AccountMember {
         };
         let mut credential = expected.clone();
         apply_refresh_to_value(&mut credential, &tokens, now_unix)?;
+        if let Some(nonce) = google_nonce {
+            // Cached so the next refresh skips a `use_dpop_nonce` round trip.
+            // apply_refresh_to_value only knows the shared fields, so the key
+            // pair and this nonce are set here.
+            credential["dpop_nonce"] = serde_json::Value::String(nonce);
+        }
         if self.kind() == ProviderKind::Vertex {
             // api_key aliases access_token: retaining both makes serde reject
             // the refreshed file as a duplicate field on the next load.
@@ -4023,6 +4320,9 @@ pub(crate) async fn commit_refresh(
                     "has_payment_method",
                     "require_payment",
                     "can_subscribe",
+                    // Google AI Ultra caches the DPoP nonce Google returns; without
+                    // carrying it through every refresh costs an extra round trip.
+                    "dpop_nonce",
                 ] {
                     if candidate.get(key) != expected.get(key) {
                         match candidate.get(key) {

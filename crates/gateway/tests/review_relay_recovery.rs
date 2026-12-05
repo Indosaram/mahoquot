@@ -24,6 +24,15 @@ const UNAUTHORIZED_BODY: &str = r#"{"error":{"message":"credential is no longer 
 const REFUSED_GRANT: &str = r#"{"error":"invalid_grant"}"#;
 const VALIDATION_BODY: &str = r#"{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com","metadata":{"validation_url":"https://accounts.google.com/signin/continue?fixture=1"}}]}"#;
 const REFRESHED_TOKENS: &str = r#"{"access_token":"refreshed_at_123","refresh_token":"refreshed_rt_123","id_token":"refreshed_idt_123","token_type":"Bearer","expires_in":3600}"#;
+/// Google's reply for an Antigravity account banned for terms abuse. The marker
+/// is what distinguishes it from every other 403, which must fail over without
+/// quarantining the account.
+const TOS_BODY: &str = r#"{"code":403,"message":"Your account has been suspended for a violation of the Terms of Service.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION","domain":"cloudcode-pa.googleapis.com"}]}"#;
+/// A chat-completions request that routes to an Antigravity account; the Codex
+/// path and model cannot select one.
+const ANTIGRAVITY_REQUEST: &str =
+    r#"{"model":"gemini-4-neon-high","messages":[{"role":"user","content":"hi"}]}"#;
+const GEMINI_OK_BODY: &str = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}]}"#;
 
 struct Fixture {
     servers: Vec<JoinHandle<()>>,
@@ -150,6 +159,39 @@ async fn spawn_oauth(
         let _ = axum::serve(listener, app).await;
     }));
     (url, hits)
+}
+
+async fn spawn_static_upstream(
+    fixture: &mut Fixture,
+    status: StatusCode,
+    body: &'static str,
+) -> String {
+    let app = Router::new()
+        .fallback(move || async move { (status, [("content-type", "application/json")], body) });
+    let listener = bind_fixture_listener().await;
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    fixture.servers.push(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    url
+}
+
+fn write_antigravity_account(dir: &Path, name: &str, upstream: &str) {
+    std::fs::write(
+        dir.join(format!("antigravity-{name}.json")),
+        serde_json::json!({
+            "type": "antigravity",
+            "identity_slug": format!("{name}@example.test"),
+            "email": format!("{name}@example.test"),
+            "access_token": "fixture-token",
+            "refresh_token": "fixture-refresh",
+            "project_id": "fixture-project",
+            "expired": "2099-01-01T00:00:00Z",
+            "upstream_override": upstream,
+        })
+        .to_string(),
+    )
+    .expect("write antigravity credential");
 }
 
 async fn relay(state: Arc<AppState>, path: &str, body: &'static str) -> (StatusCode, String) {
@@ -766,6 +808,135 @@ async fn antigravity_validation_identifies_the_account_and_requires_reauthentica
         .unwrap();
     assert_eq!(error.status, 403);
     assert!(error.message.contains("VALIDATION_REQUIRED"));
+}
+
+/// A terms-of-service ban is the one 403 that must not fail over quietly. The
+/// account is banned, not broken: leaving it in rotation keeps sending traffic
+/// from an account Google has already flagged, and the next request just earns
+/// the same 403. It has to leave the pool *and* stay out across the rescan that
+/// would otherwise reload it as available.
+#[tokio::test]
+async fn an_antigravity_terms_ban_retires_the_account_and_keeps_it_out_of_the_pool() {
+    // Given an Antigravity account Google has banned for terms abuse.
+    let mut fixture = Fixture::new("qg-antigravity-tos");
+    let banned = spawn_static_upstream(&mut fixture, StatusCode::FORBIDDEN, TOS_BODY).await;
+    write_antigravity_account(&fixture.dir, "banned", &banned);
+    let state = state_for(&fixture.dir, "http://127.0.0.1:1/unused".to_string(), false);
+    let banned_id = state.pool.load().members[0].id().to_string();
+
+    // When the request lands on the banned account.
+    let (status, body) = relay(
+        Arc::clone(&state),
+        "/v1/chat/completions",
+        ANTIGRAVITY_REQUEST,
+    )
+    .await;
+
+    // Then the ban is recorded against that account and named in the report.
+    let error = state
+        .monitor
+        .last_error(&banned_id)
+        .expect("recorded error");
+    assert_eq!(error.status, 403);
+    assert!(error.message.contains("TOS_VIOLATION"), "{}", error.message);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // ...and the account is out of rotation, not merely cooling down.
+    let banned_member = state.pool.load().members[0].clone();
+    assert_eq!(
+        banned_member.health(),
+        Health::Disabled,
+        "a terms ban must remove the account from rotation"
+    );
+    assert!(banned_member.is_manually_disabled());
+
+    // ...and the disable is written through, so a rescan cannot resurrect it.
+    let raw = std::fs::read_to_string(fixture.dir.join("antigravity-banned.json"))
+        .expect("credential still on disk");
+    let value: serde_json::Value = serde_json::from_str(&raw).expect("credential json");
+    assert_eq!(value["disabled"], serde_json::json!(true));
+    assert_eq!(
+        value["access_token"],
+        serde_json::json!("fixture-token"),
+        "the disable rewrite must preserve the credential itself"
+    );
+}
+
+/// A ban must not stop the request: the account leaves rotation and the sibling
+/// behind it still gets tried.
+#[tokio::test]
+async fn a_banned_account_fails_over_to_the_healthy_sibling() {
+    // Given a banned account and a sibling that answers with an ordinary, non-ban
+    // 403 — the shape that must keep an account in rotation.
+    let mut fixture = Fixture::new("qg-antigravity-tos-failover");
+    let banned = spawn_static_upstream(&mut fixture, StatusCode::FORBIDDEN, TOS_BODY).await;
+    let sibling = spawn_static_upstream(&mut fixture, StatusCode::FORBIDDEN, FORBIDDEN_BODY).await;
+    write_antigravity_account(&fixture.dir, "a-banned", &banned);
+    write_antigravity_account(&fixture.dir, "b-sibling", &sibling);
+    let state = state_for(&fixture.dir, "http://127.0.0.1:1/unused".to_string(), false);
+
+    // When the request reaches the pool.
+    let (status, body) = relay(
+        Arc::clone(&state),
+        "/v1/chat/completions",
+        ANTIGRAVITY_REQUEST,
+    )
+    .await;
+
+    // Then the sibling was reached (its denial is what the caller sees) and only
+    // the banned account was retired.
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body.contains("workspace policy denied this request"),
+        "the sibling must have been tried: {body}"
+    );
+    let members = state.pool.load();
+    let banned_member = members
+        .members
+        .iter()
+        .find(|m| m.id().contains("a-banned"))
+        .expect("banned member");
+    let sibling_member = members
+        .members
+        .iter()
+        .find(|m| m.id().contains("b-sibling"))
+        .expect("sibling member");
+    assert_eq!(banned_member.health(), Health::Disabled);
+    assert_eq!(
+        sibling_member.health(),
+        Health::Available,
+        "a sibling's ban must not bench an innocent account"
+    );
+}
+
+/// The persisted flag is what survives a restart, so the loader must honour it
+/// rather than treating the account as available on the next boot.
+#[tokio::test]
+async fn a_persisted_ban_survives_a_reload_of_the_pool() {
+    // Given a credential file already marked disabled by an earlier ban.
+    let mut fixture = Fixture::new("qg-antigravity-tos-reload");
+    let upstream = spawn_static_upstream(&mut fixture, StatusCode::OK, GEMINI_OK_BODY).await;
+    std::fs::write(
+        fixture.dir.join("antigravity-banned.json"),
+        serde_json::json!({
+            "type": "antigravity", "identity_slug": "banned@example.test",
+            "email": "banned@example.test", "access_token": "fixture-token",
+            "refresh_token": "fixture-refresh", "project_id": "fixture-project",
+            "expired": "2099-01-01T00:00:00Z", "upstream_override": upstream,
+            "disabled": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // When the pool is loaded.
+    let state = state_for(&fixture.dir, "http://127.0.0.1:1/unused".to_string(), false);
+
+    // Then the account comes back disabled instead of silently re-entering rotation.
+    let members = &state.pool.load().members;
+    assert_eq!(members.len(), 1);
+    assert!(members[0].is_manually_disabled());
+    assert_eq!(members[0].health(), Health::Disabled);
 }
 
 /// With refresh disabled there is no second chance: a 401 is terminal and the

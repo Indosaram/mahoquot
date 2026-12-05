@@ -1745,6 +1745,27 @@ fn resolve_target(
                     replay: None,
                 });
             }
+            if adapter == "google-ai-ultra" {
+                let openai_body = openai_body()?;
+                let model = openai_body
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "Google AI Ultra request missing model".to_string())?;
+                return Ok(UpstreamTarget {
+                    url: crate::url::build_provider_url(
+                        member.kind(),
+                        member.generic_base_url().as_deref(),
+                        mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_INTERACTIONS_PATH,
+                    ),
+                    body: Bytes::from(
+                        compat::google_ai_ultra::openai_to_interactions(&openai_body, model)?
+                            .to_string(),
+                    ),
+                    protocol: compat::Protocol::Interactions,
+                    headers: None,
+                    replay: None,
+                });
+            }
             if adapter == "anthropic" {
                 let openai_body = openai_body()?;
                 // The translator enforces the cache-breakpoint cap itself, so
@@ -4294,6 +4315,46 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     )
 }
 
+#[cfg(test)]
+mod tos_violation_tests {
+    use super::is_antigravity_tos_violation;
+
+    const BAN: &[u8] = br#"{"code":403,"message":"Your account has been suspended for a violation of the Terms of Service.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION","domain":"cloudcode-pa.googleapis.com"}]}"#;
+
+    #[test]
+    fn a_terms_ban_reason_is_recognized() {
+        assert!(is_antigravity_tos_violation(403, BAN));
+    }
+
+    /// The marker is the signal, not one envelope shape: Google has returned it
+    /// both inside `details[].reason` and at the top level, and a classifier that
+    /// insisted on one path would silently let a banned account keep rotating.
+    #[test]
+    fn the_marker_counts_wherever_it_appears_in_the_body() {
+        let top_level = br#"{"error":{"code":403,"reason":"TOS_VIOLATION"}}"#;
+        assert!(is_antigravity_tos_violation(403, top_level));
+    }
+
+    /// A ban is only a ban on 403. A 200 body that happens to quote the marker
+    /// (a model echoing it, a cached error page) must not disable an account.
+    #[test]
+    fn another_status_never_counts_as_a_ban() {
+        assert!(!is_antigravity_tos_violation(200, BAN));
+        assert!(!is_antigravity_tos_violation(401, BAN));
+        assert!(!is_antigravity_tos_violation(429, BAN));
+    }
+
+    /// The neighbours of a ban must not be mistaken for one: these are the
+    /// existing 403s whose whole point is that the account stays in rotation.
+    #[test]
+    fn ordinary_403s_are_not_bans() {
+        let validation_required = br#"{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED"}]}"#;
+        let model_denial = br#"{"error":{"message":"model is not supported"}}"#;
+        assert!(!is_antigravity_tos_violation(403, validation_required));
+        assert!(!is_antigravity_tos_violation(403, model_denial));
+    }
+}
+
 fn is_account_scoped_model_rejection(status_code: u16, body: &[u8]) -> bool {
     if status_code != 400 && status_code != 403 {
         return false;
@@ -4303,6 +4364,107 @@ fn is_account_scoped_model_rejection(status_code: u16, body: &[u8]) -> bool {
         || text.contains("model is not supported")
         || text.contains("INVALID_MODEL_ID")
         || text.contains("MONTHLY_REQUEST_COUNT")
+}
+
+/// Whether an upstream reply is a permanent Google terms-of-service ban.
+///
+/// Google answers an Antigravity account it has banned for terms abuse with a
+/// 403 carrying the `TOS_VIOLATION` reason. The reason sits in `details[].reason`
+/// on some endpoints and at the top level on others, and the envelope has
+/// changed between rotations, so the marker itself is the signal rather than
+/// one fixed path. Such a ban is neither a dead credential nor a quota
+/// condition: it is account-wide and permanent, and every retry is another
+/// violation of the same terms.
+fn is_antigravity_tos_violation(status_code: u16, body: &[u8]) -> bool {
+    status_code == 403 && String::from_utf8_lossy(body).contains("TOS_VIOLATION")
+}
+
+/// Take a permanently banned account out of rotation and make it stick.
+///
+/// Setting [`Health::Disabled`] drops the member from scheduling at once, and
+/// writing `disabled` into the credential file keeps it out across the rescans
+/// and restarts that would otherwise reload it as `Available` and put it
+/// straight back into rotation. The disable is applied synchronously so the
+/// account cannot be picked again, and the file write is awaited on the
+/// blocking pool: one ban is rare enough that the extra millisecond before
+/// failover is irrelevant, and persisting before we move on means the account
+/// cannot be resurrected by a rescan that lands in between.
+async fn retire_banned_account(state: &Arc<AppState>, member: &Arc<AccountMember>) {
+    member.set_health(Health::Disabled);
+
+    let state = Arc::clone(state);
+    let member = Arc::clone(member);
+    let _ = tokio::task::spawn_blocking(move || persist_banned_disable(&state, &member)).await;
+}
+
+/// Record `disabled: true` in a banned account's credential file.
+///
+/// Best effort: the in-memory disable has already stopped the traffic, so a
+/// failed write is logged rather than propagated, and the next ban reply on the
+/// next rescan retries it.
+fn persist_banned_disable(state: &AppState, member: &AccountMember) {
+    let _mutation = state.settings.composition_lock();
+    let path = member.file_path.clone();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            tracing::warn!(
+                account = member.id(),
+                path = ?path,
+                error = %error,
+                "banned account stays disabled in memory only; credential unreadable"
+            );
+            return;
+        }
+    };
+    let mut value: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(
+                account = member.id(),
+                path = ?path,
+                error = %error,
+                "banned account stays disabled in memory only; credential malformed"
+            );
+            return;
+        }
+    };
+    if !value.is_object() {
+        tracing::warn!(
+            account = member.id(),
+            path = ?path,
+            "banned account stays disabled in memory only; credential is not an object"
+        );
+        return;
+    }
+    value["disabled"] = serde_json::json!(true);
+    let rendered = match serde_json::to_string_pretty(&value) {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            tracing::warn!(
+                account = member.id(),
+                error = %error,
+                "banned account stays disabled in memory only; serialization failed"
+            );
+            return;
+        }
+    };
+    if let Err(error) =
+        crate::management::creds::persist_credential(state, &path, rendered.as_bytes())
+    {
+        tracing::warn!(
+            account = member.id(),
+            path = ?path,
+            error = %error,
+            "banned account stays disabled in memory only; credential write failed"
+        );
+        return;
+    }
+    tracing::warn!(
+        account = member.id(),
+        path = ?path,
+        "banned account disabled on disk; it will not rejoin the pool on rescan"
+    );
 }
 
 fn build_plan(
@@ -5658,12 +5820,15 @@ async fn finish_success(
     }
 
     // Generic accounts relay verbatim only when the upstream speaks the same
-    // wire as the client. The google and anthropic adapters do not, so they
-    // fall through to the conversion branches below.
+    // wire as the client. The google, anthropic, and google-ai-ultra adapters do
+    // not, so they fall through to the conversion branches below.
     if member.kind() == crate::account::ProviderKind::Generic
         && !matches!(
             member.generic_adapter().as_deref(),
-            Some("google") | Some("anthropic") | Some("command-code")
+            Some("google")
+                | Some("anthropic")
+                | Some("command-code")
+                | Some("google-ai-ultra")
         )
         // A Responses client cannot consume a chat-shaped passthrough; the
         // translated renderer below owns that shape conversion.
@@ -8540,6 +8705,32 @@ pub async fn handle_relay(
         }
 
         let failure = extract_failure(resp, status_code).await;
+
+        // A terms ban is the one 403 that must not fail over quietly: leaving
+        // the account in rotation keeps sending traffic from an account Google
+        // has already banned, which is what turns one violation into a pattern.
+        // Retire it and keep trying the rest of the pool, so a healthy sibling
+        // still serves the request. Checked on the raw body, before any JSON
+        // parsing, because an error page that is not JSON must not hide a ban.
+        if member.kind() == crate::account::ProviderKind::Antigravity
+            && is_antigravity_tos_violation(status_code, &failure.body)
+        {
+            let email = member.email().unwrap_or_else(|| member.id().to_string());
+            let message = format!(
+                "Google banned the Antigravity account {email} for a terms-of-service violation (TOS_VIOLATION). The account is disabled and will not serve traffic until it is re-enabled in the app."
+            );
+            retire_banned_account(&state, &member).await;
+            state
+                .monitor
+                .record_error(member.id(), status_code, &message);
+            state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
+            last_failure = Some(FinalFailure {
+                body: Bytes::from(message),
+                ..failure
+            });
+            failover_budget += 1;
+            continue;
+        }
 
         if status_code == 403 && member.kind() == crate::account::ProviderKind::Antigravity {
             if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&failure.body) {

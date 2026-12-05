@@ -58,3 +58,5 @@ prost = "0.13"
 prost-types = "0.13"
 clap = { version = "4", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"

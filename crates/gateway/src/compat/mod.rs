@@ -77,6 +77,7 @@ pub fn cursor_is_get_blob_reply(frame: &[u8], expected_id: u32) -> bool {
 }
 pub mod events;
 pub mod gemini;
+pub mod google_ai_ultra;
 pub mod kimi;
 pub mod kiro;
 pub mod mimo;
@@ -953,6 +954,8 @@ pub enum Protocol {
     /// A generic OpenAI chat-completions upstream. Only the reply shape
     /// differs from Codex: the request is already chat-shaped.
     Chat,
+    /// Google AI Ultra plan endpoint, whose replies are `step.*` interactions.
+    Interactions,
 }
 
 impl Protocol {
@@ -967,6 +970,7 @@ impl Protocol {
             Self::Cursor => "cursor",
             Self::Devin => "devin",
             Self::Chat => "chat",
+            Self::Interactions => "interactions",
         }
     }
 }
@@ -991,6 +995,7 @@ struct ProtocolParser {
     cursor: Option<cursor::CursorDecoder>,
     devin: Option<devin::DevinDecoder>,
     chat: Option<chat::ChatDecoder>,
+    interactions: Option<google_ai_ultra::InteractionsDecoder>,
 }
 
 impl ProtocolParser {
@@ -1053,6 +1058,7 @@ impl ProtocolParser {
                 Protocol::Cursor => None,
                 Protocol::Devin => None,
                 Protocol::Chat => None,
+                Protocol::Interactions => None,
             },
             anthropic: (protocol == Protocol::Anthropic).then(claude::AnthropicDecoder::new),
             kiro: (protocol == Protocol::Kiro).then(kiro::KiroDecoder::new),
@@ -1066,6 +1072,8 @@ impl ProtocolParser {
             }),
             devin: (protocol == Protocol::Devin).then(devin::DevinDecoder::new),
             chat: (protocol == Protocol::Chat).then(chat::ChatDecoder::new),
+            interactions: (protocol == Protocol::Interactions)
+                .then(google_ai_ultra::InteractionsDecoder::new),
         }
     }
 
@@ -1100,6 +1108,15 @@ impl ProtocolParser {
             let result = self.sse.push_raw_data(chunk, &mut frames);
             for frame in frames {
                 decoder.decode_frame(&frame, events);
+            }
+            push_limit_failure(result, events);
+            return;
+        }
+        if let Some(decoder) = self.interactions.as_mut() {
+            let mut frames = Vec::new();
+            let result = self.sse.push_raw_data(chunk, &mut frames);
+            for frame in frames {
+                decoder.decode(&frame, events);
             }
             push_limit_failure(result, events);
             return;
@@ -1158,6 +1175,16 @@ impl ProtocolParser {
             let result = self.sse.finish_raw_data(&mut frames);
             for frame in frames {
                 decoder.decode_frame(&frame, events);
+            }
+            push_limit_failure(result, events);
+            decoder.finish(events);
+            return;
+        }
+        if let Some(decoder) = self.interactions.as_mut() {
+            let mut frames = Vec::new();
+            let result = self.sse.finish_raw_data(&mut frames);
+            for frame in frames {
+                decoder.decode(&frame, events);
             }
             push_limit_failure(result, events);
             decoder.finish(events);
