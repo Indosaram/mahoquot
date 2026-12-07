@@ -2475,6 +2475,13 @@ pub async fn oauth_callback(
                         if let Err(error) = state.rescan_pool() {
                             eprintln!("pool rescan failed after anthropic onboarding: {error}");
                         }
+                        for member in &state.pool.load().members {
+                            if member.kind() == crate::account::ProviderKind::Claude
+                                && member.email() == session.saved_account_email
+                            {
+                                state.monitor.clear_error(&member.id);
+                            }
+                        }
                     }
                     Err(err) => {
                         session.status = SessionStatus::Failed(err.clone());
