@@ -4,6 +4,7 @@ import { AccountCard, type AccountCardProps } from "../components/AccountCard";
 import {
   AccountsSurface,
   type AccountsSurfaceProps,
+  clampProviderStrip,
   clinePoolQuotaSummary,
   formatQuotaDuration,
   formatQuotaWindowName,
@@ -87,6 +88,21 @@ const spendBankedReset = (label = "dev@example.com") => {
     screen.getByRole("button", { name: `Confirm spending a banked reset for ${label}` }),
   );
 };
+
+describe("clampProviderStrip", () => {
+  it("keeps an in-range offset untouched", () => {
+    expect(clampProviderStrip(120, 1200, 600)).toBe(120);
+  });
+
+  it("pulls an offset past the end back to the last reachable position", () => {
+    expect(clampProviderStrip(3010, 1000, 540)).toBe(460);
+  });
+
+  it("never returns a negative offset when nothing overflows", () => {
+    expect(clampProviderStrip(-40, 400, 600)).toBe(0);
+    expect(clampProviderStrip(90, 400, 600)).toBe(0);
+  });
+});
 
 describe("AccountsSurface component", () => {
   it("R11 switches quota numbers and bar widths between used and remaining", () => {

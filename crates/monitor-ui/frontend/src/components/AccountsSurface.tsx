@@ -1,5 +1,5 @@
 import { AlertTriangle, GripVertical } from "lucide-react";
-import { type MouseEvent, useRef, useState } from "react";
+import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import type { NormalizedAccount } from "../lib/accounts";
 import { extractDevinSlug } from "../lib/accounts";
 import { blocks } from "../lib/pending";
@@ -490,6 +490,18 @@ export interface AccountsSurfaceProps {
   readonly onDropProvider?: (source: string, target: string) => void;
 }
 
+/**
+ * Keeps the provider strip showing cards: a roster that shrinks (gateway
+ * switch, filtered inventory) can leave the scroll offset past its new maximum,
+ * which paints an empty band with every card parked off-screen. Returns the
+ * offset the strip should settle on so the selected card stays reachable.
+ */
+export const clampProviderStrip = (
+  scrollLeft: number,
+  scrollWidth: number,
+  clientWidth: number,
+): number => Math.min(Math.max(0, scrollLeft), Math.max(0, scrollWidth - clientWidth));
+
 export const AccountsSurface = ({
   credits,
   warmup,
@@ -523,6 +535,8 @@ export const AccountsSurface = ({
   onDropProvider,
 }: AccountsSurfaceProps) => {
   const draggingProviderId = useRef("");
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const rosterSignature = useRef("");
   const [draggingProvider, setDraggingProvider] = useState("");
   const setDraggingProviderId = (id: string) => {
     draggingProviderId.current = id;
@@ -547,9 +561,37 @@ export const AccountsSurface = ({
     if (account.health === "healthy") stats.healthy += 1;
     providerTabStats.set(account.provider, stats);
   }
+  // Runs before paint so a shrunk roster never flashes the stale offset. The
+  // roster signature comes from the DOM rather than props: a poll round that
+  // republishes the same providers must not yank a strip the user scrolled.
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const checked = strip.querySelector<HTMLInputElement>('input[name="provider"]:checked');
+    const signature = `${strip.childElementCount}:${checked?.value ?? ""}`;
+    const rosterChanged = signature !== rosterSignature.current;
+    rosterSignature.current = signature;
+    const clamped = clampProviderStrip(strip.scrollLeft, strip.scrollWidth, strip.clientWidth);
+    if (clamped === strip.scrollLeft) {
+      if (!rosterChanged) return;
+    } else {
+      strip.scrollLeft = clamped;
+    }
+    // A correct offset can still park the window away from the selected card;
+    // after a roster change, put it back in view.
+    const card = checked?.parentElement;
+    if (!card) return;
+    const cardBox = card.getBoundingClientRect();
+    const stripBox = strip.getBoundingClientRect();
+    if (cardBox.width === 0) return;
+    const settled = strip.scrollLeft;
+    if (cardBox.left < stripBox.left) strip.scrollLeft = settled - (stripBox.left - cardBox.left);
+    else if (cardBox.right > stripBox.right)
+      strip.scrollLeft = settled + (cardBox.right - stripBox.right);
+  });
   return (
     <Stack className="content accounts">
-      <div className="provider-tabs" role="radiogroup" aria-label="Providers">
+      <div className="provider-tabs" role="radiogroup" aria-label="Providers" ref={stripRef}>
         {providers.map((item) => {
           const stats = providerTabStats.get(item) ?? { total: 0, healthy: 0 };
           const reorderable = Boolean(onDropProvider);
