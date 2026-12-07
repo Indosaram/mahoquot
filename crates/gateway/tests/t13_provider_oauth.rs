@@ -367,6 +367,22 @@ async fn test_anthropic_oauth_flow_end_to_end() {
 
     let mock_token_url = format!("http://127.0.0.1:{anthropic_port}/v1/oauth/token");
 
+    // A stale credential for the same email is already in the pool, as when an
+    // expired login is signed in again.
+    std::fs::write(
+        auth_dir.join("claude-claude.test.user_anthropic.example.com.json"),
+        json!({
+            "type": "claude",
+            "access_token": "stale-access",
+            "refresh_token": "stale-refresh",
+            "email": "claude.test.user@anthropic.example.com",
+            "expired": "2026-01-01T00:00:00Z",
+            "account_id": "claude-uuid-9999"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
     let config = GatewayConfig {
         auth_dir: auth_dir.clone(),
         api_keys: mahoquot_gateway::inbound::ApiKeys::new(vec![API_KEY.to_string()]),
@@ -385,7 +401,19 @@ async fn test_anthropic_oauth_flow_end_to_end() {
     .persist(&config.config_path)
     .expect("persist management settings");
     let app_state = Arc::new(AppState::new(&config).unwrap());
-    let gateway_app = create_app(app_state);
+    let stale_id = app_state
+        .pool
+        .load()
+        .members
+        .iter()
+        .find(|m| m.email().as_deref() == Some("claude.test.user@anthropic.example.com"))
+        .expect("stale claude credential loaded")
+        .id
+        .clone();
+    assert!(app_state
+        .monitor
+        .record_error(&stale_id, 401, "refresh failed: status 400"));
+    let gateway_app = create_app(app_state.clone());
 
     let gateway_listener = test_listener().await;
     let gateway_port = gateway_listener.local_addr().unwrap().port();
@@ -454,6 +482,10 @@ async fn test_anthropic_oauth_flow_end_to_end() {
     assert_eq!(parsed_acct.email, "claude.test.user@anthropic.example.com");
     assert_eq!(parsed_acct.account_id, "claude-uuid-9999");
     assert!(!parsed_acct.expired.is_empty());
+    assert!(
+        app_state.monitor.last_error(&stale_id).is_none(),
+        "a successful sign-in must clear the account's stale auth error"
+    );
 
     // 6. Check auth status endpoint
     let status_url = format!(
