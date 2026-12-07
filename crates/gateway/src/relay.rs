@@ -1341,7 +1341,7 @@ fn resolve_target(
         stored_base.as_deref(),
     );
     if is_direct_claude_oauth(member, state) {
-        let anthropic_val: serde_json::Value = if plan.mode == RelayMode::Anthropic {
+        let mut anthropic_val: serde_json::Value = if plan.mode == RelayMode::Anthropic {
             let bytes = body_with_model(&plan.original_body, upstream_model);
             let mut value: serde_json::Value =
                 serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({}));
@@ -1360,6 +1360,10 @@ fn resolve_target(
                 })?;
             compat::claude::openai_to_anthropic(&openai)?
         };
+        // The wire profile only rewrites breakpoints the caller already sent;
+        // a request without any would re-bill the whole conversation every
+        // turn, so mark the last message as the relay paths do.
+        compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
 
         let account_uuid = member.account_id().unwrap_or_default();
         let wire_affinity = affinity_header(client_headers, true).or_else(|| {
@@ -1907,6 +1911,16 @@ fn resolve_target(
                     })?;
                 compat::claude::openai_to_anthropic(&openai)?
             };
+
+            if member.kind() == crate::account::ProviderKind::Claude
+                && !member.is_nekos_relay()
+                && member.relay_api_key().is_some()
+            {
+                // An official Anthropic API key bills an uncached prefix in
+                // full like a subscription does; only shared relays (nekos,
+                // ccapi) cache on their own terms and are left as sent.
+                compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
+            }
 
             if member.kind() == crate::account::ProviderKind::Claude
                 && !member.is_nekos_relay()

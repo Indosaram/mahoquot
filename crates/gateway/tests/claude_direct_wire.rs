@@ -412,6 +412,10 @@ async fn test_negative_controls_no_direct_transformation() {
             .is_none(),
         "keyed account must not inject direct metadata user_id"
     );
+    assert_eq!(
+        body_json["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral",
+        "an official API key still caches the conversation prefix"
+    );
 
     std::fs::remove_file(fx.dir.join("claude-keyed.json")).unwrap();
     fx.oauth_direct("uncloaked");
@@ -440,6 +444,62 @@ async fn test_negative_controls_no_direct_transformation() {
     assert!(!body_cloak
         .to_string()
         .contains("x-anthropic-billing-header"));
+}
+
+#[tokio::test]
+async fn test_unmarked_conversation_gets_a_cache_breakpoint() {
+    let mut fx = Fixture::new("claude-direct-cache");
+    let (addr, upstream) = fx.tls_upstream().await;
+    fx.oauth_direct("alpha");
+    let state = fx.state(addr);
+
+    let (status, _, _) = send_request(
+        &state,
+        &[],
+        serde_json::json!({
+            "model": MODEL,
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "first turn"},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": "second turn"}
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = upstream.last();
+    let messages = body["messages"].as_array().expect("messages");
+    let last = messages.last().expect("last message");
+    assert_eq!(last["content"][0]["text"], "second turn");
+    assert_eq!(last["content"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(
+        body.to_string().matches("\"cache_control\"").count(),
+        1,
+        "only the conversation tail is marked"
+    );
+
+    // A caller that places its own breakpoints keeps exactly that layout.
+    let (status, _, _) = send_request(
+        &state,
+        &[],
+        serde_json::json!({
+            "model": MODEL,
+            "max_tokens": 16,
+            "system": [{"type":"text","text":"S","cache_control":{"type":"ephemeral"}}],
+            "messages": [{"role": "user", "content": "only turn"}],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = upstream.last();
+    assert!(
+        body["messages"][0]["content"].is_string()
+            || body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+    );
+    assert_eq!(body.to_string().matches("\"cache_control\"").count(), 1);
 }
 
 #[tokio::test]
