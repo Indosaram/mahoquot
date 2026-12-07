@@ -2476,6 +2476,13 @@ pub async fn oauth_callback(
                         if let Err(error) = state.rescan_pool() {
                             eprintln!("pool rescan failed after anthropic onboarding: {error}");
                         }
+                        for member in &state.pool.load().members {
+                            if member.kind() == crate::account::ProviderKind::Claude
+                                && member.email() == session.saved_account_email
+                            {
+                                state.monitor.clear_error(&member.id);
+                            }
+                        }
                     }
                     Err(err) => {
                         session.status = SessionStatus::Failed(err.clone());
@@ -3369,43 +3376,25 @@ async fn google_ai_ultra_auth_url_handler(
     State(app_state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let client_id = params
-        .get("client_id")
-        .cloned()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var(mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        });
-    let client_secret = params
-        .get("client_secret")
-        .cloned()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var(mahoquot_providers::google_ai_ultra::CLIENT_SECRET_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        });
-    let (Some(client_id), Some(client_secret)) = (client_id, client_secret) else {
-        return json_status(
-            StatusCode::BAD_REQUEST,
-            json!({
-                "status": "error",
-                "error": format!(
-                    "register a Google OAuth client first and pass client_id/client_secret, or set {} / {}",
-                    mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV,
-                    mahoquot_providers::google_ai_ultra::CLIENT_SECRET_ENV
-                )
-            }),
-        );
+    let client = match mahoquot_providers::google_ai_ultra::GoogleAiUltraClient::resolve(
+        params
+            .get("client_id")
+            .map(String::as_str)
+            .unwrap_or_default(),
+        params
+            .get("client_secret")
+            .map(String::as_str)
+            .unwrap_or_default(),
+    ) {
+        Ok(client) => client,
+        Err(error) => {
+            return json_status(
+                StatusCode::BAD_REQUEST,
+                json!({ "status": "error", "error": error }),
+            );
+        }
     };
-    if client_id.trim().is_empty() || client_secret.trim().is_empty() {
-        return json_status(
-            StatusCode::BAD_REQUEST,
-            json!({ "status": "error", "error": "the Google AI Ultra OAuth client is empty" }),
-        );
-    }
+    let (client_id, client_secret) = (client.client_id.clone(), client.client_secret.clone());
     let callback_port =
         callback_port_with_offset("google-ai-ultra", app_state.oauth_callback_port_offset);
     let state = new_state();
@@ -3732,7 +3721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_google_ai_ultra_sign_in_route_requires_a_registered_client() {
+    async fn the_google_ai_ultra_sign_in_route_uses_the_carried_over_client() {
         use tower::ServiceExt;
 
         let fixture = ReviewFixture::new();
@@ -3745,20 +3734,21 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let status = response.status();
         let body: Value = serde_json::from_slice(
-            &axum::body::to_bytes(response.into_body(), 8192)
+            &axum::body::to_bytes(response.into_body(), 16384)
                 .await
                 .unwrap(),
         )
         .unwrap();
-        assert!(
-            body["error"]
-                .as_str()
-                .expect("error")
-                .contains(mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV),
-            "the error must name the variable to set: {body}"
-        );
+        if let Some(state) = body["state"].as_str() {
+            SESSIONS.write().unwrap().remove(state);
+        }
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let url = body["url"].as_str().expect("url");
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains(".apps.googleusercontent.com"), "{url}");
+        assert!(url.contains("generative-language.peruserquota"), "{url}");
     }
 
     #[test]

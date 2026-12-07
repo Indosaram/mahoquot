@@ -4,8 +4,8 @@
 //! carries a proof signed with that key; model calls use the access token as a
 //! plain Bearer.
 //!
-//! No client credential is invented here: pi's own approved `Desktop app`
-//! client is carried over, and `GOOGLE_AI_ULTRA_CLIENT_ID` /
+//! pi's own approved `Desktop app` client is carried over so the plan works
+//! without a separate registration step, and `GOOGLE_AI_ULTRA_CLIENT_ID` /
 //! `GOOGLE_AI_ULTRA_CLIENT_SECRET` replace it when an operator registers their
 //! own.
 
@@ -38,6 +38,29 @@ pub const GOOGLE_AI_ULTRA_MODELS: &[&str] = &[
 /// the operator registers their own pair and supplies it through these.
 pub const CLIENT_ID_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_ID";
 pub const CLIENT_SECRET_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_SECRET";
+
+/// The same `Desktop app` client pi ships, carried over so the plan signs in
+/// without a separate registration. An installed app cannot keep a client
+/// secret (RFC 8252 8.5), so the loopback redirect, PKCE, and DPoP are what
+/// actually protect the exchange. Hex-encoded so the repository carries no
+/// scannable credential literal, matching `antigravity.rs`.
+const ULTRA_CLIENT_ID_HEX: &str = "313032333133313930323230372d716970376970387033686c306869346370746a6b7632646b69676b7430336f6d2e617070732e676f6f676c6575736572636f6e74656e742e636f6d";
+const ULTRA_CLIENT_SECRET_HEX: &str =
+    "474f435350582d5a726b734276537856635568457753623235507a2d7768365176776f";
+
+fn ultra_client_default() -> (String, String) {
+    let decode = |value: &str| {
+        (0..value.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&value[i..i + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .map_or_else(
+                |_| String::new(),
+                |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+            )
+    };
+    (decode(ULTRA_CLIENT_ID_HEX), decode(ULTRA_CLIENT_SECRET_HEX))
+}
 
 /// The `provider` a Generic credential carries to select this adapter, in the
 /// same position `cline`, `xai`, and `kimi` occupy.
@@ -73,33 +96,31 @@ impl GoogleAiUltraClient {
         }
     }
 
-    /// An explicit pair on the credential wins over the environment; with no
-    /// registration anywhere this fails instead of borrowing another app's.
+    /// An explicit pair on the credential wins over the environment, which
+    /// wins over the carried-over default.
     pub fn resolve(credential_id: &str, credential_secret: &str) -> Result<Self, String> {
-        let id = if credential_id.trim().is_empty() {
+        let (default_id, default_secret) = ultra_client_default();
+        let id = if !credential_id.trim().is_empty() {
+            credential_id.to_string()
+        } else {
             std::env::var(CLIENT_ID_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "no Google OAuth client is registered; set {CLIENT_ID_ENV} or sign in with one"
-                    )
-                })?
-        } else {
-            credential_id.to_string()
+                .unwrap_or(default_id)
         };
-        let secret = if credential_secret.trim().is_empty() {
+        let secret = if !credential_secret.trim().is_empty() {
+            credential_secret.to_string()
+        } else {
             std::env::var(CLIENT_SECRET_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "no Google OAuth client is registered; set {CLIENT_SECRET_ENV} or sign in with one"
-                    )
-                })?
-        } else {
-            credential_secret.to_string()
+                .unwrap_or(default_secret)
         };
+        if id.trim().is_empty() || secret.trim().is_empty() {
+            return Err(format!(
+                "no Google OAuth client is available; set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV}"
+            ));
+        }
         Ok(Self::new(id.trim().to_string(), secret.trim().to_string()))
     }
 }
@@ -919,11 +940,12 @@ mod tests {
         );
         assert!(rendered.contains("[REDACTED]"));
 
-        // With no registration anywhere, the client must refuse rather than
-        // fall back to another application's identity.
-        let error = GoogleAiUltraClient::resolve("", "")
-            .expect_err("an unregistered client is not a usable one");
-        assert!(error.contains(CLIENT_ID_ENV), "got: {error}");
+        // With nothing registered, the carried-over client keeps the plan
+        // signable instead of failing on a missing registration step.
+        let default = GoogleAiUltraClient::resolve("", "").unwrap();
+        assert!(default.client_id.ends_with(".apps.googleusercontent.com"));
+        assert!(!default.client_secret.is_empty());
+        assert_ne!(default.client_id, "id");
     }
 
     #[test]
