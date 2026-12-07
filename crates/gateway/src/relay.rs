@@ -3019,26 +3019,49 @@ fn failure_is_request_too_large(body: &[u8]) -> bool {
         || text.contains("context_length_exceeded")
 }
 
-/// Cline answers 402 `insufficient_credits` when a free-tier account's
-/// overflow is billed against an empty paid Credits balance. Like a daily
-/// cap, the exhaustion is confirmed by upstream and scoped to the account.
+/// Upstream rejections that mean the account cannot pay: the request itself
+/// is valid, so failing over is the only thing that can serve the client.
+///
+/// Two shapes are known. Cline answers 402 `insufficient_credits` when a
+/// free-tier account's overflow is billed against an empty paid Credits
+/// balance. Anthropic answers 400 `invalid_request_error` whose message says the
+/// credit balance is too low; that arrives on a working account with a valid
+/// key, so without this the first 400 would be returned to the client while
+/// every peer stayed idle. Both are confirmed by upstream and scoped to the
+/// account, so the caller can bench it exactly like a confirmed cap.
 fn failure_is_insufficient_credits(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|parsed| {
-            parsed
-                .get("code")
-                .and_then(serde_json::Value::as_str)
-                .map(|code| code == "insufficient_credits")
-                .or_else(|| {
-                    parsed
-                        .get("error")
-                        .and_then(|error| error.get("code"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(|code| code == "insufficient_credits")
-                })
-        })
-        .unwrap_or(false)
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    // Providers put these fields at either level: Cline at the root, Anthropic
+    // under `error`. Both are read, because the Anthropic root `type` is
+    // `"error"` and a first-match lookup on the root would never see the
+    // nested `invalid_request_error`.
+    let envelope = [Some(&parsed), parsed.get("error")];
+    let code = envelope
+        .iter()
+        .flatten()
+        .find_map(|node| node.get("code").and_then(serde_json::Value::as_str));
+    if code == Some("insufficient_credits") {
+        return true;
+    }
+    let is_invalid_request = envelope.iter().flatten().any(|node| {
+        node.get("type").and_then(serde_json::Value::as_str) == Some("invalid_request_error")
+    });
+    if !is_invalid_request {
+        return false;
+    }
+    let names_the_balance = envelope
+        .iter()
+        .flatten()
+        .filter_map(|node| node.get("message"))
+        .filter_map(serde_json::Value::as_str)
+        .any(|message| {
+            message
+                .to_ascii_lowercase()
+                .contains("credit balance is too low")
+        });
+    names_the_balance
 }
 
 /// The stable bucket id for any Cline model: its bare slug under the
@@ -8712,6 +8735,30 @@ pub async fn handle_relay(
 
         let failure = extract_failure(resp, status_code).await;
 
+        // A billing rejection is upstream confirming the account cannot pay for
+        // this request. Only 400 is matched here: Anthropic answers a drained
+        // key with 400 `invalid_request_error`, and this is the last point
+        // before the terminal client-error return below, which would otherwise
+        // hand that 400 to the client with every peer still idle. A 403
+        // already fails over further down, so it is not intercepted here.
+        if status_code == 400 && failure_is_insufficient_credits(&failure.body) {
+            let bench_now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+                .unwrap_or(0);
+            let until_unix_ms =
+                bench_now_ms.saturating_add(CLINE_CREDIT_BACKOFF_SECS.saturating_mul(1000));
+            round_attempts = round_attempts.saturating_sub(1);
+            bench_exhausted_quota_for_model(
+                &member,
+                select_model.or(plan.model.as_deref()),
+                until_unix_ms,
+                crate::account::BenchKind::OutOfCredit,
+            );
+            last_failure = Some(failure);
+            continue;
+        }
+
         // A terms ban is the one 403 that must not fail over quietly: leaving
         // the account in rotation keeps sending traffic from an account Google
         // has already banned, which is what turns one violation into a pattern.
@@ -9210,6 +9257,35 @@ mod limit_exhaustion_tests {
             br#"{"code":"other_error","message":"nope"}"#
         ));
         assert!(!failure_is_insufficient_credits(b"not json"));
+    }
+
+    #[test]
+    fn an_anthropic_credit_rejection_is_detected() {
+        // The literal body a drained Anthropic key answered with (a 400, not a
+        // 402): the key authenticates and the request is well-formed, so only
+        // the balance is wrong.
+        let live = br#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."},"request_id":"req_011Chmqiz6Av5buhzjrdPyDL"}"#;
+        assert!(failure_is_insufficient_credits(live));
+        assert!(
+            failure_is_limit_exhaustion(live),
+            "the post-loop gate must recognise it, or the pool answer is the raw 400"
+        );
+        assert!(failure_is_insufficient_credits(
+            br#"{"error":{"type":"invalid_request_error","message":"Credit Balance Is Too Low"}}"#
+        ));
+        // Same error type, unrelated cause: a bad request must not bench an
+        // account that is only being told its prompt is malformed.
+        assert!(!failure_is_insufficient_credits(
+            br#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#
+        ));
+        assert!(!failure_is_insufficient_credits(
+            br#"{"error":{"type":"invalid_request_error","message":"credit balance is fine"}}"#
+        ));
+        assert!(!failure_is_insufficient_credits(
+            br#"{"error":{"message":"Your credit balance is too low"}}"#
+        ));
+        assert!(!failure_is_insufficient_credits(b"not json"));
+        assert!(!failure_is_insufficient_credits(&[0xff, 0xfe, 0x00]));
     }
 }
 
@@ -9975,6 +10051,72 @@ mod routing_tests {
             "api_key": "fixture-cline",
         })
         .to_string()
+    }
+
+    /// A plain Anthropic key account, the shape an operator's `claude-api`
+    /// route uses: generic credential, no Claude subscription behind it, so
+    /// none of the Claude-subscription denial machinery applies to it.
+    fn anthropic_api_credential(slug: &str, model: &str) -> String {
+        serde_json::json!({
+            "type": "generic",
+            "identity_slug": slug,
+            "provider": "claude-api",
+            "adapter": "anthropic",
+            "base_url": "http://127.0.0.1:9",
+            "models": [model],
+            "api_key": "fixture-anthropic",
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn an_out_of_credit_anthropic_key_is_benched_and_reports_a_credit_block() {
+        let model = "claude-opus-5-5-api";
+        let (state, auth_dir) = state_with_credentials(
+            "anthropic-credit",
+            &[(
+                "generic-claude-api.json",
+                anthropic_api_credential("ant-a", model),
+            )],
+        );
+        let pool = state.pool.load_full();
+        assert_eq!(
+            pool.members.len(),
+            1,
+            "the anthropic fixture is the only account"
+        );
+        let member = pool.members[0].clone();
+        let now_ms = now_unix_secs() * 1000;
+        assert!(
+            member.group_available(model, now_ms),
+            "the fixture starts routable"
+        );
+
+        // Exactly what the failover arm does on a live credit rejection.
+        let until_unix_ms = now_ms + CLINE_CREDIT_BACKOFF_SECS * 1000;
+        bench_exhausted_quota_for_model(
+            &member,
+            Some(model),
+            until_unix_ms,
+            crate::account::BenchKind::OutOfCredit,
+        );
+
+        assert_eq!(
+            member.bench_kind_for_model(model, now_ms),
+            Some(crate::account::BenchKind::OutOfCredit),
+            "the bench must carry its cause, or the pool answer cannot name it"
+        );
+        assert!(
+            !member.group_available(model, now_ms),
+            "a benched account must drop out of this request's remaining walk"
+        );
+
+        let text = read_body(exhaustion_failure_response(&pool, Some(model))).await;
+        assert!(text.contains("out of credit"), "{text}");
+        assert!(text.contains("add credits to resume"), "{text}");
+        assert!(!text.contains("daily-exhausted"), "{text}");
+
+        let _ = std::fs::remove_dir_all(auth_dir);
     }
 
     async fn read_body(response: axum::response::Response) -> String {

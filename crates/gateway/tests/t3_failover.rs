@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
 use common::{create_auth_file_json, unique_temp_dir};
+use mahoquot_gateway::account::BenchKind;
 use mahoquot_gateway::{config::GatewayConfig, routes::create_app, state::AppState};
 use mahoquot_types::{Health, PoolMember, Strategy};
 
@@ -1205,6 +1206,334 @@ async fn test_t3_sustained_5xx_releases_affinity_without_benching() {
         member.health(),
         Health::Available,
         "a transient upstream 5xx must never bench the account"
+    );
+
+    drop(client);
+    for shutdown in shutdowns {
+        shutdown.send(()).unwrap();
+    }
+    for server in servers {
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(state);
+    std::fs::remove_dir_all(&temp_dir).unwrap();
+}
+
+/// The model an operator's `claude-api` route serves. It is deliberately absent
+/// from the catalog: the models a generic credential declares are what bind it,
+/// which is how an Anthropic-key lane is configured in practice.
+const ANTHROPIC_API_MODEL: &str = "claude-opus-5-5-api";
+const ANTHROPIC_MESSAGES_PATH: &str = "/v1/messages";
+
+/// Verbatim shape of Anthropic's drained-key rejection: 400, `error.type`
+/// `invalid_request_error`, and a message naming the empty credit balance.
+const ANTHROPIC_CREDIT_BODY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."},"request_id":"req_fixture"}"#;
+
+const ANTHROPIC_OK_BODY: &str = r#"{"id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":"claude fixture"}],"model":"claude-opus-5-5-api","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+/// A generic credential speaking the Anthropic wire protocol — the `claude-api`
+/// lane. The file name must not start with `claude-`, or the loader classifies
+/// it as a Claude *subscription* account instead of a plain API key.
+fn anthropic_api_credential(slug: &str, base_url: &str) -> String {
+    serde_json::json!({
+        "type": "generic",
+        "identity_slug": slug,
+        "provider": "claude-api",
+        "adapter": "anthropic",
+        "base_url": base_url,
+        "models": [ANTHROPIC_API_MODEL],
+        "api_key": format!("fixture-{slug}"),
+    })
+    .to_string()
+}
+
+fn anthropic_api_body() -> String {
+    serde_json::json!({
+        "model": ANTHROPIC_API_MODEL,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    .to_string()
+}
+
+/// Given two Anthropic API keys on one route, the first drained and the second
+/// funded: a credit rejection must bench the drained key and fail over instead
+/// of handing the first 400 to the client while the peer sits idle.
+#[tokio::test]
+async fn test_t3_credit_rejection_fails_over_to_a_funded_key() {
+    let mut servers = Vec::new();
+    let mut shutdowns = Vec::new();
+
+    let drained_listener = bind_fixture_listener().await;
+    let drained_port = drained_listener.local_addr().unwrap().port();
+    let drained_app = Router::new().route(
+        ANTHROPIC_MESSAGES_PATH,
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                [("Content-Type", "application/json")],
+                ANTHROPIC_CREDIT_BODY,
+            )
+        }),
+    );
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    shutdowns.push(shutdown);
+    servers.push(tokio::spawn(async move {
+        axum::serve(drained_listener, drained_app)
+            .with_graceful_shutdown(async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    }));
+
+    let funded_listener = bind_fixture_listener().await;
+    let funded_port = funded_listener.local_addr().unwrap().port();
+    let funded_app = Router::new().route(
+        ANTHROPIC_MESSAGES_PATH,
+        post(|| async {
+            (
+                StatusCode::OK,
+                [("Content-Type", "application/json")],
+                ANTHROPIC_OK_BODY,
+            )
+        }),
+    );
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    shutdowns.push(shutdown);
+    servers.push(tokio::spawn(async move {
+        axum::serve(funded_listener, funded_app)
+            .with_graceful_shutdown(async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    }));
+
+    let temp_dir = unique_temp_dir("qgw-test-t3credit");
+    std::fs::write(
+        temp_dir.join("generic-claude-a.json"),
+        anthropic_api_credential("claude-a", &format!("http://127.0.0.1:{drained_port}")),
+    )
+    .unwrap();
+    std::fs::write(
+        temp_dir.join("generic-claude-b.json"),
+        anthropic_api_credential("claude-b", &format!("http://127.0.0.1:{funded_port}")),
+    )
+    .unwrap();
+
+    let config = GatewayConfig {
+        usage_poll_secs: 120,
+        port: 0,
+        auth_dir: temp_dir.clone(),
+        config_path: temp_dir.join("config.yaml"),
+        strategy: Strategy::FillFirst,
+        max_failover: 3,
+        log_level: "info".to_string(),
+        api_keys: mahoquot_gateway::inbound::ApiKeys::default(),
+        models_env: None,
+        refresh_url: mahoquot_providers::refresh::REFRESH_TOKEN_URL.to_string(),
+        auth_refresh_enabled: false,
+        ..Default::default()
+    };
+    let state = Arc::new(AppState::new(&config).unwrap());
+    let app = create_app(state.clone());
+    let gw_listener = bind_fixture_listener().await;
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    shutdowns.push(shutdown);
+    servers.push(tokio::spawn(async move {
+        axum::serve(gw_listener, app)
+            .with_graceful_shutdown(async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    }));
+
+    let client = reqwest::Client::new();
+    let gw_url = format!("http://127.0.0.1:{gw_port}/v1/chat/completions");
+
+    // When: one request meets the drained key first.
+    let res = client
+        .post(&gw_url)
+        .header("Content-Type", "application/json")
+        .body(anthropic_api_body())
+        .send()
+        .await
+        .unwrap();
+
+    // Then: the funded peer served it instead of the 400 reaching the client.
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "body: {text}");
+    assert!(text.contains("claude fixture"), "body: {text}");
+
+    // And the drained key is out of rotation, with the cause recorded so the
+    // pool answer can say "out of credit" rather than guessing a daily cap.
+    let drained = state.find_member("claude-a").expect("drained member exists");
+    assert_eq!(
+        drained.bench_kind_for_model(ANTHROPIC_API_MODEL, now_ms()),
+        Some(BenchKind::OutOfCredit),
+        "the credit rejection must bench the key with its cause"
+    );
+    assert!(
+        !drained.group_available(ANTHROPIC_API_MODEL, now_ms()),
+        "a drained key must drop out of the rest of the walk"
+    );
+    let funded = state.find_member("claude-b").expect("funded member exists");
+    assert_eq!(
+        funded.health(),
+        Health::Available,
+        "the funded key served the request and stays in rotation"
+    );
+
+    let stats = state.get_stats();
+    assert_eq!(
+        stats.exposed_client_errors, 0,
+        "a billing rejection on one key is not a client error"
+    );
+    assert!(stats.served >= 1, "the funded key must be credited a serve");
+
+    drop(client);
+    for shutdown in shutdowns {
+        shutdown.send(()).unwrap();
+    }
+    for server in servers {
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(state);
+    std::fs::remove_dir_all(&temp_dir).unwrap();
+}
+
+/// Given a single drained key, the client must be told the pool is out of
+/// credit — and the walk must not re-attempt the key it just benched.
+#[tokio::test]
+async fn test_t3_drained_claude_api_key_reports_credit_exhaustion() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut servers = Vec::new();
+    let mut shutdowns = Vec::new();
+    let hits = Arc::new(AtomicUsize::new(0));
+
+    let listener = bind_fixture_listener().await;
+    let port = listener.local_addr().unwrap().port();
+    let calls = Arc::clone(&hits);
+    let app = Router::new().route(
+        ANTHROPIC_MESSAGES_PATH,
+        post(move || {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    [("Content-Type", "application/json")],
+                    ANTHROPIC_CREDIT_BODY,
+                )
+            }
+        }),
+    );
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    shutdowns.push(shutdown);
+    servers.push(tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    }));
+
+    let temp_dir = unique_temp_dir("qgw-test-t3credit-solo");
+    std::fs::write(
+        temp_dir.join("generic-claude-a.json"),
+        anthropic_api_credential("claude-a", &format!("http://127.0.0.1:{port}")),
+    )
+    .unwrap();
+
+    let config = GatewayConfig {
+        usage_poll_secs: 120,
+        port: 0,
+        auth_dir: temp_dir.clone(),
+        config_path: temp_dir.join("config.yaml"),
+        strategy: Strategy::FillFirst,
+        max_failover: 3,
+        log_level: "info".to_string(),
+        api_keys: mahoquot_gateway::inbound::ApiKeys::default(),
+        models_env: None,
+        refresh_url: mahoquot_providers::refresh::REFRESH_TOKEN_URL.to_string(),
+        auth_refresh_enabled: false,
+        ..Default::default()
+    };
+    let state = Arc::new(AppState::new(&config).unwrap());
+    let app = create_app(state.clone());
+    let gw_listener = bind_fixture_listener().await;
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    shutdowns.push(shutdown);
+    servers.push(tokio::spawn(async move {
+        axum::serve(gw_listener, app)
+            .with_graceful_shutdown(async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    }));
+
+    let client = reqwest::Client::new();
+    let gw_url = format!("http://127.0.0.1:{gw_port}/v1/chat/completions");
+
+    // When: the only key on the route is drained. The first request is the one
+    // that matters — nothing is benched yet, so no probe path is involved.
+    let res = client
+        .post(&gw_url)
+        .header("Content-Type", "application/json")
+        .body(anthropic_api_body())
+        .send()
+        .await
+        .unwrap();
+
+    // Then: a deterministic pool answer, not the upstream 400.
+    let status = res.status();
+    let retry_after = res
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .map(|value| value.to_str().unwrap().to_string());
+    let text = res.text().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "body: {text}"
+    );
+    assert!(text.contains("MODEL_QUOTA_EXHAUSTED"), "body: {text}");
+    assert!(text.contains("out of credit"), "body: {text}");
+    assert!(text.contains("add credits to resume"), "body: {text}");
+    assert!(
+        retry_after.is_some_and(|secs| secs.parse::<u64>().is_ok_and(|secs| secs > 0)),
+        "a known bench deadline must be advertised so the client can retry on schedule"
+    );
+
+    let member = state.find_member("claude-a").expect("member exists");
+    assert_eq!(
+        member.bench_kind_for_model(ANTHROPIC_API_MODEL, now_ms()),
+        Some(BenchKind::OutOfCredit)
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "the benched key must not be re-attempted inside the same request"
     );
 
     drop(client);
