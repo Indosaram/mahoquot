@@ -980,6 +980,9 @@ impl KiroDecoder {
     /// Publishes this turn's single `Completed` event.
     fn complete(&mut self, out: &mut Vec<CodexEvent>) {
         self.completed = true;
+        if self.stop_reason.as_deref() == Some("CONTENT_FILTERED") {
+            out.push(CodexEvent::ContentFilterReached);
+        }
         let usage = self.take_usage();
         out.push(CodexEvent::Completed { usage });
     }
@@ -1104,6 +1107,16 @@ impl KiroDecoder {
             }
             if let Some(reason) = value.get("stopReason") {
                 self.stop_reason = Some(reason.as_str().unwrap_or_default().to_string());
+                if self.stop_reason.as_deref() == Some("CONTENT_FILTERED") {
+                    // The client only sees Kiro's canned "cannot continue"
+                    // sentence; the filter category travels in these details
+                    // and is otherwise lost.
+                    let details = value
+                        .get("stopDetails")
+                        .map(Value::to_string)
+                        .unwrap_or_default();
+                    tracing::warn!(details = %details, "Kiro content filter ended the turn");
+                }
             }
             // Ending the turn here used to be wrong: live CodeWhisperer sends
             // `contextUsagePercentage` in a separate `contextUsageEvent` frame
@@ -1463,7 +1476,20 @@ impl KiroResponsesDecoder {
                         .and_then(Value::as_str)
                     {
                         Some("max_output_tokens") => out.push(CodexEvent::OutputLimitReached),
-                        Some("content_filter") => out.push(CodexEvent::ContentFilterReached),
+                        Some("content_filter") => {
+                            // The client only sees Kiro's canned "cannot continue"
+                            // sentence; the filter category travels in these
+                            // details and is otherwise lost.
+                            let details = response
+                                .and_then(|r| r.get("incomplete_details"))
+                                .map(Value::to_string)
+                                .unwrap_or_default();
+                            tracing::warn!(
+                                details = %details,
+                                "Kiro content filter ended the turn"
+                            );
+                            out.push(CodexEvent::ContentFilterReached);
+                        }
                         _ => {}
                     }
                 }
@@ -1828,6 +1854,44 @@ mod tests {
         assert!(
             matches!(events.last(), Some(CodexEvent::Completed { usage: None })),
             "a turn with no usage signal must not fabricate one: {events:?}"
+        );
+    }
+
+    #[test]
+    fn kiro_content_filtered_stop_reason_is_a_refusal() {
+        // Kiro's filter answers 200 with a canned sentence and a metadata frame
+        // carrying `stopReason: CONTENT_FILTERED`; reporting that as a plain
+        // stop hid the refusal from the client.
+        let mut decoder = KiroDecoder::new();
+        let mut events = Vec::new();
+        decoder.decode(
+            &aws_frame(
+                "event",
+                br#"{"content":"The selected model cannot continue this conversation."}"#,
+            ),
+            &mut events,
+        );
+        decoder.decode(
+            &aws_frame(
+                "event",
+                br#"{"stopReason":"CONTENT_FILTERED","stopDetails":{"refusal":{"category":"REASONING_EXTRACTION"}}}"#,
+            ),
+            &mut events,
+        );
+        decoder.decode(
+            &aws_frame("event", br#"{"contextUsagePercentage":42.0}"#),
+            &mut events,
+        );
+        let tail = &events[events.len() - 2..];
+        assert!(
+            matches!(
+                tail,
+                [
+                    CodexEvent::ContentFilterReached,
+                    CodexEvent::Completed { usage: Some(_) }
+                ]
+            ),
+            "{events:?}"
         );
     }
 
