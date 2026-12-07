@@ -290,12 +290,18 @@ enum KiroResponsesPreamble {
 }
 
 fn classify_kiro_responses_preamble(buf: &[u8]) -> KiroResponsesPreamble {
-    let text = String::from_utf8_lossy(buf).replace("
+    let text = String::from_utf8_lossy(buf).replace(
+        "
 ", "
-");
-    let mut frames: Vec<&str> = text.split("
+",
+    );
+    let mut frames: Vec<&str> = text
+        .split(
+            "
 
-").collect();
+",
+        )
+        .collect();
     frames.pop();
     for frame in frames {
         let data: String = frame
@@ -309,7 +315,10 @@ fn classify_kiro_responses_preamble(buf: &[u8]) -> KiroResponsesPreamble {
         let Ok(value) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
-        let event_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match event_type {
             "kiro:keep_alive" | "response.created" | "response.in_progress" => continue,
             "error" | "response.failed" => {
@@ -374,9 +383,11 @@ pub async fn open_kiro_responses_stream(
             Ok(Some(Ok(chunk))) => buf.extend_from_slice(&chunk),
             Ok(Some(Err(err))) => return Err(err.to_string()),
             Ok(None) => {
-                buf.extend_from_slice(b"
+                buf.extend_from_slice(
+                    b"
 
-");
+",
+                );
                 return match classify_kiro_responses_preamble(&buf) {
                     KiroResponsesPreamble::Failed { status, raw_json } => {
                         Err(format!("kiro_http_error:{status}:{raw_json}"))

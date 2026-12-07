@@ -69,7 +69,9 @@ async fn exercise() -> (Value, Uri, String, HeaderMap) {
         async move {
             axum::serve(
                 listener,
-                Router::new().fallback(post(interactions_reply)).with_state(seen),
+                Router::new()
+                    .fallback(post(interactions_reply))
+                    .with_state(seen),
             )
             .await
             .unwrap();
@@ -185,7 +187,10 @@ async fn the_step_stream_arrives_as_chat_deltas() {
     let (_, _, text, _) = exercise().await;
     assert!(text.contains("Hello "), "{text}");
     assert!(text.contains("from the plan"), "{text}");
-    assert!(text.contains("[DONE]"), "the chat stream is terminated: {text}");
+    assert!(
+        text.contains("[DONE]"),
+        "the chat stream is terminated: {text}"
+    );
     assert!(!text.contains("interaction.completed"), "{text}");
     assert!(!text.contains("step.delta"), "{text}");
 }

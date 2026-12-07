@@ -30,6 +30,19 @@ fn base64url(bytes: &[u8]) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
+fn urlencoded(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// A structurally valid ID token. The exchange only checks issuer, audience,
 /// nonce, and expiry, so the signature is irrelevant here.
 fn id_token(client_id: &str, nonce: &str, email: &str) -> String {
@@ -53,7 +66,11 @@ struct TokenState {
 }
 
 /// Stands in for `oauth2.googleapis.com/token`.
-async fn token_endpoint(State(state): State<TokenState>, headers: HeaderMap, body: String) -> Json<Value> {
+async fn token_endpoint(
+    State(state): State<TokenState>,
+    headers: HeaderMap,
+    body: String,
+) -> Json<Value> {
     assert_eq!(
         headers.get("user-agent").and_then(|v| v.to_str().ok()),
         Some(mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_USER_AGENT),
@@ -113,56 +130,97 @@ async fn the_callback_code_is_exchanged_and_written_as_a_credential() {
     // provider takes the URL as a parameter for exactly this reason.
     let token_url = format!("http://127.0.0.1:{port}/token");
 
-    let server = mahoquot_providers::google_ai_ultra::LoopbackServer::bind()
+    // Drive the handler the operator's app actually calls, so the session, the
+    // listener, and the redirect the browser is handed all come from production
+    // code rather than from a hand-built sign-in.
+    let root = std::env::temp_dir().join(format!("ultra-signin-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = Arc::new(
+        mahoquot_gateway::state::AppState::new(&mahoquot_gateway::config::GatewayConfig {
+            auth_dir: root.clone(),
+            config_path: root.join("config.yaml"),
+            auth_refresh_enabled: false,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    use tower::ServiceExt;
+    let response = mahoquot_gateway::management::oauth::oauth_routes()
+        .with_state(Arc::clone(&state))
+        .oneshot(
+            axum::http::Request::get(format!(
+                "/google-ai-ultra-auth-url?client_id={client_id}&client_secret=secret&token_url={token_url}"
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
         .await
         .unwrap();
-    let redirect_uri = server.redirect_uri.clone();
-    let pending =
-        mahoquot_providers::google_ai_ultra::PendingSignIn::begin(&server, client_id).unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let state_param = body["state"].as_str().unwrap().to_string();
+    let authorize_url = body["url"].as_str().unwrap().to_string();
     assert!(
-        pending.authorize_url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"),
+        authorize_url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"),
         "the operator must be sent to Google's own consent page"
     );
-    assert!(pending.authorize_url.contains("code_challenge_method=S256"));
-    assert!(redirect_uri.contains("/oauth2callback"));
+    assert!(authorize_url.contains("code_challenge_method=S256"));
+    let redirect_uri = format!(
+        "http://localhost:{}{}",
+        51123 + state.oauth_callback_port_offset,
+        mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_CALLBACK_PATH
+    );
+    assert!(
+        authorize_url.contains(&urlencoded(&redirect_uri)),
+        "the redirect must be the fixed port the app forwards: {authorize_url}"
+    );
 
-    let state = pending.state.clone();
-    let nonce = pending.nonce.clone();
-    let code_verifier = pending.code_verifier.clone();
-    let dpop_key = pending.dpop_key.clone();
-    *nonce_slot.lock().unwrap() = nonce.clone();
+    // The mock issuer has to echo the nonce the production URL carried, exactly
+    // as Google does, or the ID token check rejects the exchange.
+    let nonce = authorize_url
+        .split("nonce=")
+        .nth(1)
+        .and_then(|rest| rest.split('&').next())
+        .expect("the authorize URL must carry a nonce")
+        .to_string();
+    *nonce_slot.lock().unwrap() = nonce;
 
-    let callback_url = format!("{redirect_uri}?code=auth-code-123&state={state}");
-    let wait = tokio::spawn(async move {
-        server
-            .wait_for_code(&state, std::time::Duration::from_secs(10))
-            .await
-    });
+    // The listener the handler just bound answers Google's registered path.
+    let callback_url = format!("{redirect_uri}?code=auth-code-123&state={state_param}");
     let response = reqwest::get(&callback_url).await.unwrap();
     assert_eq!(response.status(), 200);
-    let code = wait.await.unwrap().unwrap();
-    assert_eq!(code, "auth-code-123");
 
-    let oauth = mahoquot_providers::google_ai_ultra::GoogleAiUltraClient::new(client_id, "secret");
-    let signed_in = mahoquot_providers::google_ai_ultra::exchange_code_at(
-        &reqwest::Client::new(),
-        &token_url,
-        &oauth,
-        &code,
-        &code_verifier,
-        &redirect_uri,
-        &nonce,
-        &dpop_key,
-    )
-    .await
-    .expect("the code exchange must succeed against the mock issuer");
-
-    assert_eq!(signed_in.access_token, "ya29.ultra-access");
-    assert_eq!(signed_in.refresh_token, "1//ultra-refresh");
-    assert_eq!(
-        signed_in.dpop_key, dpop_key,
-        "the DPoP key that signed the exchange must be the one kept for refresh"
+    let saved: Value = {
+        let mut found = None;
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(&path) {
+                if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+                    if value["provider"] == "google-ai-ultra" {
+                        found = Some(value);
+                        break;
+                    }
+                }
+            }
+        }
+        found.expect("the exchange must write a credential")
+    };
+    assert_eq!(saved["api_key"], "ya29.ultra-access");
+    assert_eq!(saved["refresh_token"], "1//ultra-refresh");
+    assert_eq!(saved["provider"], "google-ai-ultra");
+    assert!(
+        saved["dpop_key"].is_object(),
+        "the DPoP key must be kept for refresh"
     );
 
     mock_issuer.abort();
+    let _ = std::fs::remove_dir_all(&root);
 }

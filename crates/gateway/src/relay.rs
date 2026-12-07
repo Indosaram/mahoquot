@@ -2601,10 +2601,7 @@ const QUOTA_PROBE_INTERVAL_SECS: i64 = 60;
 fn quota_probe_allowed(state: &AppState, canonical_model: Option<&str>) -> bool {
     let now = now_unix_secs();
     let key = canonical_model.unwrap_or_default().to_string();
-    let mut probes = state
-        .quota_probes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut probes = state.quota_probes.lock().unwrap_or_else(|p| p.into_inner());
     let last = probes.get(&key).copied().unwrap_or(i64::MIN);
     if now.saturating_sub(last) >= QUOTA_PROBE_INTERVAL_SECS {
         probes.insert(key, now);
@@ -2798,7 +2795,8 @@ async fn fetch_kiro_responses_flag(state: &AppState, member: &AccountMember, now
     let region = member
         .kiro_region()
         .unwrap_or_else(|| mahoquot_providers::KIRO_DEFAULT_REGION.to_string());
-    let url = mahoquot_providers::kiro_feature_config_url(member.upstream_override.as_deref(), &region);
+    let url =
+        mahoquot_providers::kiro_feature_config_url(member.upstream_override.as_deref(), &region);
     let Ok(client) = state.try_client_for_member(member) else {
         member.record_kiro_responses_flag_failure(now_ms);
         return member.kiro_responses_flag_fallback();
@@ -2941,9 +2939,7 @@ pub fn classify_kiro_payment_error(body: &[u8]) -> KiroPaymentClassification {
             | "USAGE_LIMIT_REACHED",
         ) => KiroPaymentClassification::QuotaExhausted(crate::account::BenchKind::QuotaExhausted),
         Some(
-            "OVERAGE_REQUEST_LIMIT_EXCEEDED"
-            | "CREDIT_BALANCE_EXHAUSTED"
-            | "INSUFFICIENT_QUOTA",
+            "OVERAGE_REQUEST_LIMIT_EXCEEDED" | "CREDIT_BALANCE_EXHAUSTED" | "INSUFFICIENT_QUOTA",
         ) => KiroPaymentClassification::QuotaExhausted(crate::account::BenchKind::OutOfCredit),
         Some("SEAT_UNAVAILABLE") => KiroPaymentClassification::SeatUnavailable,
         Some("CONVERSATION_LIMIT_EXCEEDED") => KiroPaymentClassification::ConversationLimit,
@@ -8299,10 +8295,8 @@ pub async fn handle_relay(
                                     KiroPaymentClassification::QuotaExhausted(k) => k,
                                     _ => crate::account::BenchKind::RateLimited,
                                 };
-                                let is_exhaustion = !matches!(
-                                    bench_kind,
-                                    crate::account::BenchKind::RateLimited
-                                );
+                                let is_exhaustion =
+                                    !matches!(bench_kind, crate::account::BenchKind::RateLimited);
                                 let until_unix_ms = if is_exhaustion {
                                     kiro_quota_bench_deadline_ms(&member, now_ms)
                                 } else {
@@ -8506,12 +8500,11 @@ pub async fn handle_relay(
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
                     .unwrap_or(0);
-                let has_explicit_retry_header = resp
-                    .headers()
-                    .contains_key(reqwest::header::RETRY_AFTER)
-                    || resp
-                        .headers()
-                        .contains_key("x-amzn-kiro-ratelimit-retry-after");
+                let has_explicit_retry_header =
+                    resp.headers().contains_key(reqwest::header::RETRY_AFTER)
+                        || resp
+                            .headers()
+                            .contains_key("x-amzn-kiro-ratelimit-retry-after");
                 let header_until_unix_ms = cooldown_deadline_from_headers(resp.headers(), now_ms);
                 let failure = extract_failure(resp, status_code).await;
                 if target.protocol == compat::Protocol::Kiro
@@ -8530,8 +8523,7 @@ pub async fn handle_relay(
                     KiroPaymentClassification::QuotaExhausted(k) => k,
                     _ => crate::account::BenchKind::RateLimited,
                 };
-                let is_exhaustion =
-                    !matches!(bench_kind, crate::account::BenchKind::RateLimited);
+                let is_exhaustion = !matches!(bench_kind, crate::account::BenchKind::RateLimited);
                 let until_unix_ms = if has_explicit_retry_header {
                     header_until_unix_ms
                 } else if let Some(secs) = kiro_body_retry_after_secs(&failure.body) {
@@ -8841,7 +8833,8 @@ pub async fn handle_relay(
             continue;
         }
 
-        if status_code == 413 || (status_code == 400 && failure_is_request_too_large(&failure.body)) {
+        if status_code == 413 || (status_code == 400 && failure_is_request_too_large(&failure.body))
+        {
             // The payload is too large for every peer, so no account is at
             // fault and no failover can help. Record the outcome (it is real
             // traffic) but skip the account-error accounting and return the
@@ -8875,7 +8868,8 @@ pub async fn handle_relay(
             );
         }
 
-        if member.kind() == crate::account::ProviderKind::Kiro && (400..500).contains(&status_code) {
+        if member.kind() == crate::account::ProviderKind::Kiro && (400..500).contains(&status_code)
+        {
             let body_snippet = String::from_utf8_lossy(&failure.body);
             let body_snippet = body_snippet
                 .chars()

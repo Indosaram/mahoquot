@@ -339,11 +339,13 @@ mod google_ai_ultra_refresh_tests {
                     .lock()
                     .unwrap()
                     .push(header("dpop").unwrap_or_default());
-                recorder
-                    .forms
-                    .lock()
-                    .unwrap()
-                    .push(request.split("\r\n\r\n").nth(1).unwrap_or_default().to_string());
+                recorder.forms.lock().unwrap().push(
+                    request
+                        .split("\r\n\r\n")
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string(),
+                );
                 let body = r#"{"access_token":"fresh-access","expires_in":3600}"#.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nDPoP-Nonce: nonce-from-server\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1295,7 +1297,8 @@ impl ProviderAccount {
                 }
                 // The free MiMo endpoint rejects anything that does not look
                 // like its own CLI client.
-                if a.adapter == "mimo-free" {                    headers.push((
+                if a.adapter == "mimo-free" {
+                    headers.push((
                         "x-mimo-source".to_string(),
                         mahoquot_providers::MIMO_SOURCE.to_string(),
                     ));
@@ -1452,7 +1455,8 @@ async fn google_ai_ultra_tokens(
         })?;
     if !dpop_key.is_self_consistent() {
         return Err(RefreshError::Parse(
-            "the Google AI Ultra DPoP key does not match its public half; sign in again".to_string(),
+            "the Google AI Ultra DPoP key does not match its public half; sign in again"
+                .to_string(),
         ));
     }
     let cached_nonce = credential
@@ -2790,10 +2794,7 @@ impl AccountMember {
             }
         }
         {
-            let mut guard = self
-                .bench_kinds
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
+            let mut guard = self.bench_kinds.write().unwrap_or_else(|p| p.into_inner());
             if !guard.is_empty() {
                 guard.clear();
                 cleared = true;
@@ -3312,14 +3313,9 @@ impl AccountMember {
             .await
             .map(|tokens| (tokens, None))?
         } else if let Some((bootstrap_url, client_id)) = mimo {
-            mahoquot_providers::execute_mimo_bootstrap(
-                client,
-                &bootstrap_url,
-                &client_id,
-                now_unix,
-            )
-            .await
-            .map(|tokens| (tokens, None))?
+            mahoquot_providers::execute_mimo_bootstrap(client, &bootstrap_url, &client_id, now_unix)
+                .await
+                .map(|tokens| (tokens, None))?
         } else if self.kind() == ProviderKind::Generic && self.provider_name() == "cline" {
             mahoquot_providers::execute_cline_refresh(client, &self.refresh_token())
                 .await

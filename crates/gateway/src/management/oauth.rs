@@ -778,6 +778,7 @@ fn callback_port(provider: &str) -> u16 {
         "antigravity" => 51121,
         "codex" => 1455,
         "command-code" => 5959,
+        "google-ai-ultra" => 51123,
         _ => 0,
     }
 }
@@ -2487,6 +2488,33 @@ pub async fn oauth_callback(
                 }
 
                 update_session_in(&mut SESSIONS.write().unwrap(), session);
+            } else if session.provider == "google-ai-ultra"
+                && matches!(
+                    session.status,
+                    SessionStatus::Pending | SessionStatus::Failed(_)
+                )
+            {
+                let exchange_result =
+                    exchange_google_ai_ultra_code(&state, &mut session, code).await;
+                if !session_is_active(state_param) {
+                    return json_status(
+                        StatusCode::NOT_FOUND,
+                        json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
+                    );
+                }
+                match exchange_result {
+                    Ok(()) => {
+                        if let Err(error) = state.rescan_pool() {
+                            eprintln!(
+                                "pool rescan failed after Google AI Ultra onboarding: {error}"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        session.status = SessionStatus::Failed(error);
+                    }
+                }
+                update_session_in(&mut SESSIONS.write().unwrap(), session);
             } else if session.provider == "xai" && session.status == SessionStatus::Pending {
                 let exchange_result = exchange_xai_code(&state, &mut session, code).await;
                 if !session_is_active(state_param) {
@@ -3349,8 +3377,7 @@ async fn google_ai_ultra_auth_url_handler(
             std::env::var(mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| mahoquot_providers::google_ai_ultra::pi_client_id().to_string());
+        });
     let client_secret = params
         .get("client_secret")
         .cloned()
@@ -3359,26 +3386,33 @@ async fn google_ai_ultra_auth_url_handler(
             std::env::var(mahoquot_providers::google_ai_ultra::CLIENT_SECRET_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| mahoquot_providers::google_ai_ultra::pi_client_secret().to_string());
+        });
+    let (Some(client_id), Some(client_secret)) = (client_id, client_secret) else {
+        return json_status(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "status": "error",
+                "error": format!(
+                    "register a Google OAuth client first and pass client_id/client_secret, or set {} / {}",
+                    mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV,
+                    mahoquot_providers::google_ai_ultra::CLIENT_SECRET_ENV
+                )
+            }),
+        );
+    };
     if client_id.trim().is_empty() || client_secret.trim().is_empty() {
         return json_status(
             StatusCode::BAD_REQUEST,
             json!({ "status": "error", "error": "the Google AI Ultra OAuth client is empty" }),
         );
     }
-    let server = match mahoquot_providers::google_ai_ultra::LoopbackServer::bind().await {
-        Ok(server) => server,
-        Err(error) => {
-            return json_status(
-                StatusCode::CONFLICT,
-                json!({ "status": "error", "error": error }),
-            )
-        }
-    };
-    let pending = match mahoquot_providers::google_ai_ultra::PendingSignIn::begin(&server, &client_id)
-    {
-        Ok(pending) => pending,
+    let callback_port =
+        callback_port_with_offset("google-ai-ultra", app_state.oauth_callback_port_offset);
+    let state = new_state();
+    let (verifier, challenge) = generate_pkce();
+    let nonce = mahoquot_providers::google_ai_ultra::random_token(32);
+    let dpop_key = match mahoquot_providers::google_ai_ultra::DpopKey::generate() {
+        Ok(key) => key,
         Err(error) => {
             return json_status(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3386,167 +3420,185 @@ async fn google_ai_ultra_auth_url_handler(
             )
         }
     };
-
-    let meta = json!({
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "code_verifier": pending.code_verifier,
-        "nonce": pending.nonce,
-        "dpop_key": pending.dpop_key,
-    })
-    .to_string();
-    let redirect_uri = pending.redirect_uri.clone();
+    let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_else(|| {
+        format!(
+            "http://localhost:{callback_port}{}",
+            mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_CALLBACK_PATH
+        )
+    });
+    let authorize_url = mahoquot_providers::google_ai_ultra::authorize_url(
+        &client_id,
+        &redirect_uri,
+        &challenge,
+        &state,
+        &nonce,
+    );
     let token_url = params.get("token_url").cloned().unwrap_or_else(|| {
         mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_TOKEN_URL.to_string()
     });
-    let expected_state = pending.state.clone();
     let session = OAuthSession {
-        state: expected_state.clone(),
+        state: state.clone(),
         provider: mahoquot_providers::google_ai_ultra::PROVIDER.to_string(),
-        verifier: String::new(),
-        challenge: String::new(),
+        verifier,
+        challenge,
         redirect_uri,
         token_url,
-        poll_url: meta,
+        poll_url: json!({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "nonce": nonce,
+            "dpop_key": dpop_key,
+            "credential_name": params.get("credential_name"),
+        })
+        .to_string(),
         uuid: String::new(),
         status: SessionStatus::Pending,
         created_at: Instant::now(),
         saved_account_email: None,
     };
-    let authorize_url = pending.authorize_url.clone();
-    publish_session(session, None);
-
-    // The provider owns the loopback rule (ephemeral port on `127.0.0.1`, path
-    // `/oauth2callback`) and the timeout that bounds the wait. The gateway only
-    // consumes the code it finally yields; the browser is answered by the
-    // provider's own server, not by this router.
-    let app_state = Arc::clone(&app_state);
-    let session_state = expected_state.clone();
-    tokio::spawn(async move {
-        let outcome = server
-            .wait_for_code(
-                &session_state,
-                Duration::from_secs(
-                    mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_CALLBACK_TIMEOUT_SECS,
-                ),
-            )
-            .await;
-        match outcome {
-            Ok(code) => complete_google_ai_ultra_sign_in(&app_state, &session_state, &code).await,
+    let listener = if !params.contains_key("redirect_uri") {
+        let listener = match bind_callback_listener(
+            "google-ai-ultra",
+            app_state.oauth_callback_port_offset,
+        )
+        .await
+        {
+            Ok(listener) => listener,
             Err(error) => {
-                let mut sessions = SESSIONS.write().unwrap();
-                if let Some(slot) = sessions.get_mut(&session_state) {
-                    if slot.status == SessionStatus::Pending {
-                        slot.status = SessionStatus::Failed(error);
-                    }
-                }
+                return json_status(
+                    StatusCode::CONFLICT,
+                    json!({
+                        "status": "error",
+                        "error": format!("Google AI Ultra callback port {callback_port} is unavailable: {error}")
+                    }),
+                );
             }
-        }
-    });
-
+        };
+        let finished = Arc::new(Notify::new());
+        let callback_state = app_state.clone();
+        let callback_finished = finished.clone();
+        let expected_state = state.clone();
+        let callback_app = Router::new().route(
+            // The Google client is registered on this exact path, so this
+            // listener answers it rather than the `/oauth-callback` path the
+            // first-party providers share.
+            mahoquot_providers::google_ai_ultra::GOOGLE_AI_ULTRA_CALLBACK_PATH,
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let callback_state = callback_state.clone();
+                let callback_finished = callback_finished.clone();
+                let expected_state = expected_state.clone();
+                async move {
+                    bound_oauth_callback(
+                        callback_state,
+                        "google-ai-ultra",
+                        &expected_state,
+                        callback_finished,
+                        query,
+                        axum::body::Bytes::new(),
+                    )
+                    .await
+                }
+            }),
+        );
+        Some(spawn_callback_listener(
+            listener,
+            callback_app,
+            finished,
+            tokio::time::Instant::now() + OAUTH_SESSION_TTL,
+        ))
+    } else {
+        None
+    };
+    publish_session(session, listener);
     json_status(
         StatusCode::OK,
         json!({
             "url": authorize_url,
-            "state": expected_state,
+            "state": state,
             "provider": mahoquot_providers::google_ai_ultra::PROVIDER,
             "status": "ok",
         }),
     )
 }
 
-async fn complete_google_ai_ultra_sign_in(state: &Arc<AppState>, session_state: &str, code: &str) {
+async fn exchange_google_ai_ultra_code(
+    state: &AppState,
+    session: &mut OAuthSession,
+    code: &str,
+) -> Result<(), String> {
     use mahoquot_providers::google_ai_ultra;
 
-    let Some(mut session) = SESSIONS.read().unwrap().get(session_state).cloned() else {
-        return;
-    };
-    if session.status != SessionStatus::Pending {
-        return;
-    }
     let meta: Value = serde_json::from_str(&session.poll_url).unwrap_or_else(|_| json!({}));
     let field = |name: &str| meta.get(name).and_then(Value::as_str).unwrap_or_default();
     let token_url = session.token_url.clone();
     let redirect_uri = session.redirect_uri.clone();
-    let result = async {
-        let oauth = google_ai_ultra::GoogleAiUltraClient::new(field("client_id"), field("client_secret"));
-        let dpop_key: google_ai_ultra::DpopKey = serde_json::from_value(meta["dpop_key"].clone())
-            .map_err(|error| format!("sign-in lost its DPoP key: {error}"))?;
-        let signed_in = google_ai_ultra::exchange_code_at(
-            &state.http_client(),
-            &token_url,
-            &oauth,
-            code,
-            field("code_verifier"),
-            &redirect_uri,
-            field("nonce"),
-            &dpop_key,
+    let oauth =
+        google_ai_ultra::GoogleAiUltraClient::new(field("client_id"), field("client_secret"));
+    let dpop_key: google_ai_ultra::DpopKey = serde_json::from_value(meta["dpop_key"].clone())
+        .map_err(|error| format!("sign-in lost its DPoP key: {error}"))?;
+    let signed_in = google_ai_ultra::exchange_code_at(
+        &state.http_client(),
+        &token_url,
+        &oauth,
+        code,
+        &session.verifier,
+        &redirect_uri,
+        field("nonce"),
+        &dpop_key,
+    )
+    .await?;
+
+    let email = signed_in
+        .id_token
+        .as_deref()
+        .and_then(|token| decode_jwt_claims(token))
+        .and_then(|claims| {
+            claims
+                .get("email")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let now_secs = current_timestamp_secs();
+    let credential = json!({
+        "type": "generic",
+        "provider": google_ai_ultra::PROVIDER,
+        "adapter": google_ai_ultra::PROVIDER,
+        "auth_mode": "oauth",
+        "label": if email.is_empty() { "Google AI Ultra".to_string() } else { email.clone() },
+        "email": email,
+        "api_key": signed_in.access_token,
+        "refresh_token": signed_in.refresh_token,
+        "id_token": signed_in.id_token,
+        "client_id": oauth.client_id,
+        "client_secret": oauth.client_secret,
+        "dpop_key": signed_in.dpop_key,
+        "token_url": token_url,
+        "base_url": google_ai_ultra::GOOGLE_AI_ULTRA_BASE_URL,
+        "models": google_ai_ultra::GOOGLE_AI_ULTRA_MODELS,
+        "expired": format_rfc3339(now_secs.saturating_add(signed_in.expires_in.unwrap_or(3600).max(0) as u64)),
+        "timestamp": SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
+        "disabled": false,
+    });
+    let auth_dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
+    tokio::fs::create_dir_all(&auth_dir)
+        .await
+        .map_err(|error| format!("cannot create the credential directory: {error}"))?;
+    let name = if credential["email"].as_str().is_some_and(|e| !e.is_empty()) {
+        format!(
+            "google-ai-ultra-{}.json",
+            sanitize_filename(credential["email"].as_str().unwrap_or_default())
         )
-        .await?;
-
-        let email = signed_in
-            .id_token
-            .as_deref()
-            .and_then(|token| decode_jwt_claims(token))
-            .and_then(|claims| {
-                claims
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        let now_secs = current_timestamp_secs();
-        let credential = json!({
-            "type": "generic",
-            "provider": google_ai_ultra::PROVIDER,
-            "adapter": google_ai_ultra::PROVIDER,
-            "auth_mode": "oauth",
-            "label": if email.is_empty() { "Google AI Ultra".to_string() } else { email.clone() },
-            "email": email,
-            "api_key": signed_in.access_token,
-            "refresh_token": signed_in.refresh_token,
-            "id_token": signed_in.id_token,
-            "client_id": oauth.client_id,
-            "client_secret": oauth.client_secret,
-            "dpop_key": signed_in.dpop_key,
-            "token_url": token_url,
-            "base_url": google_ai_ultra::GOOGLE_AI_ULTRA_BASE_URL,
-            "models": google_ai_ultra::GOOGLE_AI_ULTRA_MODELS,
-            "expired": format_rfc3339(now_secs.saturating_add(signed_in.expires_in.unwrap_or(3600).max(0) as u64)),
-            "timestamp": SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
-            "disabled": false,
-        });
-        let auth_dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
-        tokio::fs::create_dir_all(&auth_dir)
-            .await
-            .map_err(|error| format!("cannot create the credential directory: {error}"))?;
-        let name = if credential["email"].as_str().is_some_and(|e| !e.is_empty()) {
-            format!(
-                "google-ai-ultra-{}.json",
-                sanitize_filename(credential["email"].as_str().unwrap_or_default())
-            )
-        } else {
-            format!("google-ai-ultra-{session_state}.json")
-        };
-        let path = auth_dir.join(name);
-        let contents = serde_json::to_vec_pretty(&credential)
-            .map_err(|error| format!("cannot serialize the credential: {error}"))?;
-        persist_session_credential(state, &session, &path, &contents)?;
-        Ok::<String, String>(credential["email"].as_str().unwrap_or_default().to_string())
-    }
-    .await;
-
-    match result {
-        Ok(email) => {
-            session.saved_account_email = if email.is_empty() { None } else { Some(email) };
-            session.status = SessionStatus::Completed;
-            if let Err(error) = state.rescan_pool() {
-                eprintln!("pool rescan failed after Google AI Ultra onboarding: {error}");
-            }
-        }
-        Err(error) => session.status = SessionStatus::Failed(error),
-    }
-    update_session_in(&mut SESSIONS.write().unwrap(), session);
+    } else {
+        format!("google-ai-ultra-{}.json", session.state)
+    };
+    let path = auth_dir.join(name);
+    let contents = serde_json::to_vec_pretty(&credential)
+        .map_err(|error| format!("cannot serialize the credential: {error}"))?;
+    persist_session_credential(state, session, &path, &contents)?;
+    session.saved_account_email = if email.is_empty() { None } else { Some(email) };
+    session.status = SessionStatus::Completed;
+    Ok(())
 }
 
 pub async fn start_oauth_by_provider(
@@ -3567,9 +3619,7 @@ pub async fn start_oauth_by_provider(
         "xai" => xai_auth_url_handler(Query(params)).await,
         "command-code" => command_code_auth_url_handler(State(state), Query(params)).await,
         "zcode" => zcode_auth_url_handler(State(state), Query(params)).await,
-        "google-ai-ultra" => {
-            google_ai_ultra_auth_url_handler(State(state), Query(params)).await
-        }
+        "google-ai-ultra" => google_ai_ultra_auth_url_handler(State(state), Query(params)).await,
         "kiro" => kiro_auth_url_handler(State(state), Query(params)).await,
         "kimi" => device_auth_url(State(state), Query(params), "kimi").await,
         "qwen" => device_auth_url(State(state), Query(params), "qwen").await,
@@ -3666,14 +3716,23 @@ mod tests {
         let url = body["url"].as_str().expect("consent url");
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         assert!(url.contains("code_challenge_method=S256"));
-        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
+        // The same fixed loopback port every browser-redirect provider uses, so
+        // the app's remote forwarder can carry the redirect back to the gateway.
+        let expected_redirect = format!(
+            "redirect_uri={}",
+            url_encode(&format!(
+                "http://localhost:{}/oauth2callback",
+                51123 + fixture.state.oauth_callback_port_offset
+            ))
+        );
+        assert!(url.contains(&expected_redirect), "got: {url}");
         let key = body["state"].as_str().expect("state");
         assert_eq!(SESSIONS.read().unwrap()[key].provider, "google-ai-ultra");
         SESSIONS.write().unwrap().remove(key);
     }
 
     #[tokio::test]
-    async fn the_google_ai_ultra_sign_in_route_defaults_to_the_shipped_client() {
+    async fn the_google_ai_ultra_sign_in_route_requires_a_registered_client() {
         use tower::ServiceExt;
 
         let fixture = ReviewFixture::new();
@@ -3686,22 +3745,20 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body: Value = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), 8192)
                 .await
                 .unwrap(),
         )
         .unwrap();
-        let url = body["url"].as_str().expect("consent url");
         assert!(
-            url.contains(&mahoquot_providers::google_ai_ultra::pi_client_id()),
-            "sign-in must work without a registration step: {url}"
+            body["error"]
+                .as_str()
+                .expect("error")
+                .contains(mahoquot_providers::google_ai_ultra::CLIENT_ID_ENV),
+            "the error must name the variable to set: {body}"
         );
-        SESSIONS
-            .write()
-            .unwrap()
-            .remove(body["state"].as_str().unwrap());
     }
 
     #[test]
@@ -4062,6 +4119,14 @@ mod tests {
         tasks: Vec<tokio::task::AbortHandle>,
     }
 
+    /// Hands each fixture its own 100-port slice, so two tests that open a
+    /// provider's fixed callback port never contend for it.
+    fn next_test_callback_offset() -> u16 {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed) * 100
+    }
+
     impl ReviewFixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("review-oauth-{}", new_state()));
@@ -4071,6 +4136,9 @@ mod tests {
                     auth_dir: root.clone(),
                     config_path: root.join("config.yaml"),
                     auth_refresh_enabled: false,
+                    // The callback ports are fixed per provider, so parallel
+                    // tests each need their own slice of the port range.
+                    oauth_callback_port_offset: next_test_callback_offset(),
                     ..Default::default()
                 })
                 .unwrap(),

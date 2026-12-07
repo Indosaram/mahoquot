@@ -24,7 +24,6 @@ pub const GOOGLE_AI_ULTRA_SCOPES: &str =
     "openid email profile https://www.googleapis.com/auth/generative-language.peruserquota";
 /// Any port is accepted for a `Desktop app` client; `0.0.0.0` is not.
 pub const GOOGLE_AI_ULTRA_CALLBACK_PATH: &str = "/oauth2callback";
-pub const GOOGLE_AI_ULTRA_CALLBACK_TIMEOUT_SECS: u64 = 10 * 60;
 pub const GOOGLE_AI_ULTRA_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const GOOGLE_AI_ULTRA_INTERACTIONS_PATH: &str = "/interactions:createPerUserQuota";
 pub const GOOGLE_AI_ULTRA_MODELS: &[&str] = &[
@@ -35,37 +34,10 @@ pub const GOOGLE_AI_ULTRA_MODELS: &[&str] = &[
     "gemini-3.5-flash-lite",
 ];
 
+/// A `Desktop app` client's secret cannot be kept secret (RFC 8252 8.5), so
+/// the operator registers their own pair and supplies it through these.
 pub const CLIENT_ID_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_ID";
 pub const CLIENT_SECRET_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_SECRET";
-
-/// pi's own Google `Desktop app` client, carried over from PR #12614 so the
-/// plan works without a separate registration step. An installed app cannot
-/// keep a client secret (RFC 8252 8.5), so the loopback redirect, PKCE, and
-/// DPoP are what actually protect the exchange. Hex-encoded so the repository
-/// carries no scannable credential literal, matching `antigravity.rs`.
-/// `GOOGLE_AI_ULTRA_CLIENT_ID` / `_SECRET` override this pair.
-const ULTRA_CLIENT_ID_HEX: &str = "313032333133313930323230372d716970376970387033686c306869346370746a6b7632646b69676b7430336f6d2e617070732e676f6f676c6575736572636f6e74656e742e636f6d";
-const ULTRA_CLIENT_SECRET_HEX: &str =
-    "474f435350582d5a726b734276537856635568457753623235507a2d7768365176776f";
-
-fn decode_client_hex(value: &str) -> String {
-    (0..value.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&value[i..i + 2], 16))
-        .collect::<Result<Vec<u8>, _>>()
-        .map_or_else(
-            |_| String::new(),
-            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-        )
-}
-
-pub fn pi_client_id() -> String {
-    decode_client_hex(ULTRA_CLIENT_ID_HEX)
-}
-
-pub fn pi_client_secret() -> String {
-    decode_client_hex(ULTRA_CLIENT_SECRET_HEX)
-}
 
 /// The `provider` a Generic credential carries to select this adapter, in the
 /// same position `cline`, `xai`, and `kimi` occupy.
@@ -73,8 +45,7 @@ pub const PROVIDER: &str = "google-ai-ultra";
 
 /// Google identifies apps by `User-Agent` (`<app>/<version>`), so the plan
 /// endpoint and the token endpoint both carry ours.
-pub const GOOGLE_AI_ULTRA_USER_AGENT: &str =
-    concat!("mahoquot/", env!("CARGO_PKG_VERSION"));
+pub const GOOGLE_AI_ULTRA_USER_AGENT: &str = concat!("mahoquot/", env!("CARGO_PKG_VERSION"));
 
 pub const SIGN_IN_AGAIN: &str =
     "Google AI Ultra plan sign-in is no longer valid. Sign in again to reconnect the account.";
@@ -102,14 +73,18 @@ impl GoogleAiUltraClient {
         }
     }
 
-    /// An explicit pair on the credential wins over the environment, which
-    /// wins over pi's own client.
+    /// An explicit pair on the credential wins over the environment; with no
+    /// registration anywhere this fails instead of borrowing another app's.
     pub fn resolve(credential_id: &str, credential_secret: &str) -> Result<Self, String> {
         let id = if credential_id.trim().is_empty() {
             std::env::var(CLIENT_ID_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| pi_client_id().to_string())
+                .ok_or_else(|| {
+                    format!(
+                        "no Google OAuth client is registered; set {CLIENT_ID_ENV} or sign in with one"
+                    )
+                })?
         } else {
             credential_id.to_string()
         };
@@ -117,7 +92,11 @@ impl GoogleAiUltraClient {
             std::env::var(CLIENT_SECRET_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| pi_client_secret().to_string())
+                .ok_or_else(|| {
+                    format!(
+                        "no Google OAuth client is registered; set {CLIENT_SECRET_ENV} or sign in with one"
+                    )
+                })?
         } else {
             credential_secret.to_string()
         };
@@ -212,10 +191,7 @@ impl DpopKey {
             payload.insert("nonce".to_string(), Value::String(nonce.to_string()));
         }
         payload.insert("htm".to_string(), Value::String("POST".to_string()));
-        payload.insert(
-            "htu".to_string(),
-            Value::String(htu.to_string()),
-        );
+        payload.insert("htu".to_string(), Value::String(htu.to_string()));
         payload.insert("iat".to_string(), Value::from(iat.unwrap_or_else(now_unix)));
         let signing_input = format!(
             "{}.{}",
@@ -410,126 +386,6 @@ pub fn is_terminal_grant_error(error: &str) -> bool {
 /// A `Desktop app` client accepts any loopback port, so the listener takes an
 /// ephemeral one and the redirect URI follows it. Binding `127.0.0.1` rather
 /// than `0.0.0.0` is required: Google rejects the wildcard address.
-pub struct LoopbackServer {
-    listener: tokio::net::TcpListener,
-    pub redirect_uri: String,
-}
-
-impl LoopbackServer {
-    pub async fn bind() -> Result<Self, String> {
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .map_err(|error| format!("could not open the sign-in callback port: {error}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| format!("could not read the callback port: {error}"))?
-            .port();
-        Ok(Self {
-            listener,
-            redirect_uri: format!("http://127.0.0.1:{port}{GOOGLE_AI_ULTRA_CALLBACK_PATH}"),
-        })
-    }
-
-    /// Wait for Google's redirect, answer the browser, and return the code.
-    ///
-    /// The timeout bounds the wait: the operator may need to finish a plan
-    /// upgrade checkout before consenting.
-    pub async fn wait_for_code(
-        self,
-        expected_state: &str,
-        timeout: std::time::Duration,
-    ) -> Result<String, String> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let accept = async {
-            let (mut socket, _) = self
-                .listener
-                .accept()
-                .await
-                .map_err(|error| format!("the callback connection failed: {error}"))?;
-            let mut buffer = vec![0u8; 8192];
-            let read = socket
-                .read(&mut buffer)
-                .await
-                .map_err(|error| format!("the callback request was unreadable: {error}"))?;
-            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            // `GET /oauth2callback?...&code=... HTTP/1.1` — the target is the
-            // second token of the request line.
-            let target = request
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .ok_or_else(|| "the callback request had no target".to_string())?;
-            let url = format!("http://127.0.0.1{target}");
-            let outcome = parse_callback(&url, expected_state);
-
-            // Answer before returning: a closed socket shows the operator a
-            // connection error instead of the outcome.
-            let (status, message) = match &outcome {
-                Ok(_) => (
-                    "200 OK",
-                    "Signed in. You can close this tab.".to_string(),
-                ),
-                // The operator is looking at this page, so it names the reason.
-                Err(error) => ("400 Bad Request", error.to_string()),
-            };
-            let body = format!("<!doctype html><meta charset=utf-8><p>{message}");
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket
-                .write_all(response.as_bytes())
-                .await
-                .map_err(|error| format!("the browser answer could not be sent: {error}"))?;
-            socket
-                .flush()
-                .await
-                .map_err(|error| format!("the browser answer could not be flushed: {error}"))?;
-            outcome.map_err(|error| error.to_string())
-        };
-
-        match tokio::time::timeout(timeout, accept).await {
-            Ok(result) => result,
-            Err(_) => Err("the sign-in callback was not received in time".to_string()),
-        }
-    }
-}
-
-/// Begin a sign-in: allocate the key, verifier, and state, and return the URL
-/// the operator must open together with the session needed to finish.
-pub struct PendingSignIn {
-    pub authorize_url: String,
-    pub redirect_uri: String,
-    pub state: String,
-    pub nonce: String,
-    pub code_verifier: String,
-    pub dpop_key: DpopKey,
-}
-
-impl PendingSignIn {
-    pub fn begin(server: &LoopbackServer, client_id: &str) -> Result<Self, String> {
-        let code_verifier = random_token(32);
-        let challenge = pkce_challenge(&code_verifier);
-        let state = random_token(32);
-        let nonce = random_token(32);
-        let dpop_key = DpopKey::generate()?;
-        Ok(Self {
-            authorize_url: authorize_url(
-                client_id,
-                &server.redirect_uri,
-                &challenge,
-                &state,
-                &nonce,
-            ),
-            redirect_uri: server.redirect_uri.clone(),
-            state,
-            nonce,
-            code_verifier,
-            dpop_key,
-        })
-    }
-}
 
 /// What a refresh produced, including the nonce Google handed back.
 #[derive(Debug, Clone)]
@@ -629,7 +485,10 @@ pub async fn refresh_access_token_at(
         }
         // A fresh nonce and a server-supplied `iat` each buy exactly one retry.
         if error == "use_dpop_nonce" {
-            if let Some(fresh) = attempt.nonce.filter(|fresh| Some(fresh.as_str()) != nonce.as_deref()) {
+            if let Some(fresh) = attempt
+                .nonce
+                .filter(|fresh| Some(fresh.as_str()) != nonce.as_deref())
+            {
                 nonce = Some(fresh);
                 continue;
             }
@@ -639,14 +498,16 @@ pub async fn refresh_access_token_at(
                 continue;
             }
         }
-        return Err(RefreshFailure::Retryable(format!(
-            "Google token refresh failed: {} {} {}",
-            attempt.status,
-            error,
-            attempt.body.error_description.unwrap_or_default()
-        )
-        .trim()
-        .to_string()));
+        return Err(RefreshFailure::Retryable(
+            format!(
+                "Google token refresh failed: {} {} {}",
+                attempt.status,
+                error,
+                attempt.body.error_description.unwrap_or_default()
+            )
+            .trim()
+            .to_string(),
+        ));
     }
     Err(RefreshFailure::Retryable(
         "Google token refresh kept demanding a new DPoP proof".to_string(),
@@ -704,16 +565,14 @@ pub async fn exchange_code_at(
     )
     .await?;
     if attempt.status != 200 {
-        return Err(
-            format!(
-                "Google sign-in failed: {} {} {}",
-                attempt.status,
-                attempt.body.error.unwrap_or_default(),
-                attempt.body.error_description.unwrap_or_default()
-            )
-            .trim()
-            .to_string(),
-        );
+        return Err(format!(
+            "Google sign-in failed: {} {} {}",
+            attempt.status,
+            attempt.body.error.unwrap_or_default(),
+            attempt.body.error_description.unwrap_or_default()
+        )
+        .trim()
+        .to_string());
     }
     let access_token = attempt
         .body
@@ -731,7 +590,10 @@ pub async fn exchange_code_at(
         &oauth.client_id,
     )?;
     let granted = attempt.body.scope.as_deref().unwrap_or_default();
-    if !granted.split(' ').any(|scope| scope == GOOGLE_AI_ULTRA_QUOTA_SCOPE) {
+    if !granted
+        .split(' ')
+        .any(|scope| scope == GOOGLE_AI_ULTRA_QUOTA_SCOPE)
+    {
         return Err(
             "Google did not grant access to the Google AI Ultra plan. Try signing in again."
                 .to_string(),
@@ -1045,18 +907,23 @@ mod tests {
     }
 
     #[test]
-    fn client_resolution_prefers_explicit_then_the_shipped_client() {
+    fn client_resolution_prefers_explicit_then_the_environment() {
         let explicit = GoogleAiUltraClient::resolve("id", "s3cr3t-value").unwrap();
         assert_eq!(explicit.client_id, "id");
         assert_eq!(explicit.client_secret, "s3cr3t-value");
         // The field name contains "secret", so assert on the value.
         let rendered = format!("{explicit:?}");
-        assert!(!rendered.contains("s3cr3t-value"), "the secret must not render");
+        assert!(
+            !rendered.contains("s3cr3t-value"),
+            "the secret must not render"
+        );
         assert!(rendered.contains("[REDACTED]"));
 
-        let shipped = GoogleAiUltraClient::resolve("", "").unwrap();
-        assert_eq!(shipped.client_id, pi_client_id());
-        assert_eq!(shipped.client_secret, pi_client_secret());
+        // With no registration anywhere, the client must refuse rather than
+        // fall back to another application's identity.
+        let error = GoogleAiUltraClient::resolve("", "")
+            .expect_err("an unregistered client is not a usable one");
+        assert!(error.contains(CLIENT_ID_ENV), "got: {error}");
     }
 
     #[test]
@@ -1096,7 +963,10 @@ mod tests {
             serde_json::from_slice(&bytes).unwrap()
         }
 
-        async fn handler(State(recorder): State<Recorder>, headers: HeaderMap) -> axum::response::Response {
+        async fn handler(
+            State(recorder): State<Recorder>,
+            headers: HeaderMap,
+        ) -> axum::response::Response {
             let proof = headers
                 .get("dpop")
                 .and_then(|value| value.to_str().ok())
@@ -1122,17 +992,18 @@ mod tests {
                 );
             }
             if let Some(date) = recorder.date.lock().unwrap().clone() {
-                response.headers_mut().insert(
-                    "date",
-                    axum::http::HeaderValue::from_str(&date).unwrap(),
-                );
+                response
+                    .headers_mut()
+                    .insert("date", axum::http::HeaderValue::from_str(&date).unwrap());
             }
             response
         }
 
         /// Bind on an ephemeral loopback port and return the base URL.
         pub async fn start(recorder: Recorder) -> String {
-            let app = Router::new().route("/token", post(handler)).with_state(recorder);
+            let app = Router::new()
+                .route("/token", post(handler))
+                .with_state(recorder);
             let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
@@ -1182,11 +1053,11 @@ mod tests {
     #[tokio::test]
     async fn refresh_honours_the_cached_nonce_and_sends_it() {
         let recorder = token_endpoint::Recorder::default();
-        recorder.replies.lock().unwrap().push((
-            200,
-            json!({ "access_token": "a" }),
-            None,
-        ));
+        recorder
+            .replies
+            .lock()
+            .unwrap()
+            .push((200, json!({ "access_token": "a" }), None));
         let url = token_endpoint::start(recorder.clone()).await;
         let key = DpopKey::generate().unwrap();
 
@@ -1223,7 +1094,10 @@ mod tests {
         let proofs = recorder.seen_proofs.lock().unwrap();
         assert_eq!(proofs.len(), 2, "exactly one retry");
         assert!(token_endpoint::claims_of(&proofs[0]).get("nonce").is_none());
-        assert_eq!(token_endpoint::claims_of(&proofs[1])["nonce"], "fresh-nonce");
+        assert_eq!(
+            token_endpoint::claims_of(&proofs[1])["nonce"],
+            "fresh-nonce"
+        );
     }
 
     #[tokio::test]
@@ -1246,7 +1120,9 @@ mod tests {
         let proofs = recorder.seen_proofs.lock().unwrap();
         assert_eq!(proofs.len(), 2);
         assert_eq!(
-            token_endpoint::claims_of(&proofs[1])["iat"].as_i64().unwrap(),
+            token_endpoint::claims_of(&proofs[1])["iat"]
+                .as_i64()
+                .unwrap(),
             1_735_689_600,
             "the retry must use Google's clock"
         );
@@ -1279,7 +1155,11 @@ mod tests {
             // nothing ever satisfies Google. The loop must still terminate
             // instead of spinning against the token endpoint.
             for nonce in ["n1", "n2", "n3", "n4", "n5"] {
-                replies.push((400, json!({ "error": "use_dpop_nonce" }), Some(nonce.to_string())));
+                replies.push((
+                    400,
+                    json!({ "error": "use_dpop_nonce" }),
+                    Some(nonce.to_string()),
+                ));
             }
         }
         let url = token_endpoint::start(recorder.clone()).await;
@@ -1336,65 +1216,10 @@ mod tests {
         // A random jti fails and burns the single-use code, so this must be the
         // code's own hash.
         let proofs = recorder.seen_proofs.lock().unwrap();
-        assert_eq!(token_endpoint::claims_of(&proofs[0])["jti"], code_jti("the-code"));
-    }
-
-    #[tokio::test]
-    async fn the_loopback_server_completes_a_sign_in() {
-        let server = LoopbackServer::bind().await.unwrap();
-        let pending = PendingSignIn::begin(&server, "cid.apps.googleusercontent.com").unwrap();
-        assert!(server.redirect_uri.starts_with("http://127.0.0.1:"));
-        assert!(server.redirect_uri.ends_with(GOOGLE_AI_ULTRA_CALLBACK_PATH));
-
-        let state = pending.state.clone();
-        let redirect = format!("{}/oauth2callback?state={state}&code=the-code", server.redirect_uri.trim_end_matches(GOOGLE_AI_ULTRA_CALLBACK_PATH));
-        let client = client();
-        // The browser leg: hitting the redirect is what unblocks the wait.
-        let hit = tokio::spawn(async move { client.get(redirect).send().await });
-
-        let code = server
-            .wait_for_code(&pending.state, std::time::Duration::from_secs(10))
-            .await
-            .expect("the redirect completes the sign-in");
-        assert_eq!(code, "the-code");
-
-        let response = hit.await.unwrap().expect("the browser gets an answer");
-        assert_eq!(response.status(), 200);
-    }
-
-    #[tokio::test]
-    async fn the_loopback_server_rejects_a_foreign_state() {
-        let server = LoopbackServer::bind().await.unwrap();
-        let pending = PendingSignIn::begin(&server, "cid").unwrap();
-        let base = server
-            .redirect_uri
-            .trim_end_matches(GOOGLE_AI_ULTRA_CALLBACK_PATH)
-            .to_string();
-        let client = client();
-        let hit = tokio::spawn(async move {
-            client
-                .get(format!("{base}/oauth2callback?state=forged&code=c"))
-                .send()
-                .await
-        });
-
-        let error = server
-            .wait_for_code(&pending.state, std::time::Duration::from_secs(10))
-            .await
-            .expect_err("a redirect from another sign-in must not be accepted");
-        assert!(error.contains("state mismatch"), "got: {error}");
-        assert_eq!(hit.await.unwrap().unwrap().status(), 400);
-    }
-
-    #[tokio::test]
-    async fn the_loopback_server_gives_up_when_no_browser_arrives() {
-        let server = LoopbackServer::bind().await.unwrap();
-        let pending = PendingSignIn::begin(&server, "cid").unwrap();
-        let error = server
-            .wait_for_code(&pending.state, std::time::Duration::from_millis(50))
-            .await
-            .expect_err("an unanswered sign-in is not success");
-        assert!(error.contains("not received in time"), "got: {error}");
+        assert_eq!(
+            token_endpoint::claims_of(&proofs[0])["jti"],
+            code_jti("the-code")
+        );
     }
 
     #[tokio::test]
