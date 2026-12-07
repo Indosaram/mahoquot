@@ -22,8 +22,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 /// Ports the gateway puts in its default `redirect_uri` values, one per
-/// provider: antigravity, codex, anthropic, command-code.
-pub const CALLBACK_PORTS: [u16; 4] = [51121, 1455, 54545, 5959];
+/// provider: antigravity, codex, anthropic, command-code, google-ai-ultra.
+pub const CALLBACK_PORTS: [u16; 5] = [51121, 1455, 54545, 5959, 51123];
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);

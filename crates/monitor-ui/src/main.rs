@@ -48,7 +48,6 @@ const TRAY_PANEL_LABEL: &str = "traypanel";
 const PANEL_WIDTH_LOGICAL: f64 = 340.0;
 const GATEWAY_PORT: u16 = tray::GATEWAY_PORT;
 
-const LOCAL_GATEWAY_URL: &str = "http://127.0.0.1:18801";
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const GATEWAY_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -235,7 +234,7 @@ fn gateway_target_policy(base_url: &str) -> GatewayTargetPolicy {
 }
 
 fn gateway_target_policy_with_qa(base_url: &str, qa_loopback: bool) -> GatewayTargetPolicy {
-    if base_url == LOCAL_GATEWAY_URL {
+    if is_owned_gateway_url(base_url) {
         return GatewayTargetPolicy::ManageLocal;
     }
     if qa_loopback {
@@ -246,6 +245,23 @@ fn gateway_target_policy_with_qa(base_url: &str, qa_loopback: bool) -> GatewayTa
         }
     }
     GatewayTargetPolicy::UseConfigured
+}
+
+/// The app owns the gateway it binds on its own loopback port, whichever
+/// spelling of loopback the operator stored (`localhost` and `127.0.0.1` are
+/// the same machine). Comparing the raw string treated a `localhost` setting
+/// as an external gateway, so the app never spawned the one it owns.
+fn is_owned_gateway_url(base_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(base_url) else {
+        return false;
+    };
+    if url.port_or_known_default() != Some(GATEWAY_PORT) {
+        return false;
+    }
+    match url.host_str() {
+        Some("127.0.0.1" | "localhost" | "[::1]") => true,
+        _ => false,
+    }
 }
 
 fn target_gateway_port(base_url: &str) -> u16 {

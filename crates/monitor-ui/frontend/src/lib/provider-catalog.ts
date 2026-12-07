@@ -1120,6 +1120,7 @@ export const ONBOARDING_PROVIDER_GLYPHS: readonly string[] = Object.freeze([
   "claude",
   "codex",
   "antigravity",
+  "google-ai-ultra",
   "cursor",
   "kiro",
   "kimi",

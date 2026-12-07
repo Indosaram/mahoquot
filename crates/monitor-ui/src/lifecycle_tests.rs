@@ -39,6 +39,28 @@ fn a_remote_gateway_target_never_launches_or_reclaims_the_local_port() {
 }
 
 #[test]
+fn every_spelling_of_the_owned_loopback_port_is_managed_locally() {
+    // The operator's stored setting may say `localhost`; that is this machine's
+    // own 18801, not an external gateway the app should adopt.
+    for url in [
+        "http://localhost:18801",
+        "http://127.0.0.1:18801",
+        "http://[::1]:18801",
+    ] {
+        assert_eq!(
+            gateway_target_policy(url),
+            GatewayTargetPolicy::ManageLocal,
+            "{url} must keep the app owning its gateway"
+        );
+    }
+    // A loopback host on a different port is still somebody else's listener.
+    assert_eq!(
+        gateway_target_policy("http://localhost:18860"),
+        GatewayTargetPolicy::UseConfigured
+    );
+}
+
+#[test]
 fn target_gateway_port_resolution_and_qa_loopback_policy() {
     assert_eq!(target_gateway_port("http://127.0.0.1:18801"), 18801);
     assert_eq!(target_gateway_port("http://127.0.0.1:18845"), 18845);

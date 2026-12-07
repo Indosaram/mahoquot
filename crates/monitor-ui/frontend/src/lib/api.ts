@@ -923,6 +923,7 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
         const endpoint: Record<string, string> = {
           codex: "codex-auth-url",
           antigravity: "antigravity-auth-url",
+          "google-ai-ultra": "google-ai-ultra-auth-url",
           claude: "anthropic-auth-url",
           cursor: "cursor-auth-url",
           kimi: "kimi-auth-url",

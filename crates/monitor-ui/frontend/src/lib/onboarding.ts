@@ -109,6 +109,17 @@ export const ONBOARDING_PROVIDERS: readonly OnboardingProvider[] = [
     ],
   },
   {
+    glyph: "google-ai-ultra",
+    name: "Google AI Ultra",
+    methods: [
+      {
+        id: "google-ai-ultra",
+        name: "Sign in with Google",
+        hint: "Needs your own Google OAuth client in GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET.",
+      },
+    ],
+  },
+  {
     glyph: "cursor",
     name: "Cursor",
     methods: [
