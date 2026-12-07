@@ -322,6 +322,30 @@ pub fn notch_is_right_anchored_any_display(
 pub const EDGE_CORRIDOR_WIDTH: f64 = 480.0;
 pub const EDGE_CORRIDOR_VERTICAL_SLACK: f64 = 48.0;
 
+/// AppKit and the DOM use opposite vertical scroll signs: a positive
+/// `NSEvent.deltaY` means the content moved down, i.e. the user scrolled up,
+/// while a positive DOM `deltaY` means the user scrolled down. The notch page
+/// logic is written against the DOM convention, so the native delta is negated
+/// here at the boundary instead of teaching the surface two sign systems.
+pub fn dom_scroll_delta_y(appkit_delta_y: f64) -> f64 {
+    -appkit_delta_y
+}
+
+/// Line-based wheels report small integral deltas; precise devices (trackpads)
+/// report their own pixel travel. Normalising the non-precise case keeps one
+/// mouse notch and one trackpad flick worth roughly the same page travel.
+pub fn normalise_notch_scroll_delta(appkit_delta_y: f64, precise: bool) -> f64 {
+    if !appkit_delta_y.is_finite() {
+        return 0.0;
+    }
+    let pixels = if precise {
+        appkit_delta_y
+    } else {
+        appkit_delta_y * 16.0
+    };
+    dom_scroll_delta_y(pixels)
+}
+
 pub fn cursor_within_edge_corridor(display: &Rect, cursor: &CursorPoint, panel: &Rect) -> bool {
     let top = (panel.y - EDGE_CORRIDOR_VERTICAL_SLACK).max(display.y);
     let bottom =
@@ -631,5 +655,29 @@ mod tests {
             &[display],
             2.0
         ));
+    }
+
+    /// AppKit reports a positive delta when the user scrolls up, but the DOM
+    /// convention the surface is written against is positive-is-down. Sending
+    /// the AppKit sign straight through inverted the notch column.
+    #[test]
+    fn appkit_scroll_sign_is_flipped_into_dom_convention() {
+        assert_eq!(dom_scroll_delta_y(4.0), -4.0);
+        assert_eq!(dom_scroll_delta_y(-4.0), 4.0);
+        assert_eq!(dom_scroll_delta_y(0.0), 0.0);
+        // Scrolling up (AppKit positive) must page backwards, i.e. negative.
+        assert!(normalise_notch_scroll_delta(3.0, false) < 0.0);
+        assert!(normalise_notch_scroll_delta(-3.0, false) > 0.0);
+    }
+
+    #[test]
+    fn line_wheels_are_scaled_and_precise_deltas_pass_through() {
+        // One line notch is 16px of logical travel; a trackpad delta is already
+        // pixels. Both are flipped to the DOM sign after scaling.
+        assert_eq!(normalise_notch_scroll_delta(1.0, false), -16.0);
+        assert_eq!(normalise_notch_scroll_delta(12.5, true), -12.5);
+        // Non-finite input must not reach the page math.
+        assert_eq!(normalise_notch_scroll_delta(f64::NAN, true), 0.0);
+        assert_eq!(normalise_notch_scroll_delta(f64::INFINITY, false), 0.0);
     }
 }

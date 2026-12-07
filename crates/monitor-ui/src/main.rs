@@ -1880,10 +1880,14 @@ fn forward_notch_scroll(
     if !notch::cursor_within(&rect, &cursor) {
         return;
     }
-    let (delta, precise): (f64, bool) =
-        unsafe { (msg_send![event, deltaY], msg_send![event, hasPreciseScrollingDeltas]) };
-    let pixels = if precise { delta } else { delta * 16.0 };
-    if !pixels.is_finite() || pixels == 0.0 {
+    let (delta, precise): (f64, bool) = unsafe {
+        (
+            msg_send![event, deltaY],
+            msg_send![event, hasPreciseScrollingDeltas],
+        )
+    };
+    let pixels = crate::notch::normalise_notch_scroll_delta(delta, precise);
+    if pixels == 0.0 {
         return;
     }
     let seq = scroll_seq.fetch_add(1, Ordering::Relaxed) + 1;
