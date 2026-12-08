@@ -371,6 +371,9 @@ impl Default for AuthorityMask {
 pub enum ModelCapability {
     Chat,
     Image,
+    /// Multimodal vision input support (chat models accepting image inputs,
+    /// distinct from `Image` which grants image generation surfaces).
+    Vision,
     Video,
     Realtime,
     CountTokens,
@@ -388,6 +391,7 @@ impl ModelCapability {
         match self {
             ModelCapability::Chat => "chat",
             ModelCapability::Image => "image",
+            ModelCapability::Vision => "vision",
             ModelCapability::Video => "video",
             ModelCapability::Realtime => "realtime",
             ModelCapability::CountTokens => "count_tokens",
@@ -403,6 +407,7 @@ impl ModelCapability {
         match normalized.as_str() {
             "chat" | "text" | "completions" => Some(ModelCapability::Chat),
             "image" | "images" => Some(ModelCapability::Image),
+            "vision" => Some(ModelCapability::Vision),
             "video" | "videos" => Some(ModelCapability::Video),
             "realtime" => Some(ModelCapability::Realtime),
             "count_tokens" | "counttokens" | "tokenize" => Some(ModelCapability::CountTokens),

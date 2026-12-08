@@ -41,7 +41,9 @@ pub fn derive_profile(registry: &Registry, existing: &OmoProfile) -> Option<OmoP
             continue;
         }
         let mut input = vec!["text"];
-        if descriptor.has_capability(ModelCapability::Image) {
+        if descriptor.has_capability(ModelCapability::Vision)
+            || descriptor.has_capability(ModelCapability::Image)
+        {
             input.push("image");
         }
         let reasoning = descriptor.bindings.keys().any(|provider| {
@@ -399,7 +401,7 @@ mod tests {
     #[test]
     fn fields_use_descriptor_metadata_and_capabilities() {
         let mut descriptor = model("vision", true, true).with_display_name("Vision");
-        descriptor.capabilities.insert(ModelCapability::Image);
+        descriptor.capabilities.insert(ModelCapability::Vision);
         descriptor
             .metadata
             .insert("thinking.test".into(), r#"{"min":1024,"max":8192}"#.into());
@@ -408,6 +410,35 @@ mod tests {
             json!(result.models[0]),
             json!({"id": "vision", "name": "Vision", "contextWindow": 200000, "maxTokens": null, "input": ["text", "image"], "reasoning": true})
         );
+    }
+
+    #[test]
+    fn image_generation_capability_also_emits_image_input() {
+        let mut descriptor = model("img-gen", true, true);
+        descriptor.capabilities.insert(ModelCapability::Image);
+        let result = derive_profile(&registry(vec![descriptor]), &OmoProfile::default()).unwrap();
+        assert_eq!(result.models[0]["input"], json!(["text", "image"]));
+    }
+
+    #[test]
+    fn embedded_catalog_emits_image_input_for_vision_models_without_image_generation() {
+        let snapshot = mahoquot_registry::embedded_registry_snapshot().unwrap();
+        let profile = derive_profile(&snapshot, &OmoProfile::default()).unwrap();
+        for id in ["kiro/claude-opus-5.5", "gemini-4-hydrogen-xhigh"] {
+            let entry = profile
+                .models
+                .iter()
+                .find(|m| m["id"] == id)
+                .unwrap_or_else(|| panic!("{id} missing from derived profile"));
+            assert_eq!(entry["input"], json!(["text", "image"]), "{id}");
+            let resolved = snapshot.resolve(id).unwrap();
+            assert!(
+                !resolved
+                    .effective_capabilities
+                    .contains(&ModelCapability::Image),
+                "{id} must not gain image generation capability"
+            );
+        }
     }
 
     #[test]

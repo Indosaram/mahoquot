@@ -69,12 +69,14 @@
       "enum": [
         "chat",
         "image",
+        "vision",
         "video",
         "realtime",
         "count_tokens",
         "embedding",
         "audio",
-        "tools"
+        "tools",
+        "reasoning"
       ]
     },
     "ProviderBinding": {

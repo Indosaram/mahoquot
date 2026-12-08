@@ -18,9 +18,9 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 332
-date: Mon, 16 Nov 2026 09:06:48 GMT
+date: Mon, 07 Dec 2026 14:10:42 GMT
 
-{"id":"chatcmpl-ag_fixture","object":"chat.completion","created":1794820008,"model":"claude-sonnet-4-6","choices":[{"index":0,"message":{"role":"assistant","content":"antigravity fixture"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"completion_tokens_details":{"reasoning_tokens":0}}}
+{"id":"chatcmpl-ag_fixture","object":"chat.completion","created":1796652642,"model":"claude-sonnet-4-6","choices":[{"index":0,"message":{"role":"assistant","content":"antigravity fixture"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"completion_tokens_details":{"reasoning_tokens":0}}}
 
 ---
 
@@ -44,6 +44,6 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 144
-date: Mon, 16 Nov 2026 09:06:48 GMT
+date: Mon, 07 Dec 2026 14:10:42 GMT
 
 {"error":{"message":"unknown provider for model unknown-fixture-model","type":"invalid_request_error","code":"model_not_found","param":"model"}}
