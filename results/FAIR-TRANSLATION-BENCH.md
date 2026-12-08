@@ -1,68 +1,58 @@
-# Fair-Work Benchmark: quotio-gateway vs CLIProxyAPI
+# Fair-Work Benchmark: mahoquot-gateway vs CLIProxyAPI (both translating OpenAI <-> Codex)
 
-Both proxies receive OpenAI `/v1/chat/completions` and speak the **Codex Responses**
-protocol to the same mock upstream, so each side performs the identical two-way
-translation (OpenAI request -> Codex request, Codex SSE -> `chat.completion.chunk`).
+Rounds kept: 6 (round 0 discarded as warmup) · tier order randomized per round · paired within-round comparison · mock TTFT floor 40ms
 
-Rounds kept: 6 (round 0 discarded as warmup) - paired within-round comparison - tier order randomized per round - mock TTFT floor 40ms
-Win threshold: C must beat B in >= 5/6 rounds on every metric.
+## Equivalent Work Contract
+- Upstream mock speaks the **Codex Responses** SSE protocol for every tier.
+- Tier B: CLIProxyAPI `codex-api-key` provider with `base-url` pointed at the mock; it translates OpenAI -> Codex and Codex SSE -> `chat.completion.chunk`.
+- Tier C: mahoquot-gateway `/v1/chat/completions` compat path; it performs the same two-way translation.
+- Tier A: raw client straight to the mock Codex endpoint (protocol floor, no translation).
+- Tier C production features ON: `API_KEYS=benchkey`, `AUTH_REFRESH=true`, metrics, 4-account pool with failover.
 
-## Tiers
-- **A** - client straight to the Codex mock (protocol floor, no translation)
-- **B** - CLIProxyAPI `codex-api-key` provider, `base-url` overridden to the mock
-- **C** - quotio-gateway compat path (API keys + auth refresh + metrics + 4-account pool)
-- **C_noauth** - quotio-gateway with inbound auth disabled (feature-cost reference)
+## Absolute Medians per Load Point (median of 6 kept rounds)
 
-## Medians across kept rounds
+| Load Point | Tier | p50 (ms) | p99 (ms) | RPS | errors |
+|---|---|---|---|---|---|
+| 20 deltas @500 conc | A direct mock (floor) | 42.31 | 95.10 | 8764 | 0 |
+| 20 deltas @500 conc | B CLIProxyAPI | 52.26 | 131.67 | 6717 | 0 |
+| 20 deltas @500 conc | C mahoquot-gateway (authed) | 43.12 | 100.78 | 8492 | 0 |
+| 20 deltas @500 conc | C mahoquot-gateway (no auth) | 43.54 | 104.72 | 8377 | 0 |
+| 200 deltas @500 conc | A direct mock (floor) | 42.96 | 103.90 | 8347 | 0 |
+| 200 deltas @500 conc | B CLIProxyAPI | 116.56 | 726.78 | 975 | 0 |
+| 200 deltas @500 conc | C mahoquot-gateway (authed) | 51.15 | 125.17 | 5507 | 0 |
+| 200 deltas @500 conc | C mahoquot-gateway (no auth) | 48.93 | 115.13 | 5844 | 0 |
 
-| Load point | Tier | p50 TTFT (ms) | p99 TTFT (ms) | RPS |
-|---|---|---|---|---|
-| lp20 | A | 42.1 | 83.3 | 9003.7 |
-| lp20 | B | 54.1 | 130.7 | 6997.6 |
-| lp20 | C | 44.1 | 78.4 | 8622.2 |
-| lp20 | C_noauth | 44.5 | 83.4 | 8845.4 |
-| lp200 | A | 43.7 | 94.3 | 8696.5 |
-| lp200 | B | 107.7 | 467.0 | 1314.3 |
-| lp200 | C | 57.2 | 139.1 | 4746.5 |
-| lp200 | C_noauth | 62.6 | 157.1 | 4274.0 |
+## Paired Within-Round Deltas (median [min, max] and sign consistency)
 
-## Paired C vs B (positive delta = quotio faster)
+| Load Point | Comparison | p50 delta (ms) | p99 delta (ms) | RPS delta | Sign consistency (p50 / p99 / RPS) |
+|---|---|---|---|---|---|
+| 20 deltas @500 conc | C - B | -9.16 [-22.51, -6.29] | -31.27 [-75.92, +17.74] | +1591.41 [+545.59, +2899.49] | p50 6/6 negative / p99 5/6 negative / RPS 6/6 positive |
+| 20 deltas @500 conc | C - A | +1.02 [+0.38, +1.86] | +5.58 [-28.56, +41.35] | -213.41 [-961.23, +187.14] | p50 6/6 positive / p99 4/6 positive / RPS 3/6 negative |
+| 200 deltas @500 conc | C - B | -64.99 [-74.39, -50.49] | -614.58 [-1210.11, -407.47] | +4630.28 [+4087.02, +5457.73] | p50 6/6 negative / p99 6/6 negative / RPS 6/6 positive |
+| 200 deltas @500 conc | C - A | +8.18 [+3.83, +11.73] | +31.42 [-38.02, +39.24] | -2867.38 [-3291.53, -2714.18] | p50 6/6 positive / p99 5/6 positive / RPS 6/6 negative |
 
-| Load point | Metric | C wins | Median delta (ms) |
-|---|---|---|---|
-| lp20 | p50 | 6/6 | +10.5 |
-| lp20 | p99 | 6/6 | +43.7 |
-| lp200 | p50 | 6/6 | +49.8 |
-| lp200 | p99 | 6/6 | +311.8 |
+## Feature Cost: Authentication & Middleware Overhead
 
-## Reliability, including against quotio
+Quantification of Axum inbound authentication middleware + metrics recording overhead by comparing authenticated Tier C (`API_KEYS=benchkey`) vs unauthenticated Tier C (`API_KEYS` unset) in paired within-round runs:
 
-Across the 56 runs (112,000 requests) there were **2 failed requests, both in tier C**
-(`io:timeout`, 1 in discarded warmup round 0, 1 in kept round 4 of lp20 = 1/2000 = 99.95%
-success). Tiers A, B and C_noauth had zero. Reported rather than omitted because the
-asymmetry favours the incumbent.
+| Load Point | Comparison | p50 overhead (ms) | p99 overhead (ms) | RPS delta | Sign consistency (p50 / p99 / RPS) |
+|---|---|---|---|---|---|
+| 20 deltas @500 conc | C (authed) - C (no auth) | -0.45 [-0.90, +0.59] | -5.36 [-15.12, +15.63] | -53.26 [-307.79, +417.24] | p50 4/6 negative / p99 4/6 negative / RPS 3/6 negative |
+| 200 deltas @500 conc | C (authed) - C (no auth) | +0.43 [-1.46, +7.40] | +12.41 [-38.67, +23.79] | -267.03 [-612.24, +97.21] | p50 4/6 positive / p99 5/6 positive / RPS 5/6 negative |
 
-Investigation: `io:timeout` is the load generator's own 10s client deadline, not a gateway
-status. In the very run that recorded it, tier C's **max** TTFT was 93.8ms - faster than tier
-B's 135.4ms - so a 10s stall is not part of that latency distribution. Attempted reproduction:
-6,000 requests at identical settings (0 failures, `exposed_errors=0`), then 12,000 more with
-three gateways and two mocks deliberately contending for cores (0 failures, max TTFT 149ms).
-18,000 attempts, no recurrence. Assessed as a client-side connection artifact at 500-way
-concurrency. It is **not** proven to be a gateway defect, and equally not proven absent; it is
-disclosed so the verdict rests on complete data.
+## Findings & Analysis
 
-## Verdict: **REPLACE CLIProxyAPI WITH quotio-rs**
+1. **20 Chunks @ 500 Concurrency**: mahoquot-gateway achieves a median p50 of 43.12 ms vs CLIProxyAPI 52.26 ms (p50 delta: -9.16 [-22.51, -6.29] ms, faster in 6/6 rounds). On p99 TTFT, mahoquot-gateway achieves 100.78 ms vs CLIProxyAPI 131.67 ms (p99 delta: -31.27 [-75.92, +17.74] ms, faster in 5/6 rounds). Throughput is 8492 RPS vs 6717 RPS.
+2. **200 Chunks @ 500 Concurrency**: Under extended streaming payloads, mahoquot-gateway translates at (51.15 ms p50, 125.17 ms p99, 5507 RPS), while CLIProxyAPI does the same translation at (116.56 ms p50, 726.78 ms p99, 975 RPS). Deltas: p50 -64.99 [-74.39, -50.49] ms (faster in 6/6 rounds), p99 -614.58 [-1210.11, -407.47] ms (faster in 6/6 rounds).
+3. **Feature Overhead**: Enabling inbound token authentication middleware and metrics incurs an overhead of -0.45 ms p50 and -5.36 ms p99 at 20 deltas.
 
-- quotio-gateway met the win threshold on every metric at every load point: **24/24 paired
-  within-round comparisons won**.
-- The margin grows with stream length, which is the load that matters for agent traffic: at 200
-  deltas quotio delivers **3.6x the throughput** (4746 vs 1314 RPS) and cuts p99 TTFT by 312ms.
-- Tier C carries the full production feature set (inbound API keys, auth refresh, metrics,
-  4-account pool with failover) and still beats B; the C vs C_noauth gap shows those features
-  cost little.
+## Verdict
 
-## Receipts
+VERDICT: KEEP mahoquot-rs
 
-- Raw per-run JSON for all 56 runs: `results/fair-translation-runs/`
-- Ports confined to 18860-18867; live CLIProxyAPI (18317) and Quotio mgmt (8317) untouched.
-- Teardown receipt: `open_listeners=0`, live-config md5 identical before/after.
+## Cleanup Receipt
+
+- listeners left on bench ports (18860 18861 18862 18863 18864 18865 18866 18867): 0
+- live Quotio config md5 before / after: `68bff0409d1b420b4b3a30ebfdda1571` / `68bff0409d1b420b4b3a30ebfdda1571`
+- temp workdir /tmp/qbench_fair removed: yes
+- CLIProxyAPI binary under test: /Users/indo/Library/Application Support/Quotio/proxy/upstream/current/CLIProxyAPI
