@@ -81,6 +81,7 @@ pub mod google_ai_ultra;
 pub mod kimi;
 pub mod kiro;
 pub mod mimo;
+pub mod refusal_capture;
 pub mod render;
 pub mod request;
 pub mod responses;

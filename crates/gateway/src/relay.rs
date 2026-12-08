@@ -5830,9 +5830,25 @@ async fn finish_success(
     status_code: u16,
     created: i64,
     session: compat::ProtocolSession,
+    upstream_body: &Bytes,
 ) -> Result<Response, String> {
     let protocol = session.protocol;
     let content_type = content_type_of(&resp);
+    // A refusal is judged upstream from the request content; keep the exact
+    // bytes sent so the flagged part can be found afterwards.
+    let refusal_capture = (protocol == compat::Protocol::Anthropic)
+        .then(|| state.settings.current())
+        .filter(|settings| settings.logging_to_file)
+        .map(|settings| {
+            compat::refusal_capture::RefusalCapture::new(
+                std::path::PathBuf::from(&settings.auth_dir)
+                    .join("logs")
+                    .join("refusals"),
+                member.id().to_string(),
+                plan.model.clone().unwrap_or_default(),
+                upstream_body.clone(),
+            )
+        });
     if protocol == compat::Protocol::Devin {
         let is_valid_ct = content_type
             .as_deref()
@@ -5991,6 +6007,9 @@ async fn finish_success(
     {
         let raw = bounded_response_bytes(resp).await?;
         let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if let Some(capture) = &refusal_capture {
+            capture.check_json(&value);
+        }
         member.record_ok();
         state.metrics.served.fetch_add(1, Ordering::Relaxed);
         state.router.feedback(member.id(), Outcome::Success);
@@ -6073,7 +6092,15 @@ async fn finish_success(
         // The hold now spans leading thinking, which routinely outlasts the
         // generic preflight window; give it room so an empty finish is still
         // caught before the first byte is committed.
-        compat::open_anthropic_stream(resp, reasoning_stream_hold(headers)).await?
+        let (first, stream) =
+            compat::open_anthropic_stream(resp, reasoning_stream_hold(headers)).await?;
+        match &refusal_capture {
+            Some(capture) => {
+                let stream = capture.tap(&first, stream);
+                (first, stream)
+            }
+            None => (first, stream),
+        }
     } else if protocol == compat::Protocol::Codex && plan.client_stream {
         // Codex-family upstreams can answer 200 with a well-formed stream that
         // carries a role prelude, reasoning, and a terminal event but no text
@@ -8053,6 +8080,7 @@ pub async fn handle_relay(
                         .as_ref()
                         .map(compat::gemini::GeminiToolNames::from_body),
                 },
+                &target_body,
             )
             .await
             {
@@ -9622,6 +9650,7 @@ mod routing_tests {
                     replay: None,
                     gemini_tool_names: None,
                 },
+                &Bytes::new(),
             )
             .await;
             assert!(result.is_err());
