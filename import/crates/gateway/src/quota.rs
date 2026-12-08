@@ -1,0 +1,2165 @@
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::account::{AccountMember, ProviderKind};
+use crate::state::AppState;
+use crate::usage::{
+    parse_cedar_ember_status, parse_clinepass_usage_summary, parse_cursor_usage_summary,
+    parse_inferx_balance, parse_kiro_usage_summary, parse_xai_billing_credits, CedarEmberGrant,
+    CedarEmberStatus, ResetCredit, WhamResetCreditList, WhamUsage,
+};
+
+const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_RESET_CREDITS_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+const CODEX_RESET_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
+/// The reset endpoint is a write and rejects clients that don't look like the
+/// official CLI, so requests mirror the Codex CLI user agent.
+const CODEX_USER_AGENT: &str = "codex_cli_rs/0.76.0 (Debian 13.0.0; x86_64) WindowsTerminal";
+const CLAUDE_API_BASE: &str = "https://api.anthropic.com";
+/// Base for the Claude account's own OAuth verbs (profile, usage, reset claim).
+///
+/// Honors the same per-account overrides the usage poller uses, so these verbs
+/// can be exercised against a local mock instead of the live upstream.
+fn claude_api_base(member: &AccountMember) -> &str {
+    member
+        .usage_override
+        .as_deref()
+        .or(member.upstream_override.as_deref())
+        .unwrap_or(CLAUDE_API_BASE)
+        .trim_end_matches('/')
+}
+const CLAUDE_USAGE_PATH: &str = "/api/oauth/usage";
+const CLAUDE_PROFILE_PATH: &str = "/api/oauth/profile";
+/// Reset claims are posted per organization, so the account's own org uuid has
+/// to be read from the profile rather than assumed.
+const CLAUDE_RESET_PATH: &str = "/api/organizations";
+/// The reset offer is surface-gated: the usage endpoint answers an empty
+/// `cedar_ember` block unless the caller looks like Claude Code, and the claim
+/// verb rejects anything else outright. Both therefore carry the CLI profile.
+const CLAUDE_CLI_USER_AGENT: &str = crate::claude_wire::USER_AGENT_CLI;
+/// Program id the CLI sends when spending a reset grant.
+const CLAUDE_RESET_PROGRAM: &str = "cedar_ember";
+const CURSOR_USAGE_URL: &str = "https://api2.cursor.sh/auth/usage-summary";
+/// ClinePass subscription quota. The account's own API key is the bearer
+/// credential; there is no local login file to read and no OAuth to refresh.
+const CLINEPASS_USAGE_URL: &str = "https://api.cline.bot/api/v1/users/me/plan/usage-limits";
+/// SuperGrok weekly credit pool, as shown by the Grok CLI's usage view.
+const XAI_USAGE_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+/// Undocumented and version-dated: the endpoint is gated on this exact beta
+/// header, and a new date means the payload can change without notice.
+const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
+
+/// Hidden relay-usage feature: the /v1/usage/self cumulative-counter endpoint
+/// only exists on the nekos/ccapi relay targets, so the poller filters on the
+/// account's target API, not on the key material. Generic API-key accounts
+/// never enter this path (no settings, no UI trace), and static-key chat
+/// routing is unaffected.
+const RELAY_USAGE_HOST_MARKERS: [&str; 2] = ["nekos", "ccapi"];
+
+/// The relay's `/v1/usage/self` endpoint is only published on the nekos front
+/// door. The ccapi front door proxies chat traffic for the very same accounts
+/// but answers 404 there, so an account registered against ccapi has to read
+/// its quota from here with the same static key. Chat routing is untouched:
+/// this base is only ever used for usage polling.
+const RELAY_USAGE_FALLBACK_BASE: &str = "https://claude.nekos.me";
+
+/// After a 429 from a usage endpoint, skip that account's usage polls for this
+/// long. Anthropic's OAuth usage endpoint throttles hard and sends no
+/// Retry-After, so re-polling every cycle keeps the throttle hot and an
+/// account that has never observed a snapshot would never get one.
+const USAGE_RATE_LIMIT_BACKOFF_SECS: i64 = 900;
+
+/// Leading `limit` bytes of an upstream message, cut on a character boundary.
+/// Upstream bodies are arbitrary UTF-8, so a raw byte slice panics whenever a
+/// multi-byte character straddles the cut.
+fn snippet(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let end = (0..=limit)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    &text[..end]
+}
+
+fn poll_allowed(now_unix: i64, backoff_until_unix: Option<i64>) -> bool {
+    backoff_until_unix.is_none_or(|until| now_unix >= until)
+}
+
+fn relay_usage_target(key: Option<String>, base: Option<&str>) -> Option<String> {
+    let key = key?;
+    let base = base?;
+    RELAY_USAGE_HOST_MARKERS
+        .iter()
+        .any(|marker| base.contains(marker))
+        .then_some(key)
+}
+
+fn relay_usage_key(member: &AccountMember) -> Option<String> {
+    relay_usage_target(member.relay_api_key(), member.upstream_override.as_deref())
+}
+
+/// Usage bases to try in order: the pinned usage front door, then the account's
+/// chat target, then the known relay usage front door. Only a 404 advances to
+/// the next candidate, so a relay that does publish the endpoint is never
+/// silently re-pointed at another host.
+fn relay_usage_bases(usage_override: Option<&str>, upstream_override: Option<&str>) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    for candidate in [
+        usage_override,
+        upstream_override,
+        Some(RELAY_USAGE_FALLBACK_BASE),
+    ] {
+        let Some(base) = candidate else { continue };
+        let base = base.trim().trim_end_matches('/');
+        if base.is_empty() || bases.iter().any(|known| known == base) {
+            continue;
+        }
+        bases.push(base.to_string());
+    }
+    bases
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Usage-poll backoff deadlines plus the live-id allowlist, under one guard so a
+/// membership change and the write it guards can never be interleaved.
+///
+/// `active` is `None` until [`Self::retain_accounts`] activates membership, so a
+/// standalone state accepts every backoff write until the pool is explicit. Once
+/// activated, a poll that was already in flight when its account was deleted can
+/// no longer recreate the entry.
+#[derive(Debug, Default)]
+pub struct UsagePollBackoff {
+    active: Option<BTreeSet<String>>,
+    entries: HashMap<String, i64>,
+}
+
+impl UsagePollBackoff {
+    /// The recorded deadline, or `None` when the account holds no backoff.
+    pub fn get(&self, account: &str) -> Option<i64> {
+        self.entries.get(account).copied()
+    }
+
+    /// Records a backoff deadline. Returns `false`, dropping it, once the
+    /// allowlist is activated and the account has left the pool; the membership
+    /// check and the insert share this one guard.
+    pub fn set(&mut self, account: &str, until_unix: i64) -> bool {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| !active.contains(account))
+        {
+            return false;
+        }
+        self.entries.insert(account.to_string(), until_unix);
+        true
+    }
+
+    /// Drops one account's deadline (a later poll succeeded again).
+    pub fn clear(&mut self, account: &str) {
+        self.entries.remove(account);
+    }
+
+    /// Publishes the live-id allowlist and drops the deadlines of accounts that
+    /// left the pool, all under one guard. This is the membership activation
+    /// point; returns the number of deadlines dropped.
+    pub fn retain_accounts(&mut self, active: &BTreeSet<String>) -> usize {
+        self.active = Some(active.clone());
+        let before = self.entries.len();
+        self.entries.retain(|account, _| active.contains(account));
+        before - self.entries.len()
+    }
+
+    /// Account ids that currently hold a deadline (diagnostic).
+    pub fn tracked_accounts(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+}
+
+fn poll_backoff_until(state: &AppState, account: &str) -> Option<i64> {
+    state
+        .usage_poll_backoff
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(account)
+        .copied()
+}
+
+fn set_poll_backoff(state: &AppState, account: &str, until_unix: i64) -> bool {
+    state
+        .usage_poll_backoff
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .set(account, until_unix)
+}
+
+fn clear_poll_backoff(state: &AppState, account: &str) {
+    state
+        .usage_poll_backoff
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(account);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetAttemptPolicy {
+    Success,
+    RefreshAndRetry,
+    Unauthorized,
+    NoCredit,
+    /// The upstream throttled the verb. Distinct from `NoCredit`: the grant may
+    /// still be there, so reporting it as an empty bank would tell the caller to
+    /// stop retrying over a condition that clears by itself.
+    RateLimited,
+    Upstream,
+}
+
+/// Classify one upstream reset response without coupling retry policy to I/O.
+pub fn reset_attempt_policy(
+    status: reqwest::StatusCode,
+    already_refreshed: bool,
+    body: &str,
+) -> ResetAttemptPolicy {
+    if status.is_success() {
+        return ResetAttemptPolicy::Success;
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return if already_refreshed {
+            ResetAttemptPolicy::Unauthorized
+        } else {
+            ResetAttemptPolicy::RefreshAndRetry
+        };
+    }
+    let detail = body.to_ascii_lowercase();
+    if detail.contains("credit")
+        && (detail.contains("no ")
+            || detail.contains("zero")
+            || detail.contains("exhaust")
+            || detail.contains("available_count\":0"))
+    {
+        return ResetAttemptPolicy::NoCredit;
+    }
+    ResetAttemptPolicy::Upstream
+}
+
+/// A reset retry must retain the first request id rather than minting another.
+pub fn retain_redeem_request_id(existing: &str, generated: &str) -> String {
+    if existing.is_empty() {
+        generated.to_string()
+    } else {
+        existing.to_string()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum QuotaError {
+    Unsupported,
+    Unauthorized,
+    NoCredit,
+    Network(String),
+    /// The usage endpoint answered 429: a stale read, not a quota fact. The
+    /// caller backs off instead of surfacing it as a poll failure.
+    RateLimited,
+    /// The upstream understood the spend request and refused it on its own
+    /// terms (not limited yet, offer ineligible). Distinct from `Upstream`,
+    /// which means the call itself was broken.
+    Rejected(String),
+    Upstream(String),
+}
+
+impl std::fmt::Display for QuotaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuotaError::Unsupported => write!(f, "provider does not support reset credits"),
+            QuotaError::Unauthorized => write!(f, "account rejected the credentials after refresh"),
+            QuotaError::NoCredit => write!(f, "no reset credits available"),
+            QuotaError::Network(m) => write!(f, "reset network error: {m}"),
+            QuotaError::RateLimited => write!(f, "usage endpoint rate limited"),
+            QuotaError::Rejected(m) => write!(f, "{m}"),
+            QuotaError::Upstream(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+fn codex_account_id(member: &AccountMember) -> String {
+    let guard = member
+        .inner
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match &*guard {
+        crate::account::ProviderAccount::Codex(a) => a.account_id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Poll one account's quota and store it. Returns `Unsupported` only for
+/// providers that genuinely publish no quota API.
+pub async fn refresh_account_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    if !poll_allowed(now_unix(), poll_backoff_until(state, &member.id)) {
+        return Ok(());
+    }
+    let outcome = refresh_account_usage_inner(state, member).await;
+    match outcome {
+        Ok(()) => {
+            clear_poll_backoff(state, &member.id);
+            Ok(())
+        }
+        Err(QuotaError::RateLimited) => {
+            set_poll_backoff(
+                state,
+                &member.id,
+                now_unix() + USAGE_RATE_LIMIT_BACKOFF_SECS,
+            );
+            member.record_quota_refresh_failure_with_status("Rate limited (429)", "rate_limited");
+            tracing::debug!(account = %member.id, "usage poll rate limited; backing off");
+            Ok(())
+        }
+        Err(error) => {
+            if error != QuotaError::Unsupported {
+                member.record_quota_refresh_failure(&error.to_string());
+            }
+            Err(error)
+        }
+    }
+}
+
+async fn refresh_account_usage_inner(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    match member.kind() {
+        ProviderKind::Codex => refresh_codex_usage(state, member).await,
+        ProviderKind::Antigravity => refresh_antigravity_usage(state, member).await,
+        ProviderKind::Claude => refresh_claude_usage(state, member).await,
+        ProviderKind::Cursor => {
+            let url = member
+                .upstream_override
+                .as_deref()
+                .map(|base| format!("{}/auth/usage-summary", base.trim_end_matches('/')))
+                .unwrap_or_else(|| CURSOR_USAGE_URL.to_string());
+            let client = state.try_client_for_member(member).map_err(|error| {
+                QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+            })?;
+            refresh_json_usage(member, &client, &url, parse_cursor_usage_summary).await
+        }
+        ProviderKind::Kiro => {
+            let region = member
+                .kiro_region()
+                .unwrap_or_else(|| mahoquot_providers::KIRO_DEFAULT_REGION.to_string());
+            let profile_arn = member.kiro_profile_arn();
+            let url = mahoquot_providers::kiro_usage_url(
+                member.upstream_override.as_deref(),
+                &region,
+                profile_arn.as_deref(),
+            );
+            let client = state.try_client_for_member(member).map_err(|error| {
+                QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+            })?;
+            refresh_json_usage(member, &client, &url, parse_kiro_usage_summary).await
+        }
+        ProviderKind::Zcode => refresh_zcode_usage(state, member).await,
+        ProviderKind::Vertex => Err(QuotaError::Unsupported),
+        ProviderKind::OpenCode => Ok(()),
+        ProviderKind::Devin => Err(QuotaError::Unsupported),
+        ProviderKind::Generic => refresh_generic_usage(state, member).await,
+    }
+}
+
+/// Generic accounts expose no per-provider quota API, except hardcoded
+/// adapters: Z.AI / Zhipu coding-plan keys (`/api/monitor/usage/quota/limit`),
+/// ClinePass, InferX, and xAI. Everything else stays Unsupported so the UI
+/// renders "unknown" instead of a fake 0%.
+fn coding_plan_quota_url(provider: &str, base: &str) -> Option<String> {
+    let origin = coding_plan_origin(base)
+        .or_else(|| coding_plan_default_origin(provider).map(str::to_string))?;
+    Some(format!("{origin}/api/monitor/usage/quota/limit"))
+}
+
+fn coding_plan_origin(base: &str) -> Option<String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host == "api.z.ai" || host == "open.bigmodel.cn" {
+        return Some(format!("{}://{host}", url.scheme()));
+    }
+    None
+}
+
+fn coding_plan_default_origin(provider: &str) -> Option<&'static str> {
+    match provider.to_ascii_lowercase().as_str() {
+        "zai" | "glm" => Some("https://api.z.ai"),
+        "zhipu-bigmodel" | "zhipu-bigmodel-coding" => Some("https://open.bigmodel.cn"),
+        _ => None,
+    }
+}
+
+/// Generic accounts expose no per-provider quota API, except the adapters
+/// above. Authentication is the account's own API key.
+async fn refresh_generic_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    let (provider, models) = match member.generic_models() {
+        Some(profile) => profile,
+        None => return Err(QuotaError::Unsupported),
+    };
+    // InferX is a prepaid wallet rather than a subscription, so its balance is
+    // the only quantity the upstream reports.
+    if provider.eq_ignore_ascii_case("inferx") {
+        let base = member
+            .upstream_override
+            .clone()
+            .or_else(|| member.generic_base_url())
+            .unwrap_or_default();
+        if base.trim().is_empty() {
+            return Err(QuotaError::Unsupported);
+        }
+        let url = format!("{}/balance", base.trim_end_matches('/'));
+        let client = state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?;
+        return refresh_json_usage(member, &client, &url, |body, now| {
+            parse_inferx_balance(body, now).unwrap_or_default()
+        })
+        .await;
+    }
+
+    // xAI OAuth (SuperGrok / X Premium) accounts share one weekly pool across
+    // Grok Chat, Build and the CLI; the Grok CLI's own usage view reads it from
+    // the CLI chat proxy with the same OAuth bearer the relay uses.
+    if provider.eq_ignore_ascii_case("xai") {
+        // Billing never refreshes the OAuth grant. Swallowing a failed refresh
+        // made an expired access token look like a permanent rejection.
+        let url = member
+            .usage_override
+            .as_deref()
+            .map(|base| format!("{}/v1/billing?format=credits", base.trim_end_matches('/')))
+            .unwrap_or_else(|| XAI_USAGE_URL.to_string());
+        let client = state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?;
+        if state.auth_refresh_enabled && member.is_expired(now_unix()) {
+            state
+                .refresh_member(member, None)
+                .await
+                .map_err(|error| QuotaError::Upstream(format!("refresh failed: {error}")))?;
+        }
+        let used = member.access_token();
+        let parse = |body: &serde_json::Value, now: i64| {
+            parse_xai_billing_credits(body, now).unwrap_or_default()
+        };
+        let first = refresh_json_usage(member, &client, &url, parse).await;
+        if state.auth_refresh_enabled && first.as_ref().is_err_and(credential_rejection) {
+            state
+                .refresh_member(member, Some(&used))
+                .await
+                .map_err(|error| QuotaError::Upstream(format!("refresh failed: {error}")))?;
+            return refresh_json_usage(member, &client, &url, parse).await;
+        }
+        return first;
+    }
+
+    let quota_base = member
+        .usage_override
+        .clone()
+        .or_else(|| member.upstream_override.clone())
+        .or_else(|| member.generic_base_url())
+        .unwrap_or_default();
+    if let Some(url) = coding_plan_quota_url(&provider, &quota_base) {
+        let client = state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?;
+        return refresh_json_usage(member, &client, &url, crate::usage::parse_coding_plan_quota)
+            .await;
+    }
+
+    let is_clinepass = provider.eq_ignore_ascii_case("cline-pass")
+        || models
+            .iter()
+            .any(|model: &String| model.to_ascii_lowercase().starts_with("cline-pass/"));
+    if !is_clinepass {
+        return Err(QuotaError::Unsupported);
+    }
+    let base: String = member
+        .usage_override
+        .clone()
+        .or_else(|| member.upstream_override.clone())
+        .or_else(|| member.generic_base_url())
+        .unwrap_or_default();
+    let url = if base.trim_end_matches('/').ends_with("api.cline.bot/api/v1") {
+        CLINEPASS_USAGE_URL.to_string()
+    } else {
+        return Err(QuotaError::Unsupported);
+    };
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    refresh_json_usage(member, &client, &url, |body, now| {
+        parse_clinepass_usage_summary(body, now).unwrap_or_default()
+    })
+    .await
+}
+
+/// ZCode plan quota comes from the gateway's billing control plane: a direct
+/// `billing/balance` probe with the plan JWT and the client identity headers
+/// (minus X-ZCode-Agent) plus the per-install device id — the same call the
+/// desktop client makes. Global desktop logs have no verified account binding
+/// and must not replace a member's quota when its authenticated probe fails.
+async fn refresh_zcode_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    try_zcode_balance_probe(state, member, now_unix()).await
+}
+
+/// One billing/balance probe against the plan gateway's control plane.
+/// Failures preserve the previous account-specific snapshot.
+async fn try_zcode_balance_probe(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    now_unix: i64,
+) -> Result<(), QuotaError> {
+    let jwt = member.access_token();
+    let auth_dir = state.settings.current().auth_dir.clone();
+    let device_mid = zcode_plan_device_mid(&auth_dir);
+    let platform = format!(
+        "{}-{}",
+        crate::account::zcode_node_platform(),
+        crate::account::zcode_node_arch()
+    );
+    let origin = member
+        .usage_override
+        .clone()
+        .or_else(|| member.upstream_override.clone())
+        .map(|base| base.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| mahoquot_providers::zcode::ZCODE_PLAN_ORIGIN.to_string());
+    let url = format!(
+        "{origin}/api/v1/zcode-plan/billing/balance?app_version={}&platform={}",
+        urlencode_component(mahoquot_providers::zcode::ZCODE_APP_VERSION),
+        urlencode_component(&platform),
+    );
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let mut request = client.get(&url).timeout(Duration::from_secs(20));
+    for (name, value) in mahoquot_providers::zcode::plan_billing_headers(
+        &jwt,
+        &device_mid,
+        &platform,
+        &crate::account::zcode_os_category(),
+        &crate::account::zcode_client_language(),
+        &crate::account::zcode_client_timezone(),
+    ) {
+        request = request.header(name, value);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(QuotaError::RateLimited);
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(QuotaError::Unauthorized);
+    }
+    if !status.is_success() {
+        return Err(QuotaError::Upstream(format!("balance http {status}")));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+    if body
+        .get("code")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0)
+        != 0
+    {
+        return Err(QuotaError::Upstream(format!(
+            "balance biz error {:?}",
+            body.get("code")
+        )));
+    }
+    let data = body.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let rows = mahoquot_providers::zcode::parse_plan_balances(&data);
+    if rows.is_empty() {
+        return Err(QuotaError::Upstream("balance returned no rows".to_string()));
+    }
+    let entries = rows
+        .into_iter()
+        .map(|row| crate::usage::ZcodeBalanceEntry {
+            show_name: row.show_name,
+            used_units: row.used_units,
+            total_units: row.total_units,
+            period_end_unix: row.period_end_unix.unwrap_or(0),
+        })
+        .collect::<Vec<_>>();
+    let mut usage = crate::usage::zcode_balances_usage(&entries, now_unix);
+    usage.refreshed_at_unix = Some(now_unix);
+    usage.refresh_status = Some("ok".to_string());
+    usage.last_refresh_error = None;
+    member.set_usage(usage);
+    Ok(())
+}
+
+/// Stable per-install device id the billing control plane requires
+/// (`X-Device-Mid`; its absence answers biz 3001). Generated once and stored
+/// next to the credentials; `ZCODE_DEVICE_MID` overrides it (e.g. to reuse the
+/// desktop client's id so the gateway sees one continuous device).
+fn zcode_plan_device_mid(auth_dir: &str) -> String {
+    if let Ok(mid) = std::env::var("ZCODE_DEVICE_MID") {
+        let mid = mid.trim().to_string();
+        if !mid.is_empty() {
+            return mid;
+        }
+    }
+    let file = std::path::Path::new(auth_dir).join("zcode-plan-device-mid");
+    if let Ok(stored) = std::fs::read_to_string(&file) {
+        let stored = stored.trim().to_string();
+        if !stored.is_empty() {
+            return stored;
+        }
+    }
+    let mid = uuid::Uuid::new_v4().to_string();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&file, &mid);
+    mid
+}
+
+fn urlencode_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A 401/403 from a usage endpoint, keeping the provider's own reason. The
+/// generic text hid causes the operator acts on differently, such as an xAI
+/// account blocked for exhausted credits versus a revoked login.
+fn rejected_usage_error(status: reqwest::StatusCode, body: &str) -> QuotaError {
+    let reason = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.as_str().or_else(|| error.get("message")?.as_str()))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+    if reason.is_empty() {
+        QuotaError::Unauthorized
+    } else {
+        QuotaError::Upstream(format!("credentials rejected ({status}): {reason}"))
+    }
+}
+
+fn credential_rejection(error: &QuotaError) -> bool {
+    match error {
+        QuotaError::Unauthorized => true,
+        QuotaError::Upstream(message) => message.starts_with("credentials rejected"),
+        _ => false,
+    }
+}
+
+async fn refresh_json_usage(
+    member: &Arc<AccountMember>,
+    client: &reqwest::Client,
+    url: &str,
+    parser: fn(&serde_json::Value, i64) -> crate::usage::AccountUsage,
+) -> Result<(), QuotaError> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let mut request = client.get(url);
+    let headers = if member.kind() == ProviderKind::Kiro {
+        member.build_kiro_control_plane_headers()
+    } else {
+        member.build_upstream_headers()
+    };
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        let body = response.text().await.unwrap_or_default();
+        return Err(rejected_usage_error(status, &body));
+    }
+    if !status.is_success() {
+        return Err(QuotaError::Upstream(format!(
+            "quota endpoint returned {status}"
+        )));
+    }
+    let body = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+    let mut usage = parser(&body, now_unix);
+    if usage.observed_at_unix.is_none() {
+        return Err(QuotaError::Upstream(
+            "quota payload had no usage".to_string(),
+        ));
+    }
+    usage.refreshed_at_unix = Some(now_unix);
+    usage.refresh_status = Some("ok".to_string());
+    usage.last_refresh_error = None;
+    let kiro_recovered =
+        member.kind() == ProviderKind::Kiro && usage.has_available_kiro_credits();
+    member.set_usage(usage);
+    if kiro_recovered {
+        member.clear_model_cooldowns();
+    }
+    Ok(())
+}
+
+/// Claude subscription quota, polled rather than scraped off relayed responses.
+///
+/// The relay only sees `anthropic-ratelimit-unified-*` when traffic actually
+/// flows through this gateway, which leaves an idle account permanently blank;
+/// this endpoint is what Claude Code's own usage display reads.
+async fn refresh_claude_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    if state.auth_refresh_enabled && member.is_expired(now_unix()) {
+        let _ = state.refresh_member(member, None).await;
+    }
+    let used = member.access_token();
+    match try_claude_usage(state, member).await {
+        Err(QuotaError::Unauthorized) if state.auth_refresh_enabled => {
+            state
+                .refresh_member(member, Some(&used))
+                .await
+                .map_err(|e| QuotaError::Upstream(format!("refresh failed: {e}")))?;
+            try_claude_usage(state, member).await
+        }
+        other => other,
+    }
+}
+
+async fn try_claude_usage(state: &AppState, member: &Arc<AccountMember>) -> Result<(), QuotaError> {
+    // Relay deployments authenticate with a static key and publish cumulative
+    // counters from /v1/usage/self instead of subscription windows. Gated on
+    // the account's target API so generic API keys stay untouched.
+    if let Some(key) = relay_usage_key(member) {
+        // Poll the usage front door when one is pinned; chat still uses the
+        // upstream_override target.
+        let bases = relay_usage_bases(
+            member.usage_override.as_deref(),
+            member.upstream_override.as_deref(),
+        );
+        if bases.is_empty() {
+            return Err(QuotaError::Upstream(
+                "relay account has no upstream_override".into(),
+            ));
+        }
+        let client = state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?;
+        let mut last_missing: Option<String> = None;
+        for base in bases {
+            let resp = client
+                .get(format!("{base}/v1/usage/self"))
+                .header("x-api-key", key.clone())
+                .header("anthropic-version", "2023-06-01")
+                .header("Accept", "application/json")
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+            let status = resp.status();
+            // Only a missing endpoint advances to the next candidate: an auth or
+            // throttle answer is a fact about this key, not about the host.
+            if status == reqwest::StatusCode::NOT_FOUND {
+                last_missing = Some(format!("usage http {status} at {base}"));
+                continue;
+            }
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return Err(QuotaError::Unauthorized);
+            }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err(QuotaError::RateLimited);
+            }
+            if !status.is_success() {
+                return Err(QuotaError::Upstream(format!("usage http {status}")));
+            }
+            let payload: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+            let totals = crate::usage::parse_relay_usage(&payload).ok_or_else(|| {
+                QuotaError::Upstream("usage payload had no cumulative counters".into())
+            })?;
+            let now = now_unix();
+            let samples = state.usage_samples.push(
+                &member.id,
+                crate::usage::UsageSample {
+                    unix: now,
+                    requests: totals.requests,
+                    tokens: totals.tokens,
+                    cost_usd: totals.total_cost_usd,
+                },
+            );
+            let mut usage = crate::usage::parse_relay_account_usage(&payload, totals, samples, now);
+            // Without these, `set_usage` inherits the previous failure's status
+            // and error text, so one transient send error stays on screen forever.
+            usage.refreshed_at_unix = Some(now);
+            usage.refresh_status = Some("ok".to_string());
+            usage.last_refresh_error = None;
+            member.set_usage(usage);
+            return Ok(());
+        }
+        return Err(QuotaError::Upstream(
+            last_missing.unwrap_or_else(|| "relay usage endpoint not found".into()),
+        ));
+    }
+    let token = member.access_token();
+    if token.is_empty() {
+        return Err(QuotaError::Unauthorized);
+    }
+    let base = member
+        .usage_override
+        .as_deref()
+        .or(member.upstream_override.as_deref())
+        .unwrap_or(CLAUDE_API_BASE)
+        .trim_end_matches('/');
+
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let resp = client
+        .get(format!("{base}{CLAUDE_USAGE_PATH}?cedar_ember=1"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", CLAUDE_OAUTH_BETA)
+        .header("Accept", "application/json")
+        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("x-app", "cli")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(QuotaError::Unauthorized);
+    }
+    // Anthropic throttles this endpoint hard and gives no Retry-After. A 429 is
+    // a stale read, not a quota fact, so the previous snapshot is left alone
+    // and the account backs off instead of keeping the throttle hot.
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(QuotaError::RateLimited);
+    }
+    if !status.is_success() {
+        return Err(QuotaError::Upstream(format!("usage http {status}")));
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    let mut parsed = crate::usage::parse_claude_usage_summary(&body, now_unix());
+    if parsed.observed_at_unix.is_none() {
+        return Err(QuotaError::Upstream("usage payload had no windows".into()));
+    }
+    parsed.refreshed_at_unix = Some(now_unix());
+    parsed.refresh_status = Some("ok".to_string());
+    parsed.last_refresh_error = None;
+    member.set_usage(parsed);
+    Ok(())
+}
+
+/// Antigravity's per-model-group quota.
+///
+/// Body is `{"project": <project_id>}`; the response carries a
+/// `remainingFraction` per bucket which `parse_antigravity_quota_summary`
+/// converts to the consumed orientation used everywhere else.
+async fn refresh_antigravity_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    // Mirrors the relay's auth handling: refresh a known-expired token up
+    // front, then retry once if the quota verb still answers 401.
+    if state.auth_refresh_enabled && member.is_expired(now_unix()) {
+        let _ = state.refresh_member(member, None).await;
+    }
+    // Capture the token actually used, so a 401 retry can present it and force
+    // a refresh; `refresh_member(_, None)` is a no-op unless the clock already
+    // says expired, which is exactly the case a 401 contradicts.
+    let used = member.access_token();
+    match try_antigravity_quota(state, member).await {
+        Err(QuotaError::Unauthorized) if state.auth_refresh_enabled => {
+            let refreshed = state
+                .refresh_member(member, Some(&used))
+                .await
+                .map_err(|e| QuotaError::Upstream(format!("refresh failed: {e}")))?;
+            tracing::debug!(account = %member.id, refreshed, "quota 401 retry");
+            try_antigravity_quota(state, member).await
+        }
+        other => other,
+    }
+}
+
+async fn try_antigravity_quota(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    let token = member.access_token();
+    if token.is_empty() {
+        return Err(QuotaError::Unauthorized);
+    }
+    let project = {
+        let guard = member
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*guard {
+            crate::account::ProviderAccount::Antigravity(a) => a.project_id.clone(),
+            _ => return Err(QuotaError::Unsupported),
+        }
+    };
+
+    let override_base = member
+        .usage_override
+        .as_deref()
+        .or(member.upstream_override.as_deref());
+    let quota_base = override_base.unwrap_or(mahoquot_providers::ANTIGRAVITY_UPSTREAM_BASE);
+    let url = mahoquot_providers::antigravity_quota_summary_url(quota_base);
+
+    let previous_availability = member
+        .usage
+        .read()
+        .ok()
+        .and_then(|u| u.model_availability.clone());
+
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+        .header("Content-Type", "application/json")
+        .json(&serde_json::json!({ "project": project }))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        // Carry the upstream message: Antigravity distinguishes a throttle from
+        // an unlicensed project only in the body, and both arrive as 4xx.
+        let detail = resp.text().await.unwrap_or_default();
+        let detail = detail.replace('\n', " ");
+        let detail = detail.trim();
+        // cloudcode-pa gates this verb on the Antigravity client User-Agent and
+        // answers 403 "You do not have a valid license of this product" when it
+        // is absent. That is a client-identification failure, not a credential
+        // or licensing one, so it is surfaced separately from Unauthorized.
+        if status == reqwest::StatusCode::FORBIDDEN && detail.contains("valid license") {
+            return Err(QuotaError::Upstream("quota rejected client (403)".into()));
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            tracing::debug!(%status, detail = %snippet(detail, 240), "antigravity quota rejected");
+            return Err(QuotaError::Unauthorized);
+        }
+        return Err(QuotaError::Upstream(format!(
+            "quota http {status}: {}",
+            snippet(detail, 160)
+        )));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    let mut usage = crate::usage::parse_antigravity_quota_summary(&body, now_unix());
+
+    // Fetch plan tier from loadCodeAssist using the same token
+    let load_base = override_base.unwrap_or(mahoquot_providers::ANTIGRAVITY_LOAD_BASE);
+    let load_url = format!(
+        "{}/v1internal:loadCodeAssist",
+        load_base.trim_end_matches('/')
+    );
+    if let Ok(load_resp) = client
+        .post(&load_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+        .header("Content-Type", "application/json")
+        .json(&serde_json::json!({}))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        if load_resp.status().is_success() {
+            if let Ok(load_data) = load_resp.json::<serde_json::Value>().await {
+                let paid = load_data.get("paidTier");
+                let tid = paid
+                    .and_then(|p| p.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let tname = paid
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if tid.contains("ultra") || tname.to_lowercase().contains("ultra") {
+                    usage.plan_type = Some("Ultra".to_string());
+                } else if tid.contains("pro") || tname.to_lowercase().contains("pro") {
+                    usage.plan_type = Some("Pro".to_string());
+                } else if !tname.is_empty() {
+                    usage.plan_type = Some(tname.to_string());
+                } else {
+                    let curr = load_data.get("currentTier");
+                    let cid = curr
+                        .and_then(|c| c.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let cname = curr
+                        .and_then(|c| c.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if cid.contains("ultra") || cname.to_lowercase().contains("ultra") {
+                        usage.plan_type = Some("Ultra".to_string());
+                    } else if cid.contains("pro") || cname.to_lowercase().contains("pro") {
+                        usage.plan_type = Some("Pro".to_string());
+                    } else if cid == "free-tier" {
+                        usage.plan_type = Some("Free".to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // Dynamic model discovery from fetchAvailableModels
+    let models_base = override_base.unwrap_or(mahoquot_providers::ANTIGRAVITY_UPSTREAM_BASE);
+    let models_url = format!(
+        "{}/v1internal:fetchAvailableModels",
+        models_base.trim_end_matches('/')
+    );
+    let models_resp = client
+        .post(&models_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+        .header("Content-Type", "application/json")
+        .json(&serde_json::json!({ "project": project }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+
+    usage.model_availability = previous_availability.clone();
+    match models_resp {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(models_data) = resp.json::<serde_json::Value>().await {
+                let mut models_map = std::collections::BTreeMap::new();
+                if let Some(models_obj) = models_data.get("models").and_then(|v| v.as_object()) {
+                    for (model_id, details) in models_obj {
+                        // Upstream advertises variants the account is not entitled to
+                        // with a `-disabled` suffix; requests to them answer 404, so
+                        // they must never reach the published catalog.
+                        if crate::usage::is_disabled_variant_id(model_id) {
+                            continue;
+                        }
+                        let text = |key: &str| {
+                            details
+                                .get(key)
+                                .and_then(|v| v.as_str())
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_string)
+                        };
+                        models_map.insert(
+                            model_id.clone(),
+                            crate::usage::ModelAvailability {
+                                available: Some(true),
+                                available_at: None,
+                                credits_would_enable: None,
+                                // `ModelDetails.model` is the enum the client
+                                // echoes in `labels.model_enum`. Keeping it
+                                // keyed by the variant id is what makes the
+                                // lookup variant-accurate.
+                                model_enum: text("model"),
+                                api_provider: text("apiProvider"),
+                                model_provider: text("modelProvider"),
+                                display_name: text("displayName"),
+                            },
+                        );
+                    }
+                    usage.model_availability = Some(models_map);
+                }
+            } else {
+                usage.model_availability = previous_availability.clone();
+            }
+        }
+        _ => {
+            // Transient fetch failure: retain last good snapshot
+            usage.model_availability = previous_availability.clone();
+        }
+    }
+
+    let availability_changed = usage.model_availability != previous_availability;
+    usage.refreshed_at_unix = Some(now_unix());
+    usage.refresh_status = Some("ok".to_string());
+    usage.last_refresh_error = None;
+    member.set_usage(usage);
+
+    if availability_changed {
+        state.runtime.trigger_coalesced_refresh().map_err(|error| {
+            QuotaError::Upstream(format!("model catalog publication failed: {error}"))
+        })?;
+    }
+    Ok(())
+}
+
+async fn refresh_codex_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    let token = member.access_token();
+    if token.is_empty() {
+        return Err(QuotaError::Unauthorized);
+    }
+    let account_id = codex_account_id(member);
+
+    let usage_url = member
+        .upstream_override
+        .as_deref()
+        .map(|base| format!("{}/backend-api/wham/usage", base.trim_end_matches('/')))
+        .unwrap_or_else(|| CODEX_USAGE_URL.to_string());
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let mut req = client
+        .get(usage_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/json")
+        .header("User-Agent", CODEX_USER_AGENT)
+        .timeout(Duration::from_secs(20));
+    if !account_id.is_empty() {
+        req = req.header("ChatGPT-Account-Id", &account_id);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    let status = resp.status();
+    if let Some(error) = codex_usage_status_error(status) {
+        return Err(error);
+    }
+    if !status.is_success() {
+        return Err(QuotaError::Upstream(format!("usage http {status}")));
+    }
+    let parsed: WhamUsage = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    let now = now_unix();
+    let mut usage = parsed.into_account_usage(now);
+    usage.refreshed_at_unix = Some(now);
+    usage.refresh_status = Some("ok".to_string());
+    usage.last_refresh_error = None;
+    if usage.reset_credits_available.unwrap_or(0) > 0 {
+        // Enrichment only: an account with credits still has a valid quota
+        // snapshot when the expiry endpoint is unreachable, so a failure here
+        // costs the per-credit detail and nothing else.
+        usage.reset_credits = fetch_codex_reset_credits(state, member, &token, &account_id, now)
+            .await
+            .unwrap_or_default();
+    }
+    member.set_usage(usage);
+    if member.release_codex_cooldown_if_quota_free(now) {
+        tracing::info!(account = %member.id, "codex quota available again; cooldown lifted");
+    }
+    Ok(())
+}
+
+fn codex_usage_status_error(status: reqwest::StatusCode) -> Option<QuotaError> {
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            Some(QuotaError::Unauthorized)
+        }
+        reqwest::StatusCode::TOO_MANY_REQUESTS => Some(QuotaError::RateLimited),
+        _ => None,
+    }
+}
+
+/// Read each banked reset credit's grant and expiry.
+///
+/// `wham/usage` carries only the count, and a credit lapses ~30 days after it
+/// is granted, so the expiry is the difference between "you have 2 resets" and
+/// "use one this week or lose it".
+async fn fetch_codex_reset_credits(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    token: &str,
+    account_id: &str,
+    now_unix: i64,
+) -> Result<Vec<ResetCredit>, QuotaError> {
+    let url = member
+        .upstream_override
+        .as_deref()
+        .map(|base| {
+            format!(
+                "{}/backend-api/wham/rate-limit-reset-credits",
+                base.trim_end_matches('/')
+            )
+        })
+        .unwrap_or_else(|| CODEX_RESET_CREDITS_URL.to_string());
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let mut req = client
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/json")
+        .header("User-Agent", CODEX_USER_AGENT)
+        .timeout(Duration::from_secs(20));
+    if !account_id.is_empty() {
+        req = req.header("ChatGPT-Account-Id", account_id);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(QuotaError::Upstream(format!(
+            "reset credits http {}",
+            resp.status()
+        )));
+    }
+    let parsed: WhamResetCreditList = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    Ok(parsed.into_available(now_unix))
+}
+
+async fn try_consume_reset_credit(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    redeem_id: &str,
+) -> Result<(reqwest::StatusCode, String), QuotaError> {
+    let token = member.access_token();
+    if token.is_empty() {
+        return Err(QuotaError::Unauthorized);
+    }
+    let account_id = codex_account_id(member);
+    let reset_url = member
+        .upstream_override
+        .as_deref()
+        .map(|base| {
+            format!(
+                "{}/backend-api/wham/rate-limit-reset-credits/consume",
+                base.trim_end_matches('/')
+            )
+        })
+        .unwrap_or_else(|| CODEX_RESET_URL.to_string());
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let mut req = client
+        .post(reset_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .header("User-Agent", CODEX_USER_AGENT)
+        .timeout(Duration::from_secs(20));
+    if !account_id.is_empty() {
+        req = req.header("Chatgpt-Account-Id", &account_id);
+    }
+    let resp = req
+        .json(&serde_json::json!({ "redeem_request_id": redeem_id }))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Network(e.to_string()))?;
+    let status = resp.status();
+    let body = if status.is_success() {
+        String::new()
+    } else {
+        resp.text().await.unwrap_or_default()
+    };
+    Ok((status, body))
+}
+
+fn reset_upstream_error(status: reqwest::StatusCode, body: &str) -> QuotaError {
+    let snippet: String = body.trim().chars().take(200).collect();
+    QuotaError::Upstream(if snippet.is_empty() {
+        format!("reset http {status}")
+    } else {
+        format!("reset http {status}: {snippet}")
+    })
+}
+
+/// Spend one reset credit to force-clear the account's 5h window.
+pub async fn consume_reset_credit(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    match member.kind() {
+        ProviderKind::Codex => consume_codex_reset_credit(state, member).await,
+        ProviderKind::Claude => consume_claude_reset_credit(state, member).await,
+        _ => Err(QuotaError::Unsupported),
+    }
+}
+
+async fn consume_codex_reset_credit(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    if member.usage_snapshot().reset_credits_available == Some(0) {
+        return Err(QuotaError::NoCredit);
+    }
+    if member.access_token().is_empty() {
+        return Err(QuotaError::Unauthorized);
+    }
+    if state.auth_refresh_enabled && member.is_expired(now_unix()) {
+        state
+            .refresh_member(member, None)
+            .await
+            .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
+    }
+
+    let redeem_id = uuid_v4();
+    let used_token = member.access_token();
+    let (status, body) = try_consume_reset_credit(state, member, &redeem_id).await?;
+    match reset_attempt_policy(status, false, &body) {
+        ResetAttemptPolicy::Success => {}
+        ResetAttemptPolicy::RefreshAndRetry if state.auth_refresh_enabled => {
+            state
+                .refresh_member(member, Some(&used_token))
+                .await
+                .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
+            let retry_id = retain_redeem_request_id(&redeem_id, &uuid_v4());
+            let (retry_status, retry_body) =
+                try_consume_reset_credit(state, member, &retry_id).await?;
+            match reset_attempt_policy(retry_status, true, &retry_body) {
+                ResetAttemptPolicy::Success => {}
+                ResetAttemptPolicy::Unauthorized | ResetAttemptPolicy::RefreshAndRetry => {
+                    return Err(QuotaError::Unauthorized)
+                }
+                ResetAttemptPolicy::NoCredit => return Err(QuotaError::NoCredit),
+                ResetAttemptPolicy::RateLimited => return Err(QuotaError::RateLimited),
+                ResetAttemptPolicy::Upstream => {
+                    return Err(reset_upstream_error(retry_status, &retry_body))
+                }
+            }
+        }
+        ResetAttemptPolicy::RefreshAndRetry | ResetAttemptPolicy::Unauthorized => {
+            return Err(QuotaError::Unauthorized)
+        }
+        ResetAttemptPolicy::NoCredit => return Err(QuotaError::NoCredit),
+        ResetAttemptPolicy::RateLimited => return Err(QuotaError::RateLimited),
+        ResetAttemptPolicy::Upstream => return Err(reset_upstream_error(status, &body)),
+    }
+    let _ = refresh_account_usage(state, member).await;
+    Ok(())
+}
+
+/// Spend one of Anthropic's own reset grants ("cedar_ember") on a Claude
+/// OAuth account.
+///
+/// The offer is read fresh instead of from the cached usage snapshot: a grant
+/// id that was already spent must never be presented again, and the snapshot
+/// carries only expiries. Both the organization uuid and the grant id come
+/// from Anthropic, so nothing is inferred from the local auth file.
+async fn consume_claude_reset_credit(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    // Resets are an Anthropic OAuth grant. A relay account carries a static
+    // key and no token pair, so there is nothing to spend and nothing to ask.
+    if member.relay_api_key().is_some() || member.access_token().is_empty() {
+        return Err(QuotaError::Unsupported);
+    }
+    if member.usage_snapshot().reset_credits_available == Some(0) {
+        return Err(QuotaError::NoCredit);
+    }
+    if state.auth_refresh_enabled && member.is_expired(now_unix()) {
+        state
+            .refresh_member(member, None)
+            .await
+            .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
+    }
+    let used_token = member.access_token();
+    match claim_claude_reset_grant(state, member).await {
+        Err(QuotaError::Unauthorized) if state.auth_refresh_enabled => {
+            state
+                .refresh_member(member, Some(&used_token))
+                .await
+                .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
+            claim_claude_reset_grant(state, member).await?;
+        }
+        other => other?,
+    }
+    let _ = refresh_account_usage(state, member).await;
+    Ok(())
+}
+
+/// One claim attempt: resolve the org, pick a spendable grant, post it.
+///
+/// A retry after a token refresh repeats this whole read, so the grant chosen
+/// is always the one Anthropic currently reports as next.
+async fn claim_claude_reset_grant(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    let organization = claude_organization_uuid(state, member).await?;
+    let offer = claude_reset_offer(state, member).await?;
+    let grant_id = select_claude_grant(&offer).ok_or(QuotaError::NoCredit)?;
+    let request_id = uuid_v4();
+    let (code, body) =
+        try_claim_claude_reset(state, member, &organization, &grant_id, &request_id).await?;
+    match claude_claim_outcome(code, &body) {
+        ResetAttemptPolicy::Success => Ok(()),
+        ResetAttemptPolicy::RefreshAndRetry | ResetAttemptPolicy::Unauthorized => {
+            Err(QuotaError::Unauthorized)
+        }
+        ResetAttemptPolicy::NoCredit => Err(QuotaError::NoCredit),
+        ResetAttemptPolicy::RateLimited => Err(QuotaError::RateLimited),
+        ResetAttemptPolicy::Upstream => Err(claude_claim_rejection(code, &body)),
+    }
+}
+
+/// \`GET /api/oauth/profile\` -> \`organization.uuid\`.
+///
+/// The claim is posted per organization and the auth file stores only the
+/// account id, so this is the sole authoritative source.
+async fn claude_organization_uuid(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<String, QuotaError> {
+    let token = member.access_token();
+    let base = claude_api_base(member);
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let resp = client
+        .get(format!("{base}{CLAUDE_PROFILE_PATH}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", CLAUDE_OAUTH_BETA)
+        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("x-app", "cli")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Network(e.to_string()))?;
+    match resp.status() {
+        status if status.is_success() => {}
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            return Err(QuotaError::Unauthorized)
+        }
+        status => {
+            return Err(QuotaError::Upstream(format!(
+                "claude profile http {status}"
+            )))
+        }
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(format!("claude profile unreadable: {e}")))?;
+    body.get("organization")
+        .and_then(|org| org.get("uuid"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|uuid| !uuid.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| QuotaError::Upstream("claude profile carried no organization uuid".into()))
+}
+
+/// The account's current reset offer, read with the CLI profile so the block
+/// is actually populated.
+async fn claude_reset_offer(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<CedarEmberStatus, QuotaError> {
+    let token = member.access_token();
+    let base = claude_api_base(member);
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let resp = client
+        .get(format!("{base}{CLAUDE_USAGE_PATH}?cedar_ember=1"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", CLAUDE_OAUTH_BETA)
+        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("x-app", "cli")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Network(e.to_string()))?;
+    match resp.status() {
+        status if status.is_success() => {}
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            return Err(QuotaError::Unauthorized)
+        }
+        status => return Err(QuotaError::Upstream(format!("claude usage http {status}"))),
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| QuotaError::Upstream(format!("claude usage unreadable: {e}")))?;
+    parse_cedar_ember_status(&body)
+        .ok_or_else(|| QuotaError::Upstream("claude reset offer missing".into()))
+}
+
+/// The grant to spend: the one Anthropic names as next, else any that still
+/// has uses left. Paused grants are never claimed.
+pub fn select_claude_grant(status: &CedarEmberStatus) -> Option<String> {
+    if status.eligible != Some(true) {
+        return None;
+    }
+    let spendable =
+        |grant: &&CedarEmberGrant| grant.paused != Some(true) && grant.resets_left.unwrap_or(0) > 0;
+    if let Some(id) = status.next_grant_id.as_deref() {
+        if status
+            .grants
+            .iter()
+            .filter(spendable)
+            .any(|grant| grant.id.as_deref() == Some(id))
+        {
+            return Some(id.to_string());
+        }
+    }
+    status
+        .grants
+        .iter()
+        .filter(spendable)
+        .filter_map(|grant| grant.id.clone())
+        .next()
+}
+
+/// Anthropic rejects a malformed id outright, so the claim is validated here
+/// instead of spending a request the upstream will refuse.
+pub fn claude_grant_id_is_well_formed(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+async fn try_claim_claude_reset(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    organization: &str,
+    grant_id: &str,
+    request_id: &str,
+) -> Result<(reqwest::StatusCode, String), QuotaError> {
+    if !claude_grant_id_is_well_formed(grant_id) {
+        return Err(QuotaError::NoCredit);
+    }
+    let token = member.access_token();
+    let base = claude_api_base(member);
+    let client = state.try_client_for_member(member).map_err(|error| {
+        QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+    })?;
+    let resp = client
+        .post(format!(
+            "{base}{CLAUDE_RESET_PATH}/{organization}/reset_rate_limits"
+        ))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", CLAUDE_OAUTH_BETA)
+        .header("Content-Type", "application/json")
+        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("x-app", "cli")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(25))
+        .json(&serde_json::json!({
+            "program": CLAUDE_RESET_PROGRAM,
+            "grant_id": grant_id,
+            "request_id": request_id,
+        }))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Network(e.to_string()))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Classify a claim response.
+///
+/// The verb answers 200 with a \`result\` verdict even when nothing was spent, so
+/// a plain success check would report a reset that never happened.
+pub fn claude_claim_outcome(status: reqwest::StatusCode, body: &str) -> ResetAttemptPolicy {
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return ResetAttemptPolicy::Unauthorized;
+    }
+    // A throttle says nothing about how many grants are left, so it must not be
+    // folded into `NoCredit` (which becomes a 409 "no resets" answer).
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return ResetAttemptPolicy::RateLimited;
+    }
+    let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    match parsed
+        .as_ref()
+        .and_then(|v| v.get("result"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+    {
+        "reset" => ResetAttemptPolicy::Success,
+        "already_used" | "cooldown" => ResetAttemptPolicy::NoCredit,
+        _ => ResetAttemptPolicy::Upstream,
+    }
+}
+
+fn claude_claim_rejection(status: reqwest::StatusCode, body: &str) -> QuotaError {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let result = parsed
+        .get("result")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("error");
+    let reason = parsed
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    QuotaError::Rejected(if reason.is_empty() {
+        format!("claude reset refused: {result} (http {status})")
+    } else {
+        format!("claude reset refused: {result}: {reason} (http {status})")
+    })
+}
+
+pub fn reset_error_status(error: &QuotaError) -> reqwest::StatusCode {
+    match error {
+        QuotaError::Unsupported => reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        QuotaError::Unauthorized => reqwest::StatusCode::UNAUTHORIZED,
+        QuotaError::NoCredit | QuotaError::Rejected(_) => reqwest::StatusCode::CONFLICT,
+        QuotaError::RateLimited => reqwest::StatusCode::TOO_MANY_REQUESTS,
+        QuotaError::Network(_) | QuotaError::Upstream(_) => reqwest::StatusCode::BAD_GATEWAY,
+    }
+}
+
+fn uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    getrandom(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+fn getrandom(buf: &mut [u8]) {
+    // Nanosecond-seeded xorshift: the redeem id only needs to be unique per
+    // request, not cryptographically strong.
+    let mut s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E3779B97F4A7C15)
+        | 1;
+    for byte in buf.iter_mut() {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        *byte = (s >> 24) as u8;
+    }
+}
+
+pub async fn refresh_all_usage(state: &Arc<AppState>) {
+    let mut tasks = Vec::new();
+    for m in state.pool.load().members.clone() {
+        let state = Arc::clone(state);
+        tasks.push(tokio::spawn(async move {
+            // Logged rather than discarded: a silently failing quota poll is
+            // indistinguishable from a provider that reports no quota.
+            let result = refresh_account_usage(&state, &m).await;
+            // The same account failing the same way every poll is one
+            // condition, not one event per cycle. Only a change of outcome is
+            // logged, so a transient provider gap cannot bury the log and a
+            // recovery is still visible.
+            let fingerprint = match &result {
+                Ok(()) | Err(QuotaError::Unsupported) => String::new(),
+                Err(e) => format!("{}: {e}", m.kind().as_str()),
+            };
+            let previous = state
+                .quota_poll_failures
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(m.id.clone(), fingerprint.clone());
+            if let Err(e) = &result {
+                if previous.as_deref() != Some(fingerprint.as_str()) {
+                    tracing::warn!(
+                        account = %m.id,
+                        provider = ?m.kind(),
+                        error = %e,
+                        "quota refresh failed"
+                    );
+                }
+            } else if previous.is_some_and(|p| !p.is_empty()) {
+                tracing::info!(account = %m.id, provider = ?m.kind(), "quota refresh recovered");
+            }
+        }));
+    }
+    for t in tasks {
+        let _ = t.await;
+    }
+    // Persist the settled snapshots so the next gateway restart restores the
+    // console cards immediately instead of waiting for the first poll cycle.
+    let mut snapshots = std::collections::BTreeMap::new();
+    for m in state.pool.load().members.iter() {
+        snapshots.insert(m.id.clone(), m.usage_snapshot());
+    }
+    state.usage_state.save(&snapshots, now_unix());
+}
+
+/// Owns the usage poller task so shutdown cancels it instead of detaching it.
+pub struct UsagePollerHandle {
+    stop: Arc<tokio::sync::Notify>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl UsagePollerHandle {
+    /// Signals the loop to stop, then aborts the task and awaits the join under
+    /// a bounded wait. `abort` is what actually cancels an in-flight refresh;
+    /// the timeout only bounds the await, so a shutdown during a long upstream
+    /// poll never holds the process open.
+    pub async fn shutdown(self) {
+        self.stop.notify_one();
+        self.join.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.join).await;
+    }
+}
+
+pub fn spawn_usage_poller(state: Arc<AppState>, every: Duration) -> UsagePollerHandle {
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stop_signal = Arc::clone(&stop);
+    let join = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = stop_signal.notified() => break,
+            }
+            // While Home coordinates this node it owns credential state and
+            // quota (Task 32), so local accounts are not polled upstream. A
+            // configured Home client counts even before its first sync, so the
+            // immediate first tick does not race the initial Home handshake.
+            if crate::home::get_active_home_client().is_some_and(|home| home.enabled()) {
+                continue;
+            }
+            // The refresh itself is cancellable: a shutdown during a long poll
+            // must not hold the process open for the whole upstream timeout.
+            tokio::select! {
+                _ = refresh_all_usage(&state) => {}
+                _ = stop_signal.notified() => break,
+            }
+        }
+    });
+    UsagePollerHandle { stop, join }
+}
+
+/// Publishes the live-id allowlist into the poll-backoff store and drops the
+/// deadlines of accounts that left the pool, both under the store's own guard.
+/// This is the backoff store's membership activation point: from here on a late
+/// poll for a deleted account is refused instead of recreating its entry.
+pub fn retain_poll_backoff(state: &AppState, active: &BTreeSet<String>) -> usize {
+    state.usage_poll_backoff.retain_accounts(active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_quota_reset_restores_only_the_due_model() {
+        use crate::account::{AccountMember, GenericAccount, ProviderAccount};
+        use mahoquot_types::{Health, PoolMember};
+
+        let member = AccountMember::for_test(ProviderAccount::Generic(GenericAccount {
+            identity_slug: "quota-reset".into(),
+            provider: "claude".into(),
+            adapter: "anthropic".into(),
+            models: vec!["claude-sonnet-4-6".into(), "claude-haiku-4-5".into()],
+            ..Default::default()
+        }));
+        let affected = "claude-sonnet-4-6";
+        let other = "claude-haiku-4-5";
+        let now = 1_000_000;
+        let reset = now + 60_000;
+        assert!(member.group_available(affected, now));
+        member.set_model_cooldown(affected, reset);
+        assert!(!member.group_available(affected, now));
+        assert!(!member.group_available(affected, reset - 1));
+        assert!(member.group_available(other, reset - 1));
+        assert_eq!(member.earliest_group_cooldown_ms(now), Some(reset));
+        assert!(member.group_available(affected, reset));
+        assert!(member.group_available(affected, reset + 1));
+        assert_eq!(member.earliest_group_cooldown_ms(reset), None);
+        assert_eq!(member.health(), Health::Available);
+
+        // Expiration is model-specific, not an account-wide clear operation.
+        member.set_model_cooldown(other, reset + 60_000);
+        assert!(member.group_available(affected, reset));
+        assert!(!member.group_available(other, reset));
+        assert_eq!(
+            member.earliest_group_cooldown_ms(reset),
+            Some(reset + 60_000)
+        );
+    }
+
+    #[test]
+    fn redeem_ids_are_v4_shaped_and_unique() {
+        let a = uuid_v4();
+        let b = uuid_v4();
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.as_bytes()[14], b'4');
+        assert!(matches!(a.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn codex_usage_429_is_rate_limited() {
+        assert!(matches!(
+            codex_usage_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS),
+            Some(QuotaError::RateLimited)
+        ));
+    }
+
+    #[test]
+    fn rejected_usage_keeps_the_provider_reason() {
+        // xAI blocks an out-of-credit account with 403; the reason, not a
+        // generic credential failure, is what the operator has to act on.
+        let error = rejected_usage_error(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"code":"personal-team-blocked:spending-limit","error":"You have run out of credits"}"#,
+        );
+        assert_eq!(
+            error.to_string(),
+            "credentials rejected (403 Forbidden): You have run out of credits"
+        );
+        let nested = rejected_usage_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"token revoked"}}"#,
+        );
+        assert_eq!(
+            nested.to_string(),
+            "credentials rejected (401 Unauthorized): token revoked"
+        );
+        assert_eq!(
+            rejected_usage_error(reqwest::StatusCode::UNAUTHORIZED, "  "),
+            QuotaError::Unauthorized
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_consumer_does_not_dial_direct_after_proxy_build_failure() {
+        struct TempAuthDir(std::path::PathBuf);
+        impl Drop for TempAuthDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // Ephemeral, not a fixed fixture port: a hardcoded port makes two
+        // concurrent runs of this binary fail with AddrInUse instead of
+        // exercising the proxy-failure path this test is about.
+        let upstream = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("mock upstream bind");
+        let upstream_port = upstream.local_addr().expect("mock upstream addr").port();
+        let upstream_url = format!("http://127.0.0.1:{upstream_port}");
+        let dir = std::env::temp_dir().join(format!("mahoquot-quota-proxy-{}", uuid_v4()));
+        std::fs::create_dir_all(&dir).expect("create auth dir");
+        let _auth_dir = TempAuthDir(dir.clone());
+        let credential = serde_json::json!({
+            "type": "generic",
+            "identity_slug": "inferx-proxy-failure",
+            "provider": "inferx",
+            "label": "InferX",
+            "adapter": "openai-chat",
+            "base_url": upstream_url,
+            "upstream_override": upstream_url,
+            "api_key": "fixture-key",
+            "models": ["inferx/test"],
+            "proxy_url": "ftp://invalid-proxy",
+        });
+        std::fs::write(
+            dir.join("generic-inferx.json"),
+            serde_json::to_vec(&credential).expect("serialize credential"),
+        )
+        .expect("write credential");
+        let config = crate::config::GatewayConfig {
+            auth_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            ..crate::config::GatewayConfig::default()
+        };
+        let state = Arc::new(AppState::new(&config).expect("state"));
+        let member = state.pool.load_full().members[0].clone();
+
+        match tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = refresh_account_usage(&state, &member) => {
+                    assert!(matches!(result, Err(QuotaError::Upstream(message)) if message.starts_with("proxy client construction failed:")));
+                }
+                accepted = upstream.accept() => {
+                    let _ = accepted.expect("mock upstream accept");
+                    panic!("quota consumer must not bypass the invalid proxy and dial direct");
+                }
+            }
+        }).await {
+            Ok(()) => {}
+            Err(_) => panic!("quota consumer did not finish within its test deadline"),
+        }
+    }
+
+    #[test]
+    fn upstream_snippets_cut_on_char_boundaries() {
+        // An upstream error body is arbitrary UTF-8. Slicing it at a raw byte
+        // offset panics when a multi-byte character straddles the cut, and the
+        // quota poller swallows the JoinError, so every later poll re-panics.
+        // 3 bytes each, so byte 160 lands inside a character (240 does not:
+        // it is a multiple of 3, which is exactly why the fixture must be
+        // checked rather than assumed).
+        let multibyte = "\u{20ac}".repeat(200);
+        assert!(!multibyte.is_char_boundary(160));
+        for limit in [160usize, 241] {
+            let cut = snippet(&multibyte, limit);
+            assert!(cut.len() <= limit, "snippet exceeded its limit");
+            assert!(multibyte.starts_with(cut), "snippet is not a prefix");
+        }
+        assert_eq!(snippet("short", 160), "short");
+        assert_eq!(snippet("", 160), "");
+    }
+
+    #[test]
+    fn usage_poll_backoff_gates_by_unix_time() {
+        assert!(poll_allowed(100, None));
+        assert!(poll_allowed(900, Some(900)));
+        assert!(!poll_allowed(899, Some(900)));
+    }
+
+    #[test]
+    fn relay_usage_polling_filters_on_the_target_api_not_the_key() {
+        // then only nekos/ccapi relay targets unlock the usage/self path,
+        // regardless of what the key material looks like
+        assert_eq!(
+            relay_usage_target(
+                Some("sk-clb-anything".into()),
+                Some("https://claude.nekos.me")
+            )
+            .as_deref(),
+            Some("sk-clb-anything")
+        );
+        assert!(
+            relay_usage_target(Some("k1".into()), Some("https://api.ccapi.example.com")).is_some()
+        );
+        // a generic API target never unlocks, whatever the key prefix
+        assert_eq!(
+            relay_usage_target(
+                Some("nekos-prefixed-key".into()),
+                Some("https://api.anthropic.com")
+            ),
+            None
+        );
+        // no target API or no static key means no polling either
+        assert_eq!(relay_usage_target(Some("k".into()), None), None);
+        assert_eq!(
+            relay_usage_target(None, Some("https://claude.nekos.me")),
+            None
+        );
+    }
+
+    #[test]
+    fn relay_usage_bases_fall_back_to_the_host_that_serves_usage_self() {
+        // given a ccapi-registered account with no pinned usage front door:
+        // ccapi answers 404 on /v1/usage/self, so the known nekos front door
+        // has to be tried before the poll can be called a failure
+        assert_eq!(
+            relay_usage_bases(None, Some("https://ccapi.labs.mengmota.com/anthropic")),
+            vec![
+                "https://ccapi.labs.mengmota.com/anthropic".to_string(),
+                RELAY_USAGE_FALLBACK_BASE.to_string(),
+            ]
+        );
+        // a pinned usage override keeps first place
+        assert_eq!(
+            relay_usage_bases(
+                Some("https://claude.nekos.me"),
+                Some("https://ccapi.labs.mengmota.com/anthropic")
+            ),
+            vec![
+                "https://claude.nekos.me".to_string(),
+                "https://ccapi.labs.mengmota.com/anthropic".to_string(),
+            ]
+        );
+        // a nekos-targeted account never repeats the same host twice
+        assert_eq!(
+            relay_usage_bases(None, Some("https://claude.nekos.me/")),
+            vec!["https://claude.nekos.me".to_string()]
+        );
+        // no configured base still leaves the known front door to try
+        assert_eq!(
+            relay_usage_bases(None, None),
+            vec![RELAY_USAGE_FALLBACK_BASE.to_string()]
+        );
+    }
+
+    fn temp_poller_state() -> (Arc<AppState>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mahoquot-quota-poller-{}", uuid_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let config = crate::config::GatewayConfig {
+            auth_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            ..crate::config::GatewayConfig::default()
+        };
+        let state = Arc::new(AppState::new(&config).expect("state"));
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn usage_poller_shutdown_stops_the_worker() {
+        let (state, dir) = temp_poller_state();
+        let handle = spawn_usage_poller(state, Duration::from_secs(3600));
+        tokio::time::timeout(Duration::from_secs(10), handle.shutdown())
+            .await
+            .expect("shutdown must complete");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn usage_poller_shutdown_aborts_a_worker_that_never_yields() {
+        // The worker is parked forever; abort (not a bare await) is what makes
+        // shutdown return, so a stuck upstream poll cannot block teardown.
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let join = tokio::spawn(async { futures::future::pending::<()>().await });
+        let handle = UsagePollerHandle { stop, join };
+        tokio::time::timeout(Duration::from_secs(10), handle.shutdown())
+            .await
+            .expect("a pending worker must be aborted, not awaited forever");
+    }
+
+    #[test]
+    fn usage_poll_backoff_rejects_a_late_write_for_a_removed_account() {
+        let mut backoff = UsagePollBackoff::default();
+        // Before activation a standalone store accepts every write.
+        assert!(backoff.set("acc", 9_999));
+        assert_eq!(backoff.get("acc"), Some(9_999));
+
+        let active: BTreeSet<String> = ["other".to_string()].into_iter().collect();
+        assert_eq!(backoff.retain_accounts(&active), 1);
+        assert_eq!(backoff.get("acc"), None);
+
+        // A poll that was in flight when the account was deleted must not
+        // recreate its backoff entry.
+        assert!(!backoff.set("acc", 9_999));
+        assert_eq!(backoff.get("acc"), None);
+        assert!(backoff.tracked_accounts().is_empty());
+
+        // A live account is still accepted, and a success clears the entry.
+        assert!(backoff.set("other", 1_000));
+        assert_eq!(backoff.get("other"), Some(1_000));
+        backoff.clear("other");
+        assert_eq!(backoff.get("other"), None);
+        backoff.retain_accounts(&["acc".to_string()].into_iter().collect());
+        assert!(backoff.set("acc", 1));
+    }
+
+    #[test]
+    fn retain_poll_backoff_gates_later_writes_through_the_state_field() {
+        let (state, dir) = temp_poller_state();
+        let active: BTreeSet<String> = ["live".to_string()].into_iter().collect();
+        assert_eq!(retain_poll_backoff(&state, &active), 0);
+
+        assert!(set_poll_backoff(&state, "live", 5));
+        assert!(
+            !set_poll_backoff(&state, "gone", 5),
+            "a late poll for a removed account must be refused"
+        );
+        assert_eq!(poll_backoff_until(&state, "live"), Some(5));
+        assert_eq!(poll_backoff_until(&state, "gone"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn retain_poll_backoff_drops_removed_accounts() {
+        let (state, dir) = temp_poller_state();
+        retain_poll_backoff(
+            &state,
+            &["gone".to_string(), "live".to_string()]
+                .into_iter()
+                .collect(),
+        );
+        assert!(set_poll_backoff(&state, "gone", 9_999));
+        assert!(set_poll_backoff(&state, "live", 9_999));
+
+        let active: std::collections::BTreeSet<String> = ["live".to_string()].into_iter().collect();
+        assert_eq!(retain_poll_backoff(&state, &active), 1);
+        assert_eq!(poll_backoff_until(&state, "gone"), None);
+        assert_eq!(poll_backoff_until(&state, "live"), Some(9_999));
+        assert!(
+            !set_poll_backoff(&state, "gone", 4_200),
+            "the pruned deadline must not be recreated by a late poll"
+        );
+        assert_eq!(poll_backoff_until(&state, "gone"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn xai_credential_rejection_is_retried_as_a_refresh_not_a_permanent_block() {
+        assert!(credential_rejection(&QuotaError::Unauthorized));
+        assert!(credential_rejection(&QuotaError::Upstream(
+            "credentials rejected (401): Invalid or expired credentials".into()
+        )));
+        assert!(!credential_rejection(&QuotaError::Upstream(
+            "quota endpoint returned 500".into()
+        )));
+        assert!(!credential_rejection(&QuotaError::RateLimited));
+    }
+
+    #[test]
+    fn coding_plan_quota_url_follows_the_account_origin() {
+        assert_eq!(
+            coding_plan_quota_url(
+                "zhipu-bigmodel-coding",
+                "https://open.bigmodel.cn/api/coding/paas/v4"
+            )
+            .as_deref(),
+            Some("https://open.bigmodel.cn/api/monitor/usage/quota/limit")
+        );
+        assert_eq!(
+            coding_plan_quota_url("zai", "").as_deref(),
+            Some("https://api.z.ai/api/monitor/usage/quota/limit")
+        );
+        assert!(coding_plan_quota_url("openrouter", "https://openrouter.ai/api/v1").is_none());
+    }
+}
