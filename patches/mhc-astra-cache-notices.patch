@@ -1,0 +1,279 @@
+diff --git a/crates/builtins/maho-ext-builtin-loose/src/tps.rs b/crates/builtins/maho-ext-builtin-loose/src/tps.rs
+index fe00d524f..879432370 100644
+--- a/crates/builtins/maho-ext-builtin-loose/src/tps.rs
++++ b/crates/builtins/maho-ext-builtin-loose/src/tps.rs
+@@ -68,12 +68,22 @@ impl Timing {
+     pub fn finish_streamed_message(
+         &mut self,
+         monotonic_ms: f64,
++        stored_request_span_ms: Option<f64>,
+         output: f64,
+         reasoning: f64,
+         has_thinking_block: bool,
+         stop_reason: &str,
+     ) {
++        let observed_elapsed_ms = self
++            .active_start_ms
++            .map(|start| (monotonic_ms - start).max(0.0))
++            .unwrap_or(0.0);
+         self.finish_message(monotonic_ms);
++        if let Some(stored_request_span_ms) =
++            stored_request_span_ms.filter(|elapsed| elapsed.is_finite())
++        {
++            self.elapsed_ms += (stored_request_span_ms.max(0.0) - observed_elapsed_ms).max(0.0);
++        }
+         let hidden_reasoning = reasoning > 0.0 || (!self.thinking_streamed && has_thinking_block);
+         let start = if hidden_reasoning {
+             self.message_start_ms
+@@ -158,13 +168,22 @@ impl Timing {
+         };
+         Some(Notice {
+             text: format!(
+-                "{rate}Cache hit {:.1}%, {:.1}s",
+-                statistics.cache_hit_rate, statistics.elapsed_seconds
++                "{rate}Cache hit {}, {:.1}s request span",
++                format_cache_hit_rate(statistics.cache_hit_rate),
++                statistics.elapsed_seconds
+             ),
+             statistics,
+         })
+     }
+ }
++
++fn format_cache_hit_rate(rate: f64) -> String {
++    if rate < 100.0 && rate >= 99.95 {
++        "<100%".into()
++    } else {
++        format!("{rate:.1}%")
++    }
++}
+ pub struct Tps;
+ impl maho_ext_api::Extension for Tps {
+     fn register(&self, api: &mut maho_ext_api::ExtensionApi) {
+@@ -210,6 +229,9 @@ impl maho_ext_api::Extension for Tps {
+                                 message: AgentMessage::Llm(Message::Assistant(message)),
+                             } => timing.finish_streamed_message(
+                                 now,
++                                message.timing.as_ref().map(|timing| {
++                                    timing.ended_at.saturating_sub(timing.requested_at) as f64
++                                }),
+                                 message.usage.output as f64,
+                                 message.usage.reasoning.unwrap_or_default() as f64,
+                                 message.content.iter().any(|block| {
+@@ -270,7 +292,7 @@ mod tests {
+         timing.start_message(0.0);
+         timing.record_delta(100.0, "text_delta");
+         timing.record_delta(800.0, "text_delta");
+-        timing.finish_streamed_message(900.0, 70.0, 0.0, false, "stop");
++        timing.finish_streamed_message(900.0, None, 70.0, 0.0, false, "stop");
+         let notice = timing
+             .finish_turn_notice(
+                 1_000.0,
+@@ -290,7 +312,7 @@ mod tests {
+         timing.start_message(0.0);
+         timing.record_delta(100.0, "text_delta");
+         timing.record_delta(300.0, "text_delta");
+-        timing.finish_streamed_message(400.0, 70.0, 0.0, false, "stop");
++        timing.finish_streamed_message(400.0, None, 70.0, 0.0, false, "stop");
+         assert!(
+             !timing
+                 .finish_turn_notice(
+@@ -330,12 +352,32 @@ mod tests {
+         timing.start_message(0.0);
+         timing.record_delta(200.0, "text_delta");
+         timing.record_delta(400.0, "text_delta");
+-        timing.finish_streamed_message(500.0, 40.0, 10.0, false, "error");
++        timing.finish_streamed_message(500.0, None, 40.0, 10.0, false, "error");
+         assert_eq!(timing.streamed_output, 0.0);
+         timing.start_message(1_000.0);
+         timing.record_delta(1_500.0, "text_delta");
+         timing.record_delta(2_000.0, "text_delta");
+-        timing.finish_streamed_message(2_100.0, 50.0, 5.0, false, "stop");
++        timing.finish_streamed_message(2_100.0, None, 50.0, 5.0, false, "stop");
+         assert_eq!(timing.generation_ms, 1_000.0);
+     }
++    #[test]
++    fn uses_stored_multi_attempt_request_span_and_does_not_round_partial_hits_to_full() {
++        let mut timing = Timing::default();
++        timing.start_message(24_645.0);
++        timing.finish_streamed_message(24_645.0, Some(67_500.0), 1.0, 0.0, false, "stop");
++        let notice = timing
++            .finish_turn_notice(
++                24_645.0,
++                true,
++                true,
++                TurnUsage {
++                    input: 152.0,
++                    output: 1.0,
++                    cache_read: 372_992.0,
++                    cache_write: 0.0,
++                },
++            )
++            .expect("TUI notice");
++        assert_eq!(notice.text, "Cache hit <100%, 67.5s request span");
++    }
+ }
+diff --git a/crates/maho-core/src/cache_stats.rs b/crates/maho-core/src/cache_stats.rs
+index ead0ce70e..bbb4b0b04 100644
+--- a/crates/maho-core/src/cache_stats.rs
++++ b/crates/maho-core/src/cache_stats.rs
+@@ -10,6 +10,7 @@ pub struct CacheMiss {
+     pub missed_cost: f64,
+     pub idle_ms: f64,
+     pub model_changed: bool,
++    pub partial: bool,
+ }
+ 
+ #[derive(Debug, Clone, Copy, Default, PartialEq)]
+@@ -93,6 +94,7 @@ fn detect_miss(
+         missed_cost: missed_tokens * (paid_per_token - read_per_token).max(0.0),
+         idle_ms: (message.timestamp - previous.timestamp).max(0.0),
+         model_changed: format!("{}/{}", message.provider, message.model) != previous.model_key,
++        partial: usage.cache_read > 0.0,
+     })
+ }
+ 
+@@ -287,6 +289,28 @@ mod tests {
+         );
+     }
+     #[test]
++    fn distinguishes_partial_from_total_misses() {
++        let previous = vec![entry(message(0.0, 345_984.0, 27_160.0, "m", 60_000))];
++        let partial = detect_cache_miss(
++            &previous,
++            &message(27_160.0, 345_984.0, 0.0, "m", 120_000),
++            &prices,
++        )
++        .unwrap()
++        .unwrap();
++        assert!(partial.partial);
++        assert_eq!(partial.missed_tokens, 27_160.0);
++
++        let total = detect_cache_miss(
++            &previous,
++            &message(373_144.0, 0.0, 0.0, "m", 120_000),
++            &prices,
++        )
++        .unwrap()
++        .unwrap();
++        assert!(!total.partial);
++    }
++    #[test]
+     fn first_turn_is_not_a_miss() {
+         assert!(
+             detect_cache_miss(&[], &message(0.0, 0.0, 100_000.0, "m", 0), &prices)
+diff --git a/crates/maho-interactive/src/interactive_mode.rs b/crates/maho-interactive/src/interactive_mode.rs
+index e671e4b13..572aa1934 100644
+--- a/crates/maho-interactive/src/interactive_mode.rs
++++ b/crates/maho-interactive/src/interactive_mode.rs
+@@ -4798,37 +4798,15 @@ impl InteractiveMode {
+ 
+     /// senpi `addCacheMissNotice`.
+     fn add_cache_miss_notice(&mut self, miss: &maho_core::cache_stats::CacheMiss) {
+-        if miss.missed_tokens < 20_000.0 && miss.missed_cost < 0.1 {
++        let Some(notice) = cache_miss_notice_text(miss) else {
+             return;
+-        }
+-        let cost = if miss.missed_cost >= 0.01 {
+-            format!(" (~${:.2})", miss.missed_cost)
+-        } else {
+-            String::new()
+-        };
+-        let re_billed = format!(
+-            "{} tokens re-billed{cost}",
+-            crate::components::footer::format_tokens(miss.missed_tokens)
+-        );
+-        let label = if miss.model_changed {
+-            "Cache miss after model switch".to_owned()
+-        } else if miss.idle_ms >= maho_core::cache_stats::CACHE_TTL_MS as f64 {
+-            format!(
+-                "Cache miss after {}m idle",
+-                (miss.idle_ms / 60_000.0).round()
+-            )
+-        } else {
+-            "Cache miss".to_owned()
+         };
+         self.chat.add_component(Rc::new(RefCell::new(
+             maho_tui::components::spacer::Spacer::new(1),
+         )));
+         self.chat.add_component(Rc::new(RefCell::new(
+             maho_tui::components::text::Text::with_padding(
+-                self.theme.fg(
+-                    crate::theme::ThemeColor::Warning,
+-                    &format!("{label}: {re_billed}"),
+-                ),
++                self.theme.fg(crate::theme::ThemeColor::Warning, &notice),
+                 1,
+                 0,
+             ),
+@@ -14900,6 +14878,36 @@ impl InteractiveMode {
+     }
+ }
+ 
++fn cache_miss_notice_text(miss: &maho_core::cache_stats::CacheMiss) -> Option<String> {
++    if miss.missed_tokens < 20_000.0 && miss.missed_cost < 0.1 {
++        return None;
++    }
++    let cost = if miss.missed_cost >= 0.01 {
++        format!(" (estimated extra cost ~${:.2})", miss.missed_cost)
++    } else {
++        String::new()
++    };
++    let miss_kind = if miss.partial {
++        "Partial cache miss"
++    } else {
++        "Cache miss"
++    };
++    let label = if miss.model_changed {
++        format!("{miss_kind} after model switch")
++    } else if miss.idle_ms >= maho_core::cache_stats::CACHE_TTL_MS as f64 {
++        format!(
++            "{miss_kind} after {}m idle",
++            (miss.idle_ms / 60_000.0).round()
++        )
++    } else {
++        miss_kind.to_owned()
++    };
++    Some(format!(
++        "{label}: {} tokens not served from cache{cost}",
++        crate::components::footer::format_tokens(miss.missed_tokens)
++    ))
++}
++
+ impl crate::replay_assistant_tools::ReplayToolHost for InteractiveMode {
+     fn expanded(&self) -> bool {
+         self.tools_expanded
+@@ -16139,6 +16147,33 @@ mod tests {
+         assert!(service_tier_from_wire("bogus").is_none());
+     }
+ 
++    #[test]
++    fn cache_miss_notice_distinguishes_partial_misses_and_qualifies_cost() {
++        let partial = cache_miss_notice_text(&maho_core::cache_stats::CacheMiss {
++            missed_tokens: 27_160.0,
++            missed_cost: 0.08,
++            idle_ms: 60_000.0,
++            model_changed: false,
++            partial: true,
++        })
++        .expect("notice");
++        assert_eq!(
++            partial,
++            "Partial cache miss: 27K tokens not served from cache (estimated extra cost ~$0.08)"
++        );
++        assert!(!partial.contains("re-billed"));
++
++        let total = cache_miss_notice_text(&maho_core::cache_stats::CacheMiss {
++            missed_tokens: 373_144.0,
++            missed_cost: 0.0,
++            idle_ms: 60_000.0,
++            model_changed: false,
++            partial: false,
++        })
++        .expect("notice");
++        assert_eq!(total, "Cache miss: 373K tokens not served from cache");
++    }
++
+     #[test]
+     fn expandable_text_follows_its_render_closures() {
+         let mut expandable = ExpandableText::new(
