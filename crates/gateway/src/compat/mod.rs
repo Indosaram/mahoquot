@@ -201,6 +201,18 @@ fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
             return AnthropicPreamble::Served;
         };
         match value.get("type").and_then(Value::as_str) {
+            // A deterministic stop is this turn's answer even with no visible
+            // output: every account returns the same verdict, so failing over
+            // only burns the pool and hands the client a retryable 503 it
+            // will repeat forever. The renderers carry the reason downstream
+            // (`refusal` / `content_filter`, `max_tokens` / `length`).
+            Some("message_delta")
+                if value["delta"]["stop_reason"]
+                    .as_str()
+                    .is_some_and(anthropic_stop_is_final) =>
+            {
+                return AnthropicPreamble::Served
+            }
             Some("message_start")
             | Some("ping")
             | Some("message_delta")
@@ -254,6 +266,16 @@ fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
         }
     }
     AnthropicPreamble::Pending
+}
+
+/// Whether an Anthropic `stop_reason` settles the turn on its own.
+///
+/// `refusal` is a content verdict on the request, `max_tokens` a budget the
+/// request set, and `pause_turn` a resumable server-tool pause; none of them
+/// changes by walking the pool. Only a bare `end_turn` (or a missing reason)
+/// after thinking alone is the nondeterministic stall that failover cures.
+fn anthropic_stop_is_final(reason: &str) -> bool {
+    matches!(reason, "refusal" | "max_tokens" | "pause_turn")
 }
 
 /// Failure reason for an upstream message that finished with neither text nor
@@ -534,8 +556,13 @@ fn codex_frame_has_content(value: &Value) -> Option<bool> {
                     return Some(true);
                 }
             }
-            if choice.get("finish_reason").is_some_and(|r| !r.is_null()) {
-                return Some(false);
+            // A content verdict or token limit is deterministic for the
+            // request: it is this turn's answer, not an empty stall to fail
+            // over (that only turns a refusal into a retried 503).
+            match choice.get("finish_reason").and_then(Value::as_str) {
+                Some("content_filter" | "length") => return Some(true),
+                Some(_) => return Some(false),
+                None => {}
             }
         }
         return Some(false);
@@ -1975,6 +2002,50 @@ mod bounded_stream_tests {
         .expect("an empty finish must reach the failover path");
         assert!(reason.starts_with("unavailable: "), "{reason}");
         assert!(reason.contains("stop_reason=end_turn"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_deterministic_empty_stop_is_served_not_failed_over() {
+        for reason in ["refusal", "max_tokens", "pause_turn"] {
+            let delta = format!(
+                "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{reason}\"}},\"usage\":{{}}}}\n\n"
+            );
+            let stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            let (first, mut rest) = hold_anthropic_preamble(
+                Bytes::from_static(MESSAGE_START.as_bytes()),
+                chunks(&[&*Box::leak(delta.clone().into_boxed_str()), stop]),
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{reason} must reach the client, got {err}"));
+            assert_eq!(first, Bytes::from(format!("{MESSAGE_START}{delta}")));
+            assert_eq!(
+                rest.next().await.unwrap().unwrap(),
+                Bytes::from_static(stop.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn codex_content_filter_and_length_finishes_are_answers() {
+        for finish in ["content_filter", "length"] {
+            let buf = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]})
+            );
+            assert!(
+                matches!(classify_codex_preamble(buf.as_bytes()), CodexPreamble::Served),
+                "{finish} must be served"
+            );
+        }
+        let buf = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})
+        );
+        assert!(matches!(
+            classify_codex_preamble(buf.as_bytes()),
+            CodexPreamble::Empty
+        ));
     }
 
     #[tokio::test]
