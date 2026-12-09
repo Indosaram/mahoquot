@@ -1,0 +1,3 @@
+# Tests built on GatewayConfig::default() have no config path, so the
+# history store lands in the crate directory.
+/request-history.sqlite*

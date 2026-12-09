@@ -69,6 +69,11 @@ async fn upstream(
     ).into_response()
 }
 
+/// A model only the Ultra catalog reports. It must stay out of the embedded
+/// catalog: a catalog-known id is admitted to an undiscovered account by the
+/// catalog fallback, which is not what the inheritance test is about.
+const DISCOVERED_ONLY: &str = "claude-fixture-discovered-only";
+
 struct Fixture {
     dir: std::path::PathBuf,
     server: tokio::task::JoinHandle<()>,
@@ -100,6 +105,7 @@ impl Fixture {
                 "claude-opus-5-5-high",
                 "claude-sonnet-5-5-high",
                 "gemini-3-flash",
+                DISCOVERED_ONLY,
             ]),
         );
         let mut listener = None;
@@ -203,12 +209,12 @@ async fn undiscovered_accounts_do_not_inherit_another_accounts_new_models() {
     let fixture = Fixture::new().await;
     fixture.refresh("ultra").await;
     // When a new model is requested with Pro first in pool order.
-    let (status, body) = fixture.request("claude-opus-5-5-high").await;
+    let (status, body) = fixture.request(DISCOVERED_ONLY).await;
     // Then the uninitialized Pro account is skipped rather than probed.
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         *fixture.upstream.calls.lock().unwrap(),
-        vec![("ultra".into(), "claude-opus-5-5-high".into())]
+        vec![("ultra".into(), DISCOVERED_ONLY.into())]
     );
 }
 

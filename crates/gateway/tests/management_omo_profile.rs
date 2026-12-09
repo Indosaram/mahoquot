@@ -37,6 +37,22 @@ fn fixture(label: &str) -> Fixture {
     let dir = common::unique_temp_dir(&format!("omo-profile-{label}"));
     let auth_dir = dir.join("auth");
     std::fs::create_dir_all(&auth_dir).expect("auth dir");
+    // Derivation advertises only models some account can serve, so the pool
+    // needs one member for the catalog to project anything at all.
+    std::fs::write(
+        auth_dir.join("claude-omo-profile.json"),
+        serde_json::json!({
+            "type": "claude",
+            "access_token": "tok-omo-profile",
+            "refresh_token": "ref-omo-profile",
+            "email": "omo-profile@example.test",
+            "expired": "2030-01-01T00:00:00Z",
+            "identity_slug": "omo-profile",
+            "disabled": false
+        })
+        .to_string(),
+    )
+    .expect("account fixture");
     let config_path = dir.join("config.yaml");
     std::fs::write(
         &config_path,
