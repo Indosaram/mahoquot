@@ -1,0 +1,49 @@
+POST /v1/chat/completions HTTP/1.1
+Host: 127.0.0.1:18872
+Content-Type: application/json
+
+{
+  "model": "claude-sonnet-4-6",
+  "messages": [
+    {
+      "role": "user",
+      "content": "fixture"
+    }
+  ]
+}
+
+HTTP/1.1 200 OK
+content-type: application/json
+access-control-allow-origin: *
+access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+access-control-allow-headers: Authorization, Content-Type
+content-length: 332
+date: Mon, 07 Dec 2026 14:10:42 GMT
+
+{"id":"chatcmpl-ag_fixture","object":"chat.completion","created":1796652642,"model":"claude-sonnet-4-6","choices":[{"index":0,"message":{"role":"assistant","content":"antigravity fixture"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"completion_tokens_details":{"reasoning_tokens":0}}}
+
+---
+
+POST /v1/chat/completions HTTP/1.1
+Host: 127.0.0.1:18872
+Content-Type: application/json
+
+{
+  "model": "unknown-fixture-model",
+  "messages": [
+    {
+      "role": "user",
+      "content": "fixture"
+    }
+  ]
+}
+
+HTTP/1.1 400 Bad Request
+content-type: application/json
+access-control-allow-origin: *
+access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+access-control-allow-headers: Authorization, Content-Type
+content-length: 144
+date: Mon, 07 Dec 2026 14:10:42 GMT
+
+{"error":{"message":"unknown provider for model unknown-fixture-model","type":"invalid_request_error","code":"model_not_found","param":"model"}}
