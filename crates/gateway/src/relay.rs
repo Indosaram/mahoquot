@@ -1422,6 +1422,7 @@ fn resolve_target(
     session_affinity: Option<&str>,
     state: &AppState,
     client_headers: &HeaderMap,
+    refusal_nudge: bool,
 ) -> Result<UpstreamTarget, String> {
     // Generic accounts keep the host on base_url. upstream_override is only a
     // redirect; ignoring base_url posts xAI chat at a relative path and never
@@ -1451,6 +1452,9 @@ fn resolve_target(
                 })?;
             compat::claude::openai_to_anthropic(&openai)?
         };
+        if refusal_nudge {
+            compat::claude::append_refusal_nudge(&mut anthropic_val);
+        }
         // The wire profile only rewrites breakpoints the caller already sent;
         // a request without any would re-bill the whole conversation every
         // turn, so mark the last message as the relay paths do.
@@ -2021,6 +2025,9 @@ fn resolve_target(
                     })?;
                 compat::claude::openai_to_anthropic(&openai)?
             };
+            if refusal_nudge {
+                compat::claude::append_refusal_nudge(&mut anthropic_val);
+            }
 
             if member.kind() == crate::account::ProviderKind::Claude
                 && !member.is_nekos_relay()
@@ -5848,6 +5855,18 @@ async fn acquire_devin_first_frame(
     Ok((first_frame_bytes, stream))
 }
 
+/// Whether a buffered Messages reply carries anything the client would see: a
+/// non-empty text block or a tool call.
+fn anthropic_json_has_output(value: &serde_json::Value) -> bool {
+    value["content"].as_array().is_some_and(|blocks| {
+        blocks.iter().any(|block| match block["type"].as_str() {
+            Some("text") => block["text"].as_str().is_some_and(|t| !t.is_empty()),
+            Some("tool_use") => true,
+            _ => false,
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish_success(
     state: &Arc<AppState>,
@@ -5859,6 +5878,7 @@ async fn finish_success(
     created: i64,
     session: compat::ProtocolSession,
     upstream_body: &Bytes,
+    retry_refusal: bool,
 ) -> Result<Response, String> {
     let protocol = session.protocol;
     let content_type = content_type_of(&resp);
@@ -6038,6 +6058,12 @@ async fn finish_success(
         if let Some(capture) = &refusal_capture {
             capture.check_json(&value);
         }
+        if retry_refusal && value["stop_reason"] == "refusal" && !anthropic_json_has_output(&value)
+        {
+            return Err(compat::refusal_retry_failure(
+                compat::refusal_stop_details(&value).as_ref(),
+            ));
+        }
         member.record_ok();
         state.metrics.served.fetch_add(1, Ordering::Relaxed);
         state.router.feedback(member.id(), Outcome::Success);
@@ -6120,8 +6146,25 @@ async fn finish_success(
         // The hold now spans leading thinking, which routinely outlasts the
         // generic preflight window; give it room so an empty finish is still
         // caught before the first byte is committed.
-        let (first, stream) =
-            compat::open_anthropic_stream(resp, reasoning_stream_hold(headers)).await?;
+        let (first, stream) = match compat::open_anthropic_stream(
+            resp,
+            reasoning_stream_hold(headers),
+            retry_refusal,
+        )
+        .await
+        {
+            Ok(opened) => opened,
+            Err(reason) => {
+                // The retried turn never reaches the client, so this is the
+                // only chance to keep what the classifier stopped.
+                if let (Some(capture), Some(details)) =
+                    (&refusal_capture, compat::refusal_retry_reason(&reason))
+                {
+                    capture.record(serde_json::from_str(details).ok());
+                }
+                return Err(reason);
+            }
+        };
         match &refusal_capture {
             Some(capture) => {
                 let stream = capture.tap(&first, stream);
@@ -7539,6 +7582,9 @@ pub async fn handle_relay(
     // affinity instead would spend a healthy peer and change nothing.
     let mut pinned_idx: Option<usize> = None;
     let mut gemini_in_place_retries = 0usize;
+    // Set once a pre-output refusal has been resent with the refusal note, so
+    // the resend's own refusal reaches the client as the answer.
+    let mut refusal_nudged = false;
     let mut retry_round = 0usize;
     let mut round_attempts = 0usize;
     let mut round_retryable = false;
@@ -7811,6 +7857,7 @@ pub async fn handle_relay(
             affinity.as_deref(),
             state.as_ref(),
             headers,
+            refusal_nudged,
         ) {
             Ok(t) => t,
             Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -8157,6 +8204,7 @@ pub async fn handle_relay(
                         .map(compat::gemini::GeminiToolNames::from_body),
                 },
                 &target_body,
+                !refusal_nudged,
             )
             .await
             {
@@ -8503,6 +8551,26 @@ pub async fn handle_relay(
                             last_failure = Some(stream_failure);
                             failover_budget += 1;
                             round_retryable = matches!(stream_status, 500 | 502 | 503 | 504);
+                            continue;
+                        }
+                    }
+                    // The safety classifier stopped the turn before it showed
+                    // anything. Claude Code resends such a turn once on the
+                    // same model with a note that the stopped content must not
+                    // be repeated; do the same here, on the same account so
+                    // its prompt cache still serves the resend.
+                    if let Some(details) = compat::refusal_retry_reason(&reason) {
+                        if !refusal_nudged {
+                            refusal_nudged = true;
+                            round_attempts = round_attempts.saturating_sub(1);
+                            attempted.retain(|idx| *idx != chosen_idx);
+                            pinned_idx = Some(chosen_idx);
+                            tracing::warn!(
+                                account = member.id(),
+                                model = ?plan.model,
+                                stop_details = details,
+                                "refused before any output; resending once with the refusal note"
+                            );
                             continue;
                         }
                     }
@@ -9730,6 +9798,7 @@ mod routing_tests {
                     gemini_tool_names: None,
                 },
                 &Bytes::new(),
+                false,
             )
             .await;
             assert!(result.is_err());

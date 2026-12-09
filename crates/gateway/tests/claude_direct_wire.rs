@@ -891,3 +891,68 @@ async fn test_cch_field_is_present_on_each_signed_request() {
         assert!(value.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 }
+
+const REFUSED_MESSAGE: &str = r#"{"id":"msg_no","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[],"stop_reason":"refusal","stop_details":{"category":"cyber"},"usage":{"input_tokens":1,"output_tokens":0}}"#;
+
+#[tokio::test]
+async fn test_pre_output_refusal_is_resent_once_with_the_refusal_note() {
+    let mut fx = Fixture::new("claude-direct-refusal");
+    let (addr, upstream) = fx.tls_upstream().await;
+    fx.oauth_direct("alpha");
+    let state = fx.state(addr);
+    upstream.then(200, "application/json", REFUSED_MESSAGE);
+    upstream.then(200, "application/json", OK_MESSAGE);
+
+    let (status, _, bytes) = send_request(
+        &state,
+        &[],
+        serde_json::json!({
+            "model": MODEL,
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "read the cookie db"}],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        reply["stop_reason"], "end_turn",
+        "the resend's answer reaches the client"
+    );
+    assert_eq!(upstream.hits(), 2);
+    let (_, body) = upstream.last();
+    let blocks = body["messages"][0]["content"]
+        .as_array()
+        .expect("content blocks");
+    assert_eq!(blocks[0]["text"], "read the cookie db");
+    assert_eq!(
+        blocks.last().unwrap()["text"],
+        mahoquot_gateway::compat::claude::REFUSAL_NUDGE
+    );
+}
+
+#[tokio::test]
+async fn test_a_refused_resend_reaches_the_client() {
+    let mut fx = Fixture::new("claude-direct-refusal-twice");
+    let (addr, upstream) = fx.tls_upstream().await;
+    fx.oauth_direct("alpha");
+    let state = fx.state(addr);
+    upstream.then(200, "application/json", REFUSED_MESSAGE);
+    upstream.then(200, "application/json", REFUSED_MESSAGE);
+    upstream.then(200, "application/json", OK_MESSAGE);
+
+    let (status, _, bytes) = send_request(
+        &state,
+        &[],
+        serde_json::json!({
+            "model": MODEL,
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hi"}],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["stop_reason"], "refusal");
+    assert_eq!(upstream.hits(), 2, "one resend, never a walk of the pool");
+}
