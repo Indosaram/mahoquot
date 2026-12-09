@@ -1112,7 +1112,6 @@ export const DEDICATED_ONBOARDING_PROVIDER_IDS = new Set([
   "anthropic",
   "google-antigravity",
   "google-vertex",
-  "zai",
 ]);
 
 /** Providers the account picker draws from its own onboarding list instead of the catalog. */
@@ -1134,7 +1133,6 @@ export const ONBOARDING_PROVIDER_GLYPHS: readonly string[] = Object.freeze([
   "trae",
   "nous",
   "xai",
-  "zcode",
   "devin",
 ]);
 
@@ -1163,16 +1161,13 @@ export const TOTAL_PROVIDER_COUNT = PROVIDER_CATALOG.length;
  * - openai -> codex
  * - anthropic -> claude
  * - google-antigravity -> antigravity
- * - zai / glm / zhipu-bigmodel / zhipu-bigmodel-coding -> zcode
+ * - glm -> zai
  */
 export const OPENCODEX_TO_QUOTIO_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   openai: "codex",
   anthropic: "claude",
   "google-antigravity": "antigravity",
-  zai: "zcode",
-  glm: "zcode",
-  "zhipu-bigmodel": "zcode",
-  "zhipu-bigmodel-coding": "zcode",
+  glm: "zai",
 });
 
 /**
@@ -1181,14 +1176,12 @@ export const OPENCODEX_TO_QUOTIO_ALIASES: Readonly<Record<string, string>> = Obj
  * - codex -> openai
  * - claude -> anthropic
  * - antigravity -> google-antigravity
- * - zcode -> zai
  * - glm -> zai
  */
 export const QUOTIO_TO_OPENCODEX_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   codex: "openai",
   claude: "anthropic",
   antigravity: "google-antigravity",
-  zcode: "zai",
   glm: "zai",
 });
 
@@ -1197,7 +1190,7 @@ export const QUOTIO_TO_OPENCODEX_ALIASES: Readonly<Record<string, string>> = Obj
  * - openai -> codex
  * - anthropic -> claude
  * - google-antigravity -> antigravity
- * - zai, glm, zhipu-bigmodel -> zcode
+ * - glm -> zai
  */
 export function normalizeToQuotioProviderId(idOrAlias: string): string {
   const clean = (idOrAlias || "").trim().toLowerCase();
@@ -1214,7 +1207,7 @@ export const normalizeProviderAlias = normalizeToQuotioProviderId;
  * - codex -> openai
  * - claude -> anthropic
  * - antigravity -> google-antigravity
- * - zcode -> zai
+ * - glm -> zai
  */
 export function normalizeToOpenCodexProviderId(idOrAlias: string): string {
   const clean = (idOrAlias || "").trim().toLowerCase();

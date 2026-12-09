@@ -37,10 +37,6 @@ const LEGACY_CLAUDE_MODELS: [&str; 12] = [
     "claude-3-5-sonnet-20241022",
 ];
 
-// 3. Zcode models (5)
-const LEGACY_ZCODE_MODELS: [&str; 5] =
-    ["glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-4.6"];
-
 // 4. Kiro models (1) - exposed as kiro/{model}, dot-notation runtime ids.
 // Only the model the operator actually routes is declared; kiro is a closed
 // provider, so anything absent here is refused before it reaches the wire.
@@ -153,22 +149,6 @@ fn embedded_catalog_covers_legacy_sources() {
             }
             None => {
                 missing_errors.push(format!("Claude model {id} missing from catalog"));
-            }
-        }
-    }
-
-    // 3. Verify all 5 Zcode models
-    let zcode_provider = ProviderId::zcode();
-    for id in LEGACY_ZCODE_MODELS {
-        let model_id = ModelId::new(id).unwrap();
-        match snapshot.get_model(&model_id) {
-            Some(desc) => {
-                if !desc.bindings.contains_key(&zcode_provider) {
-                    missing_errors.push(format!("Zcode model {id} missing zcode binding"));
-                }
-            }
-            None => {
-                missing_errors.push(format!("Zcode model {id} missing from catalog"));
             }
         }
     }

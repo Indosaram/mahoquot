@@ -80,12 +80,6 @@ export const writeLocalGatewayConfig = async (contents: string): Promise<string>
   return native.invoke<string>("write_gateway_config", { contents });
 };
 
-export const takeZcodeCallback = async (expectedState: string): Promise<string | null> => {
-  const native = internals();
-  if (!native) return null;
-  return native.invoke<string | null>("take_zcode_callback", { expectedState });
-};
-
 export type NotificationServiceStatus = "available" | "permission_denied" | "service_unavailable";
 
 export type NotchPosition = "top" | "middle" | "bottom";

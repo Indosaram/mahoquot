@@ -249,7 +249,7 @@ export async function runCase(variant, destination, context) {
     const inputs = [
       "Cargo.toml", "Cargo.lock", "crates/gateway/Cargo.toml", "crates/types/Cargo.toml",
       "crates/registry/Cargo.toml", "crates/router/Cargo.toml", "crates/providers/Cargo.toml",
-      "crates/registry/catalog/models-v1.json", "crates/gateway/src/compat/zcode-system-blocks.json",
+      "crates/registry/catalog/models-v1.json",
       "crates/gateway/src/compat/devin.proto", "ui/index.html", ".omo/upstream/route-groups.json",
     ];
     for (const path of inputs) {

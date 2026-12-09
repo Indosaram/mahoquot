@@ -30,8 +30,6 @@ fn gateway_config(auth_dir: &std::path::Path, port: u16) -> GatewayConfig {
         history_queue_capacity: 1024,
         history_batch_size: 64,
         max_concurrent_inference: 1024,
-        captcha_config_url: None,
-        captcha_solver_bin: None,
         oauth_callback_port_offset: 0,
     }
 }

@@ -106,8 +106,8 @@ bash scripts/verify.sh
 Provision prerequisites separately: Rust with rustfmt/clippy and cached Cargo dependencies,
 Bun, Node, Python 3, minisign (and codesign on macOS), the pinned proxy submodule,
 locked frontend/site dependencies, and each package's Playwright Chromium plus system
-libraries. The gate does not install dependencies or browsers. Pre-stage both reviewed
-target-named gateway and captcha-solver sidecars in `crates/monitor-ui/gateways/`, then
+libraries. The gate does not install dependencies or browsers. Pre-stage the reviewed
+target-named gateway sidecar in `crates/monitor-ui/gateways/`, then
 set `MAHOQUOT_SKIP_GATEWAY_BUILD=1`. Run full Rust suites only in a reviewed disposable
 user/VM with `MAHOQUOT_VERIFY_DISPOSABLE=1`; this acknowledgement is not isolation proof.
 Use an owned temporary/cache root and free fixture ports in 18840-18899 (desktop 18847,

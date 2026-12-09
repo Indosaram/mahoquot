@@ -1033,7 +1033,7 @@ mod closed_contribution_tests {
 
     #[test]
     fn a_closed_provider_declaration_skips_unclaimed_models_instead_of_failing() {
-        let members = vec![generic_member("zcode", &["glm-5.3", "brand-new-glm"])];
+        let members = vec![generic_member("vertex", &["gemini-3-pro", "brand-new-gemini"])];
         let composition = compute_candidate_composition(
             1,
             members,
@@ -1043,26 +1043,26 @@ mod closed_contribution_tests {
         .expect("an unauthorized declaration must not unload the pool");
 
         // The catalog-authorized model keeps its closed binding untouched.
-        let glm = ModelId::new("glm-5.3").unwrap();
+        let gemini = ModelId::new("gemini-3-pro").unwrap();
         assert!(composition
             .registry
             .models()
-            .get(&glm)
-            .is_some_and(|desc| desc.bindings.contains_key(&ProviderId::zcode())));
+            .get(&gemini)
+            .is_some_and(|desc| desc.bindings.contains_key(&ProviderId::vertex())));
 
         // The unclaimed declaration is skipped, not fatal.
         assert!(!composition
             .registry
             .models()
-            .contains_key(&ModelId::new("brand-new-glm").unwrap()));
+            .contains_key(&ModelId::new("brand-new-gemini").unwrap()));
 
         // The member still advertises the authorized model for routing.
         let entries =
             crate::models_route::project_model_entries(&composition.registry, &composition.members);
         assert!(
-            entries.iter().any(|entry| entry.id == "glm-5.3"),
+            entries.iter().any(|entry| entry.id == "gemini-3-pro"),
             "the authorized model must stay routable after the skip"
         );
-        assert!(!entries.iter().any(|entry| entry.id == "brand-new-glm"));
+        assert!(!entries.iter().any(|entry| entry.id == "brand-new-gemini"));
     }
 }

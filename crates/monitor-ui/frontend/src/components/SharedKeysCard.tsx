@@ -51,10 +51,10 @@ const DEFAULT_LIMIT = 1_000_000;
  * Gateway model-catalog `owned_by` synonyms the provider-catalog alias table
  * does not know; applied before canonicalization so account providers and
  * model owners resolve to the same Quotio id instead of near-synonym pairs
- * (zcode/z-ai, claude/anthropic, codex/openai, antigravity/google).
+ * (zai/z-ai, claude/anthropic, codex/openai, antigravity/google).
  */
 const GATEWAY_OWNED_BY_ALIASES: Readonly<Record<string, string>> = {
-  "z-ai": "zcode",
+  "z-ai": "zai",
   google: "antigravity",
 };
 

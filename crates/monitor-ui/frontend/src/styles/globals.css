@@ -4503,15 +4503,15 @@ h2 {
 .provider-method small {
   color: var(--fg-faint);
 }
-.zcode-field {
+.onboarding-field {
   display: grid;
   gap: 6px;
 }
-.zcode-field span {
+.onboarding-field span {
   color: var(--fg-faint);
   font-size: 12px;
 }
-.zcode-field input {
+.onboarding-field input {
   border: 1px solid var(--line);
   background: var(--panel-2);
   border-radius: 9px;

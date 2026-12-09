@@ -9,7 +9,6 @@ pub mod exec_bridge;
 pub mod exec_ops;
 pub mod meta;
 pub mod xai;
-pub mod zcode;
 
 #[doc(hidden)]
 pub fn cursor_fixture_text(text: &str) -> cursor_proto::AgentServerMessage {

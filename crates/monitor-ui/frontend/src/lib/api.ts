@@ -238,7 +238,6 @@ export interface GatewayClients {
     saveExcludedModels(excluded: ExcludedModels): Promise<void>;
     removeCredential(name: string): Promise<void>;
     setCredentialDisabled(name: string, disabled: boolean): Promise<void>;
-    createZcodeCredential(email: string, apiKey: string): Promise<void>;
     createGenericCredential(input: {
       readonly provider: string;
       readonly label: string;
@@ -760,16 +759,6 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           body: yaml,
         });
       },
-      createZcodeCredential: async (email, apiKey) => {
-        await requestJson(`${base}/v0/management/auth-files`, authHeaders, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: `zcode-${email}.json`,
-            content: { type: "zcode", access_token: apiKey, email },
-          }),
-        });
-      },
       createGenericCredential: async (input) => {
         const slug = input.provider.replace(/[^a-z0-9-]+/gi, "-").toLowerCase();
         await requestJson(`${base}/v0/management/auth-files`, authHeaders, {
@@ -933,7 +922,6 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           "github-copilot": "github-copilot-auth-url",
           "command-code": "command-code-auth-url",
           xai: "xai-auth-url",
-          zcode: "zcode-auth-url",
           devin: "devin-auth-url",
         };
         const route = endpoint[provider];

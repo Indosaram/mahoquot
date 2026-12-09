@@ -117,16 +117,12 @@ class ProxySelectionTests(unittest.TestCase):
                 (proxy / 'src').mkdir(parents=True)
                 (proxy / 'Cargo.toml').write_text('[package]\nname="mahoquot-gateway"\nversion="0.1.0"\nedition="2021"\n')
                 (proxy / 'src/main.rs').write_text('fn main() { println!("' + name + '"); }')
-                solver = proxy / 'captcha-solver'
-                solver.mkdir()
-                (solver / 'package.json').write_text('{"name":"fixture-solver","private":true}')
-                (solver / 'index.ts').write_text('console.log(' + repr(name + '/solver') + ');')
                 stale = proxy / 'target/release/mahoquot-gateway'
                 stale.parent.mkdir(parents=True)
                 stale.write_text('stale default executable must never be selected')
             env = {k: v for k, v in os.environ.items() if not k.startswith(('CARGO_', 'MAHOQUOT_'))}
             env.update(CARGO_BUILD_JOBS='2', CARGO_MANIFEST_DIR=str(manifest), TARGET=host, HOST=host, PROFILE='release')
-            env.update(CARGO_NET_OFFLINE='true', BUN_INSTALL_AUTO='disable', MAHOQUOT_SKIP_SOLVER_INSTALL='1')
+            env.update(CARGO_NET_OFFLINE='true', BUN_INSTALL_AUTO='disable')
             output = base / 'desktop-output' / host / 'release'
             out_dir = output / 'build/fixture/out'
             out_dir.mkdir(parents=True)
@@ -159,30 +155,23 @@ class ProxySelectionTests(unittest.TestCase):
                     else:
                         path_file.unlink(missing_ok=True)
                     sidecar = manifest / 'gateways' / ('mahoquot-gateway-' + host)
-                    solver_sidecar = manifest / 'gateways' / ('mahoquot-captcha-solver-' + host)
                     sidecar.unlink(missing_ok=True)
-                    solver_sidecar.unlink(missing_ok=True)
                     setup = run_fixture(['bash', str(root / 'scripts/setup-gateway.sh')], cwd=base, env=current)
                     if expected is None:
                         self.assertNotEqual(setup.returncode, 0, setup.stdout)
                     else:
                         self.assertEqual(setup.returncode, 0, setup.stderr)
                         self.assertEqual(run_fixture([str(sidecar)], check=True).stdout.strip(), expected)
-                        self.assertEqual(run_fixture([str(solver_sidecar)], check=True).stdout.strip(), expected + '/solver')
                     sidecar.unlink(missing_ok=True)
-                    solver_sidecar.unlink(missing_ok=True)
                     build = run_fixture([str(base / 'harness'), str(root)], cwd=base, env=current)
                     if expected is None:
                         self.assertNotEqual(build.returncode, 0, build.stdout)
                         self.assertFalse(sidecar.exists())
-                        self.assertFalse(solver_sidecar.exists())
                     else:
                         self.assertEqual(build.returncode, 0, build.stderr)
                         self.assertIn('SELECTED=' + str(base / expected), build.stdout)
                         self.assertEqual(run_fixture([str(sidecar)], check=True).stdout.strip(), expected)
-                        self.assertEqual(run_fixture([str(solver_sidecar)], check=True).stdout.strip(), expected + '/solver')
                         self.assertEqual(run_fixture([str(output / 'mahoquot-gateway')], check=True).stdout.strip(), expected)
-                        self.assertEqual(run_fixture([str(output / 'mahoquot-captcha-solver')], check=True).stdout.strip(), expected + '/solver')
             # Automatic build, not only a previously compiled staging fixture.
             (base / 'hidden-proxy').rename(base / 'mahoquot-proxy')
             if (base / 'mahoquot-proxy/target').exists():

@@ -186,7 +186,7 @@ describe("OverviewBreakdownChart", () => {
   });
 
   it("renders 6 distinct swatch colours for 6 provider series", () => {
-    const providers = ["antigravity", "zcode", "cline", "codex", "claude", "kiro"];
+    const providers = ["antigravity", "zai", "cline", "codex", "claude", "kiro"];
     const rows = providers.map((p) => ({
       key: p,
       label: p.toUpperCase(),
@@ -223,10 +223,10 @@ describe("OverviewBreakdownChart", () => {
     // All 6 provider swatches must have distinct palette seed colors
     expect(uniqueColors.size).toBe(6);
 
-    // In particular, antigravity, zcode, and cline must NOT collide on blue
-    const [antigravityColor, zcodeColor, clineColor] = swatchColors.slice(0, 3);
-    expect(antigravityColor).not.toBe(zcodeColor);
-    expect(zcodeColor).not.toBe(clineColor);
+    // In particular, antigravity, zai, and cline must NOT collide on blue
+    const [antigravityColor, zaiColor, clineColor] = swatchColors.slice(0, 3);
+    expect(antigravityColor).not.toBe(zaiColor);
+    expect(zaiColor).not.toBe(clineColor);
     expect(antigravityColor).not.toBe(clineColor);
   });
 

@@ -1862,30 +1862,6 @@ export default function App() {
     }
   };
 
-  const submitZcodeKey = async () => {
-    if (step.kind !== "zcode-key") return;
-    const form = step;
-    setPending(pendingKey.auth("zcode-key"));
-    setNotice("");
-    try {
-      await clients.management.createZcodeCredential(form.email.trim(), form.key.trim());
-      if (!mounted.current || latestClients.current !== clients) return;
-      setNotice("Z.ai key saved and live in the runtime pool.");
-      finishOnboarding("zcode");
-      await refreshUsage(true);
-      if (!mounted.current || latestClients.current !== clients) return;
-      await refresh();
-      if (!mounted.current || latestClients.current !== clients) return;
-    } catch (error) {
-      if (!mounted.current || latestClients.current !== clients) return;
-      setNotice(actionFailed(error));
-    } finally {
-      if (mounted.current && latestClients.current === clients) {
-        releasePending(pendingKey.auth("zcode-key"));
-      }
-    }
-  };
-
   const submitDevinToken = async () => {
     if (step.kind !== "devin-token") return;
     const form = step;
@@ -2121,8 +2097,6 @@ export default function App() {
   );
 
   const readAuthorization = useCallback(
-    // ZCode's CLI flow completes server-side: the gateway polls the plan
-    // gateway on each status query, so there is no browser callback to fetch.
     async (session: AuthorizationSession): Promise<ProviderAuthStatus> =>
       clients.management.providerAuthStatus(session.state),
     [clients],
@@ -2922,7 +2896,7 @@ export default function App() {
                       ? "ClinePass"
                       : "iFlow"}
                 </strong>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Account label</span>
                   <input
                     aria-label="Imported account label"
@@ -2930,7 +2904,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, label: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>API key</span>
                   <input
                     aria-label="Imported provider API key"
@@ -2963,7 +2937,7 @@ export default function App() {
                   </span>
                   <strong>{step.provider.label}</strong>
                 </div>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Account label</span>
                   <input
                     aria-label="Provider account label"
@@ -2971,7 +2945,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, label: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Provider endpoint</span>
                   <input
                     aria-label="Provider endpoint"
@@ -2999,7 +2973,7 @@ export default function App() {
                   </div>
                 ) : null}
                 {isRelayTarget(step.baseUrl) ? (
-                  <label className="zcode-field">
+                  <label className="onboarding-field">
                     <span>Plan</span>
                     <select
                       aria-label="Relay plan"
@@ -3020,7 +2994,7 @@ export default function App() {
                   </label>
                 ) : null}
                 {step.provider.authKind !== "local" ? (
-                  <label className="zcode-field">
+                  <label className="onboarding-field">
                     <span>API key</span>
                     <input
                       aria-label="Provider API key"
@@ -3054,45 +3028,6 @@ export default function App() {
                     : "Save account"}
                 </Button>
               </div>
-            ) : step.kind === "zcode-key" ? (
-              <div className="provider-methods">
-                <button
-                  type="button"
-                  className="provider-methods-back"
-                  onClick={() => setStep(PROVIDER_STEP)}
-                >
-                  <ChevronLeft size={15} /> All providers
-                </button>
-                <div className="provider-methods-head">
-                  <span className="provider-option-icon" aria-hidden="true">
-                    <ProviderGlyph provider="zcode" />
-                  </span>
-                  <strong>Z.ai</strong>
-                </div>
-                <label className="zcode-field">
-                  <span>Account email</span>
-                  <input
-                    aria-label="Z.ai account email"
-                    value={step.email}
-                    onChange={(event) => setStep({ ...step, email: event.target.value })}
-                  />
-                </label>
-                <label className="zcode-field">
-                  <span>Plan token (JWT)</span>
-                  <input
-                    aria-label="Z.ai provisioned API key"
-                    placeholder="eyJ… (three segments)"
-                    value={step.key}
-                    onChange={(event) => setStep({ ...step, key: event.target.value })}
-                  />
-                </label>
-                <Button
-                  disabled={blocks(pending, "onboarding") || !step.email.trim() || !step.key.trim()}
-                  onClick={() => void submitZcodeKey()}
-                >
-                  {pending === pendingKey.auth("zcode-key") ? "Saving…" : "Save key"}
-                </Button>
-              </div>
             ) : step.kind === "devin-token" ? (
               <div className="provider-methods">
                 <button
@@ -3108,7 +3043,7 @@ export default function App() {
                   </span>
                   <strong>Devin (manual token)</strong>
                 </div>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Identity slug</span>
                   <input
                     aria-label="Devin account identity"
@@ -3117,7 +3052,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, identity: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Account label</span>
                   <input
                     aria-label="Devin account label"
@@ -3126,7 +3061,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, label: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Devin CLI session token</span>
                   <input
                     aria-label="Devin CLI session token"
@@ -3136,7 +3071,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, token: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>API server URL</span>
                   <input
                     aria-label="Devin API server URL"
@@ -3180,7 +3115,7 @@ export default function App() {
                   this browser. Running devin auth login access is account-dependent and
                   experimental.
                 </p>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Identity slug</span>
                   <input
                     aria-label="Devin account identity"
@@ -3189,7 +3124,7 @@ export default function App() {
                     onChange={(event) => setStep({ ...step, identity: event.target.value })}
                   />
                 </label>
-                <label className="zcode-field">
+                <label className="onboarding-field">
                   <span>Account label</span>
                   <input
                     aria-label="Devin account label"
@@ -3270,7 +3205,7 @@ export default function App() {
                 {authorization &&
                 authorization.provider === "xai" &&
                 authorization.status === "pending" ? (
-                  <label className="zcode-field">
+                  <label className="onboarding-field">
                     <span>
                       xAI shows the authorization code on its page after you approve. Paste it here,
                       then check the status.
@@ -3281,16 +3216,6 @@ export default function App() {
                       onChange={(event) => setAuthCode(event.target.value)}
                     />
                   </label>
-                ) : null}
-                {authorization &&
-                authorization.provider === "zcode" &&
-                authorization.status === "pending" ? (
-                  <div className="zcode-field">
-                    <span>
-                      Approve the Z.AI sign-in in your browser. The gateway polls the plan gateway
-                      automatically and completes this session on its own.
-                    </span>
-                  </div>
                 ) : null}
               </div>
             ) : step.kind === "account-kind" ? (

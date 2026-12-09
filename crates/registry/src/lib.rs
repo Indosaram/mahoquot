@@ -124,10 +124,6 @@ impl ProviderId {
     pub fn vertex() -> Self {
         Self("vertex".to_string())
     }
-
-    pub fn zcode() -> Self {
-        Self("zcode".to_string())
-    }
 }
 
 impl std::ops::Deref for ProviderId {

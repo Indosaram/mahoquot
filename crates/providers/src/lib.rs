@@ -21,7 +21,6 @@ pub use opencode::OpenCodeAccount;
 pub mod refresh;
 pub mod refresh_exec;
 pub mod vertex;
-pub mod zcode;
 
 pub use account::{
     derive_identity_slug, derive_identity_slug_from_filename, list_codex_auth_files,
@@ -83,21 +82,6 @@ pub use refresh_exec::{execute_cline_refresh, execute_cline_refresh_to, format_e
 pub use vertex::{
     build_vertex_jwt_assertion, derive_vertex_slug_from_filename, execute_vertex_refresh,
     is_vertex_model, list_vertex_auth_files, load_vertex_account, VertexAccount,
-};
-#[allow(deprecated)]
-pub use zcode::{
-    extract_callback_code, find_existing_api_key, is_plan_captcha_challenge,
-    is_provisioned_api_key, is_zcode_model, list_zcode_auth_files, normalize_plan_model,
-    parse_broker_token, parse_business_token, parse_cli_init, parse_cli_poll, parse_copied_secret,
-    parse_created_api_key, parse_customer_info, parse_plan_balances, plan_billing_headers,
-    plan_biz_error, plan_user_id_from_jwt, zcode_authorize_url, zcode_messages_url, ZcodeAccount,
-    ZcodeCliInit, ZcodeCliPoll, ZcodeCustomerInfo, ZcodePlanBalanceRow, ZCODE_ANTHROPIC_BASE,
-    ZCODE_ANTHROPIC_SDK_UA, ZCODE_API_BASE, ZCODE_API_KEY_NAME, ZCODE_APP_VERSION,
-    ZCODE_CAPTCHA_BODY_MARKERS, ZCODE_CAPTCHA_PARAM_HEADER, ZCODE_LOGIN_URL, ZCODE_MESSAGES_PATH,
-    ZCODE_OAUTH_AUTHORIZE_URL, ZCODE_OAUTH_BROKER_TOKEN_URL, ZCODE_OAUTH_CLIENT_ID,
-    ZCODE_OAUTH_CLI_INIT_URL, ZCODE_OAUTH_CLI_POLL_PREFIX, ZCODE_OAUTH_REDIRECT_URI,
-    ZCODE_PLAN_BILLING_BALANCE_URL, ZCODE_PLAN_MODEL_IDS, ZCODE_PLAN_ORIGIN, ZCODE_SDK_UA,
-    ZCODE_USERINFO_URL,
 };
 
 #[cfg(test)]

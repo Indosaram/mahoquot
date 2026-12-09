@@ -131,8 +131,8 @@ describe("Gateway API Zod Schemas", () => {
       uptime_secs: 10,
       accounts: [
         {
-          id: "zcode",
-          provider: "zcode",
+          id: "zai",
+          provider: "zai",
           health: { status: "available" },
           ok: 0,
           fails: 0,

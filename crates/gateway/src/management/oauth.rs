@@ -1008,9 +1008,7 @@ fn new_state() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    // Exactly 64 hex chars (24 nanos + 40 random): the ZCode plan gateway
-    // validates the cli/init + cli/poll bearer as randomBytes(32) and rejects
-    // any other length with 400 {code:3004, msg:"invalid_flow"}.
+    // Exactly 64 hex chars (24 nanos + 40 random).
     let mut rand_tail = [0u8; 20];
     use rand::RngCore;
     rand::thread_rng().fill_bytes(&mut rand_tail);
@@ -1953,52 +1951,6 @@ pub(crate) async fn auth_status(
                     StatusCode::NOT_FOUND,
                     json!({ "status": "error", "error": "OAuth session expired" }),
                 );
-            }
-            if session.provider == "zcode" && session.status == SessionStatus::Pending {
-                let auth_dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
-                let poll_result =
-                    poll_zcode_session(&state, &state.http_client(), &auth_dir, &mut session).await;
-                if !session_is_active(session_state) {
-                    return json_status(
-                        StatusCode::NOT_FOUND,
-                        json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
-                    );
-                }
-                match poll_result {
-                    Ok(Some(_cred)) => {
-                        if !session_is_active(session_state) {
-                            return json_status(
-                                StatusCode::NOT_FOUND,
-                                json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
-                            );
-                        }
-                        if let Err(error) = state.rescan_pool() {
-                            eprintln!("pool rescan failed after zcode onboarding: {error}");
-                        }
-                        update_session_in(&mut SESSIONS.write().unwrap(), session);
-                        return json_status(
-                            StatusCode::OK,
-                            json!({ "status": "ok", "provider": "zcode" }),
-                        );
-                    }
-                    Ok(None) => {
-                        return json_status(StatusCode::OK, json!({ "status": "pending" }));
-                    }
-                    Err(err) => {
-                        if !session_is_active(session_state) {
-                            return json_status(
-                                StatusCode::NOT_FOUND,
-                                json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
-                            );
-                        }
-                        session.status = SessionStatus::Failed(err.clone());
-                        update_session_in(&mut SESSIONS.write().unwrap(), session);
-                        return json_status(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "status": "error", "error": err }),
-                        );
-                    }
-                }
             }
             if session.provider == "cursor" && session.status == SessionStatus::Pending {
                 let auth_dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
@@ -2993,149 +2945,6 @@ pub async fn devin_auth_url_handler(
     command_code_auth_url_handler(State(app_state), Query(params)).await
 }
 
-async fn start_zcode_plan_session(
-    state: &AppState,
-    params: &HashMap<String, String>,
-) -> Result<(String, OAuthSession), String> {
-    let _ = params;
-    // The CLI poll token doubles as the init/poll bearer (the desktop client's
-    // own flow sends a random hex blob as its bearer); the session state is a
-    // separate handle so get-auth-status cannot replay the poll bearer.
-    let poll_token = new_state();
-    let init_url = std::env::var("ZCODE_CLI_INIT_URL")
-        .ok()
-        .unwrap_or_else(|| mahoquot_providers::zcode::ZCODE_OAUTH_CLI_INIT_URL.to_string());
-    let init_response: Value = state
-        .http_client()
-        .post(&init_url)
-        .bearer_auth(&poll_token)
-        .header("content-type", "application/json")
-        .header("user-agent", mahoquot_providers::zcode::ZCODE_SDK_UA)
-        .json(&json!({ "provider": "zai" }))
-        .send()
-        .await
-        .map_err(|err| format!("ZCode plan login init request failed: {err}"))?
-        .error_for_status()
-        .map_err(|err| format!("ZCode plan login init request failed: {err}"))?
-        .json()
-        .await
-        .map_err(|err| format!("ZCode plan login init response was not valid JSON: {err}"))?;
-    let init = mahoquot_providers::zcode::parse_cli_init(&init_response)
-        .map_err(|detail| format!("ZCode plan login init failed: {detail}"))?;
-
-    let session = OAuthSession {
-        state: new_state(),
-        provider: "zcode".to_string(),
-        verifier: poll_token,
-        challenge: String::new(),
-        redirect_uri: init.flow_id,
-        token_url: String::new(),
-        poll_url: String::new(),
-        uuid: String::new(),
-        status: SessionStatus::Pending,
-        created_at: Instant::now(),
-        saved_account_email: None,
-    };
-    Ok((init.authorize_url, session))
-}
-
-/// One poll step of the gateway's OAuth CLI flow. `Ok(Some(...))` completes
-/// the session (credential written), `Ok(None)` keeps it pending, `Err` fails
-/// it terminally — the plan JWT has no refresh grant, so a rejected flow needs
-/// a fresh browser login.
-pub(crate) async fn poll_zcode_session(
-    state: &AppState,
-    client: &reqwest::Client,
-    auth_dir: &Path,
-    session: &mut OAuthSession,
-) -> Result<Option<String>, String> {
-    let flow_id = session.redirect_uri.trim();
-    if flow_id.is_empty() {
-        return Err("ZCode plan login has no flow id".to_string());
-    }
-    let poll_url_override = std::env::var("ZCODE_CLI_POLL_URL").ok();
-    let poll_url = poll_url_override.unwrap_or_else(|| {
-        format!(
-            "{}{}/{}",
-            mahoquot_providers::zcode::ZCODE_PLAN_ORIGIN,
-            mahoquot_providers::zcode::ZCODE_OAUTH_CLI_POLL_PREFIX,
-            url_encode(flow_id)
-        )
-    });
-    let poll_response: Value = client
-        .get(&poll_url)
-        .bearer_auth(&session.verifier)
-        .header("user-agent", mahoquot_providers::zcode::ZCODE_SDK_UA)
-        .send()
-        .await
-        .map_err(|err| format!("ZCode plan login poll request failed: {err}"))?
-        .error_for_status()
-        .map_err(|err| format!("ZCode plan login poll request failed: {err}"))?
-        .json()
-        .await
-        .map_err(|err| format!("ZCode plan login poll response was not valid JSON: {err}"))?;
-    match mahoquot_providers::zcode::parse_cli_poll(&poll_response) {
-        mahoquot_providers::zcode::ZcodeCliPoll::Pending => Ok(None),
-        mahoquot_providers::zcode::ZcodeCliPoll::Ready {
-            token,
-            email,
-            user_id,
-            zai_access_token,
-        } => {
-            let identity = email
-                .or(user_id)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| format!("zcode-{}", sanitize_filename(&session.state)));
-            let filename = format!("zcode-{}.json", sanitize_filename(&identity));
-            let credential = json!({
-                "identity_slug": "",
-                "access_token": token,
-                "refresh_token": zai_access_token.unwrap_or_default(),
-                "email": identity,
-                // The plan JWT carries no `exp` claim: a stale token is rejected
-                // by the gateway (401/3012) and the relay marks the account for
-                // re-login instead of attempting a refresh.
-                "expired": "2099-12-31T00:00:00Z",
-                "type": "zcode",
-                "disabled": false,
-            });
-            let rendered = serde_json::to_string_pretty(&credential).map_err(|e| e.to_string())?;
-            persist_session_credential(
-                state,
-                session,
-                &auth_dir.join(filename),
-                rendered.as_bytes(),
-            )?;
-            session.saved_account_email = Some(identity.clone());
-            session.status = SessionStatus::Completed;
-            Ok(Some(identity))
-        }
-        mahoquot_providers::zcode::ZcodeCliPoll::Failed(message) => {
-            Err(format!("ZCode plan login failed: {message}"))
-        }
-    }
-}
-
-async fn zcode_auth_url_handler(
-    State(app_state): State<Arc<AppState>>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Response {
-    match start_zcode_plan_session(&app_state, &params).await {
-        Ok((url, session)) => {
-            let state = session.state.clone();
-            publish_session(session, None);
-            json_status(
-                StatusCode::OK,
-                json!({ "url": url, "state": state, "provider": "zcode", "status": "ok" }),
-            )
-        }
-        Err(error) => json_status(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": error, "status": "error", "provider": "zcode" }),
-        ),
-    }
-}
-
 /// An SSO OIDC login has no PKCE, no redirect and no callback listener: the
 /// operator approves a user code on the portal and this side polls the token
 /// endpoint. `OAuthSession` is shared with the redirect-based providers, so the
@@ -3335,7 +3144,6 @@ pub fn oauth_routes() -> Router<Arc<AppState>> {
         .route("/antigravity-auth-url", get(antigravity_auth_url_handler))
         .route("/xai-auth-url", get(xai_auth_url_handler))
         .route("/command-code-auth-url", get(command_code_auth_url_handler))
-        .route("/zcode-auth-url", get(zcode_auth_url_handler))
         .route("/kiro-auth-url", get(kiro_auth_url_handler))
         .route("/devin-auth-url", get(devin_auth_url_handler))
         .route(
@@ -3607,7 +3415,6 @@ pub async fn start_oauth_by_provider(
         "antigravity" => antigravity_auth_url_handler(State(state), Query(params)).await,
         "xai" => xai_auth_url_handler(Query(params)).await,
         "command-code" => command_code_auth_url_handler(State(state), Query(params)).await,
-        "zcode" => zcode_auth_url_handler(State(state), Query(params)).await,
         "google-ai-ultra" => google_ai_ultra_auth_url_handler(State(state), Query(params)).await,
         "kiro" => kiro_auth_url_handler(State(state), Query(params)).await,
         "kimi" => device_auth_url(State(state), Query(params), "kimi").await,
@@ -3793,8 +3600,6 @@ mod tests {
         let second = new_state();
         assert_ne!(first, second);
         assert!(!first.is_empty());
-        // ZCode plan gateway contract: bearer must be exactly 64 hex chars
-        // (randomBytes(32)); anything else is rejected as invalid_flow (3004).
         assert_eq!(first.len(), 64, "state must be 64 hex chars");
         assert!(
             first.chars().all(|c| c.is_ascii_hexdigit()),

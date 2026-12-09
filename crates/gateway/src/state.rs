@@ -504,7 +504,6 @@ pub(crate) mod task2_proxy_consumers {
     }
 }
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -929,16 +928,9 @@ pub struct AppState {
     pub scoped_keys: Arc<ScopedKeyTracker>,
     pub refresh_url: String,
     pub auth_refresh_enabled: bool,
-    /// Captcha scene endpoint + solver sidecar overrides for the zcode plan
-    /// gateway (config/env-resolved at startup; tests inject directly).
-    pub captcha_config_url: Option<String>,
-    pub captcha_solver_bin: Option<PathBuf>,
     /// Added to each provider's fixed OAuth callback port (production 0; tests
     /// shift the set into a free range).
     pub oauth_callback_port_offset: u16,
-    /// Verify params are single-use — challenge solves serialize on this gate
-    /// (per-state, never a global static).
-    pub captcha_solve_gate: tokio::sync::Mutex<()>,
     pub refreshed: AtomicU64,
     pub max_failover: usize,
     pub model_restrictions: AtomicBool,
@@ -1128,10 +1120,7 @@ impl AppState {
         let monitor = Arc::new(MonitorState::default());
         let refresh_url = config.refresh_url.clone();
         let auth_refresh_enabled = config.auth_refresh_enabled;
-        let captcha_config_url = config.captcha_config_url.clone();
-        let captcha_solver_bin = config.captcha_solver_bin.clone();
         let oauth_callback_port_offset = config.oauth_callback_port_offset;
-        let captcha_solve_gate = tokio::sync::Mutex::new(());
         let settings = Arc::new(SettingsStore::load_or(
             config.config_path.clone(),
             config.as_settings(),
@@ -1354,10 +1343,7 @@ impl AppState {
             scoped_keys,
             refresh_url,
             auth_refresh_enabled,
-            captcha_config_url,
-            captcha_solver_bin,
             oauth_callback_port_offset,
-            captcha_solve_gate,
             refreshed: AtomicU64::new(0),
             max_failover: if config.max_failover == 0 {
                 3

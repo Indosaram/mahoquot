@@ -90,7 +90,7 @@
       "decision": "Complete custom provider, provider key, account import/export, ordering, priority, and inbound-key binding controls.",
       "owner": "mahoquot-proxy management API and quotio-rs Accounts",
       "behavior_test": "Todos 12 and 18 account management tests",
-      "notes": "Covered across Tasks 7, 15-17, 26, 28: credentials list/upload/delete/download/status/fields, refresh endpoints, and OAuth flows for Claude, Codex, Cursor, Antigravity, xAI, Command Code, Zcode, Kimi, Devin, and Meta."
+      "notes": "Covered across Tasks 7, 15-17, 26, 28: credentials list/upload/delete/download/status/fields, refresh endpoints, and OAuth flows for Claude, Codex, Cursor, Antigravity, xAI, Command Code, Kimi, Devin, and Meta."
     },
     {
       "id": "logs-surface",

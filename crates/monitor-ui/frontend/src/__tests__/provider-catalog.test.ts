@@ -55,7 +55,6 @@ describe("provider onboarding credential boundaries", () => {
       provider.methods.map((method) => method.id),
     );
     expect(methodIds).not.toContain("claude-local");
-    expect(methodIds).not.toContain("zcode-local");
   });
 });
 
@@ -71,7 +70,6 @@ describe("provider-catalog", () => {
       "vertex",
       "iflow",
       "trae",
-      "zcode",
     ];
     const providerIds = [...PROVIDER_IDS, ...dedicatedProviderIds];
     const missing = [...new Set(providerIds)].filter((provider) => !providerLogos[provider]);
@@ -165,17 +163,17 @@ describe("provider-catalog", () => {
       expect(normalizeToQuotioProviderId("openai")).toBe("codex");
       expect(normalizeToQuotioProviderId("anthropic")).toBe("claude");
       expect(normalizeToQuotioProviderId("google-antigravity")).toBe("antigravity");
-      expect(normalizeToQuotioProviderId("zai")).toBe("zcode");
-      expect(normalizeToQuotioProviderId("glm")).toBe("zcode");
-      expect(normalizeToQuotioProviderId("zhipu-bigmodel")).toBe("zcode");
-      expect(normalizeToQuotioProviderId("zhipu-bigmodel-coding")).toBe("zcode");
+      expect(normalizeToQuotioProviderId("zai")).toBe("zai");
+      expect(normalizeToQuotioProviderId("glm")).toBe("zai");
+      expect(normalizeToQuotioProviderId("zhipu-bigmodel")).toBe("zhipu-bigmodel");
+      expect(normalizeToQuotioProviderId("zhipu-bigmodel-coding")).toBe("zhipu-bigmodel-coding");
 
       // Check alias export
       expect(normalizeProviderAlias("openai")).toBe("codex");
       expect(normalizeProviderAlias("anthropic")).toBe("claude");
       expect(normalizeProviderAlias("google-antigravity")).toBe("antigravity");
-      expect(normalizeProviderAlias("zai")).toBe("zcode");
-      expect(normalizeProviderAlias("glm")).toBe("zcode");
+      expect(normalizeProviderAlias("zai")).toBe("zai");
+      expect(normalizeProviderAlias("glm")).toBe("zai");
 
       // Non-aliased pass-through
       expect(normalizeToQuotioProviderId("cursor")).toBe("cursor");
@@ -186,15 +184,14 @@ describe("provider-catalog", () => {
       expect(normalizeToQuotioProviderId("  OPENAI  ")).toBe("codex");
       expect(normalizeToQuotioProviderId("Anthropic")).toBe("claude");
       expect(normalizeToQuotioProviderId("Google-Antigravity")).toBe("antigravity");
-      expect(normalizeToQuotioProviderId("ZAI")).toBe("zcode");
-      expect(normalizeToQuotioProviderId("GLM")).toBe("zcode");
+      expect(normalizeToQuotioProviderId("ZAI")).toBe("zai");
+      expect(normalizeToQuotioProviderId("GLM")).toBe("zai");
     });
 
     it("normalizes Quotio IDs back to OpenCodex IDs via normalizeToOpenCodexProviderId", () => {
       expect(normalizeToOpenCodexProviderId("codex")).toBe("openai");
       expect(normalizeToOpenCodexProviderId("claude")).toBe("anthropic");
       expect(normalizeToOpenCodexProviderId("antigravity")).toBe("google-antigravity");
-      expect(normalizeToOpenCodexProviderId("zcode")).toBe("zai");
       expect(normalizeToOpenCodexProviderId("glm")).toBe("zai");
 
       // Pass-through
@@ -205,7 +202,7 @@ describe("provider-catalog", () => {
       expect(normalizeToOpenCodexProviderId("  CODEX  ")).toBe("openai");
       expect(normalizeToOpenCodexProviderId("Claude")).toBe("anthropic");
       expect(normalizeToOpenCodexProviderId("Antigravity")).toBe("google-antigravity");
-      expect(normalizeToOpenCodexProviderId("ZCode")).toBe("zai");
+      expect(normalizeToOpenCodexProviderId("GLM")).toBe("zai");
     });
 
     it("resolves catalog entries via getProviderCatalogEntry / getProviderPreset", () => {
@@ -222,9 +219,6 @@ describe("provider-catalog", () => {
 
       const aliasAntigravity = getProviderCatalogEntry("antigravity");
       expect(aliasAntigravity?.id).toBe("google-antigravity");
-
-      const aliasZcode = getProviderPreset("zcode");
-      expect(aliasZcode?.id).toBe("zai");
 
       const aliasGlm = getProviderPreset("glm");
       expect(aliasGlm?.id).toBe("zai");
@@ -246,7 +240,6 @@ describe("provider-catalog", () => {
       expect(isKnownProviderId("google-antigravity")).toBe(true);
       expect(isKnownProviderId("antigravity")).toBe(true);
       expect(isKnownProviderId("zai")).toBe(true);
-      expect(isKnownProviderId("zcode")).toBe(true);
       expect(isKnownProviderId("glm")).toBe(true);
       expect(isKnownProviderId("cursor")).toBe(true);
       expect(isKnownProviderId("unknown-xyz")).toBe(false);
@@ -256,12 +249,12 @@ describe("provider-catalog", () => {
       expect(OPENCODEX_TO_QUOTIO_ALIASES.openai).toBe("codex");
       expect(OPENCODEX_TO_QUOTIO_ALIASES.anthropic).toBe("claude");
       expect(OPENCODEX_TO_QUOTIO_ALIASES["google-antigravity"]).toBe("antigravity");
-      expect(OPENCODEX_TO_QUOTIO_ALIASES.zai).toBe("zcode");
+      expect(OPENCODEX_TO_QUOTIO_ALIASES.glm).toBe("zai");
 
       expect(QUOTIO_TO_OPENCODEX_ALIASES.codex).toBe("openai");
       expect(QUOTIO_TO_OPENCODEX_ALIASES.claude).toBe("anthropic");
       expect(QUOTIO_TO_OPENCODEX_ALIASES.antigravity).toBe("google-antigravity");
-      expect(QUOTIO_TO_OPENCODEX_ALIASES.zcode).toBe("zai");
+      expect(QUOTIO_TO_OPENCODEX_ALIASES.glm).toBe("zai");
     });
   });
 

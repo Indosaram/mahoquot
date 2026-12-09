@@ -191,7 +191,7 @@ const buildHistoryStatsMock = (url: URL) => {
         groups.push({
           "bucket-start-ms": bStart,
           account: null,
-          provider: "zcode",
+          provider: "zai",
           model: "glm-5.3-flash",
           "key-label": null,
           status: null,
@@ -240,7 +240,7 @@ const buildHistoryStatsMock = (url: URL) => {
         groups.push({
           "bucket-start-ms": bStart,
           account: null,
-          provider: "zcode",
+          provider: "zai",
           model: null,
           "key-label": null,
           status: null,
@@ -276,7 +276,7 @@ const buildHistoryStatsMock = (url: URL) => {
       groups.push({
         "bucket-start-ms": null,
         account: null,
-        provider: "zcode",
+        provider: "zai",
         model: "glm-5.3-flash",
         "key-label": null,
         status: null,
@@ -295,7 +295,7 @@ const buildHistoryStatsMock = (url: URL) => {
       groups.push({
         "bucket-start-ms": null,
         account: null,
-        provider: "zcode",
+        provider: "zai",
         model: null,
         "key-label": null,
         status: null,

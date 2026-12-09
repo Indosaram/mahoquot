@@ -53,7 +53,7 @@ describe("truncateOpaqueIdentifier", () => {
     expect(truncateOpaqueIdentifier("588314d6-ZqvM9mzp@doloffer.shop")).toBe(
       "588314d6-ZqvM9mzp@doloffer.shop",
     );
-    expect(truncateOpaqueIdentifier("zcode-desktop")).toBe("zcode-desktop");
+    expect(truncateOpaqueIdentifier("kiro-desktop")).toBe("kiro-desktop");
     expect(truncateOpaqueIdentifier("cline-user-7q767m9u@superwiki.net")).toBe(
       "cline-user-7q767m9u@superwiki.net",
     );
@@ -101,8 +101,8 @@ describe("resolveAccountIdentity", () => {
     makeAccount({
       id: "desktop",
       email: "desktop@example.com",
-      label: "Zcode Desktop",
-      provider: "zcode",
+      label: "Kiro Desktop",
+      provider: "kiro",
     }),
     makeAccount({
       id: "acc-cline",
@@ -147,10 +147,10 @@ describe("resolveAccountIdentity", () => {
   });
 
   it("resolves after stripping a leading <word>- prefix", () => {
-    const resZcode = resolveAccountIdentity("zcode-desktop", accounts);
-    expect(resZcode).toEqual({
-      label: "Zcode Desktop",
-      provider: "zcode",
+    const resKiro = resolveAccountIdentity("kiro-desktop", accounts);
+    expect(resKiro).toEqual({
+      label: "Kiro Desktop",
+      provider: "kiro",
       isUnlinked: false,
     });
 
@@ -202,10 +202,10 @@ describe("resolveAccountIdentity", () => {
     expect(r3.isUnlinked).toBe(false);
     expect(r3.provider).toBe("claude");
 
-    // 4. zcode-desktop
-    const r4 = resolveAccountIdentity("zcode-desktop", accounts);
+    // 4. kiro-desktop
+    const r4 = resolveAccountIdentity("kiro-desktop", accounts);
     expect(r4.isUnlinked).toBe(false);
-    expect(r4.provider).toBe("zcode");
+    expect(r4.provider).toBe("kiro");
 
     // 5. cline-user-7q767m9u@superwiki.net
     const r5 = resolveAccountIdentity("cline-user-7q767m9u@superwiki.net", accounts);
@@ -240,8 +240,8 @@ describe("resolveProviderIdentity", () => {
     expect(resolveProviderIdentity("openai")).toBe("codex");
     expect(resolveProviderIdentity("anthropic")).toBe("claude");
     expect(resolveProviderIdentity("google-antigravity")).toBe("antigravity");
-    expect(resolveProviderIdentity("zai")).toBe("zcode");
-    expect(resolveProviderIdentity("glm")).toBe("zcode");
+    expect(resolveProviderIdentity("zai")).toBe("zai");
+    expect(resolveProviderIdentity("glm")).toBe("zai");
   });
 
   it("resolves generic provider using linked account provider", () => {
@@ -342,13 +342,13 @@ describe("assignDimensionSeeds", () => {
   const row = (key: string, provider: string, isOther = false) => ({ key, provider, isOther });
 
   it("gives colliding providers distinct seeds instead of one shared hue", () => {
-    // antigravity, zai, zcode, and cline all prefer "blue" in the dither map.
+    // antigravity, zai, and cline all prefer "blue" in the dither map.
     const seeds = assignDimensionSeeds({
       dimension: "provider",
-      seriesKeys: ["antigravity", "zcode", "cline"],
-      rows: [row("antigravity", "antigravity"), row("zcode", "zcode"), row("cline", "cline")],
+      seriesKeys: ["antigravity", "zai", "cline"],
+      rows: [row("antigravity", "antigravity"), row("zai", "zai"), row("cline", "cline")],
     });
-    const colors = [seeds.get("antigravity"), seeds.get("zcode"), seeds.get("cline")];
+    const colors = [seeds.get("antigravity"), seeds.get("zai"), seeds.get("cline")];
     expect(new Set(colors).size).toBe(3);
     // The first key keeps its preferred seed; later ones are demoted, not reshuffled.
     expect(colors[0]).toBe("blue");
@@ -367,12 +367,12 @@ describe("assignDimensionSeeds", () => {
   it("is deterministic for the same input", () => {
     const input = {
       dimension: "provider" as const,
-      seriesKeys: ["codex", "claude", "antigravity", "zcode"],
+      seriesKeys: ["codex", "claude", "antigravity", "zai"],
       rows: [
         row("codex", "codex"),
         row("claude", "claude"),
         row("antigravity", "antigravity"),
-        row("zcode", "zcode"),
+        row("zai", "zai"),
       ],
     };
     expect([...assignDimensionSeeds(input)]).toEqual([...assignDimensionSeeds(input)]);
@@ -381,17 +381,17 @@ describe("assignDimensionSeeds", () => {
   it("explains why a focused view must resolve seeds over the full analytics", () => {
     const full = assignDimensionSeeds({
       dimension: "provider",
-      seriesKeys: ["antigravity", "zcode"],
-      rows: [row("antigravity", "antigravity"), row("zcode", "zcode")],
+      seriesKeys: ["antigravity", "zai"],
+      rows: [row("antigravity", "antigravity"), row("zai", "zai")],
     });
     const narrowed = assignDimensionSeeds({
       dimension: "provider",
-      seriesKeys: ["zcode"],
-      rows: [row("zcode", "zcode")],
+      seriesKeys: ["zai"],
+      rows: [row("zai", "zai")],
     });
-    // Resolving over a narrowed view would promote zcode back to its preferred
+    // Resolving over a narrowed view would promote zai back to its preferred
     // blue and silently repaint the row the operator just focused.
-    expect(narrowed.get("zcode")).toBe("blue");
-    expect(full.get("zcode")).not.toBe("blue");
+    expect(narrowed.get("zai")).toBe("blue");
+    expect(full.get("zai")).not.toBe("blue");
   });
 });

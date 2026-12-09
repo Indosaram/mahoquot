@@ -46,7 +46,6 @@ fn member_matches_provider(member: &AccountMember, provider: &ProviderId) -> boo
         "cursor" => member.kind() == ProviderKind::Cursor,
         "kiro" => member.kind() == ProviderKind::Kiro,
         "vertex" => member.kind() == ProviderKind::Vertex,
-        "zcode" => member.kind() == ProviderKind::Zcode,
         "codex" => member.kind() == ProviderKind::Codex,
         other => member.kind() == ProviderKind::Generic && member.provider_name() == other,
     }

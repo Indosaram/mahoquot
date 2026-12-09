@@ -32,10 +32,10 @@ if [ "$mode" = --all ]; then
   [ -f "$proxy_dir/Cargo.toml" ] || die "initialize the pinned proxy submodule first"
   [ -f "$proxy_dir/ui/index.html" ] || die "missing proxy embedded console"
   [ -f crates/monitor-ui/ui/index.html ] || die "missing desktop bundled console"
-  [ "${MAHOQUOT_SKIP_GATEWAY_BUILD:-}" = 1 ] || die "pre-stage both reviewed sidecars and set MAHOQUOT_SKIP_GATEWAY_BUILD=1; automatic sidecar setup can install dependencies"
+  [ "${MAHOQUOT_SKIP_GATEWAY_BUILD:-}" = 1 ] || die "pre-stage the reviewed gateway sidecar and set MAHOQUOT_SKIP_GATEWAY_BUILD=1; automatic sidecar setup can install dependencies"
   target="${CARGO_BUILD_TARGET:-$(rustc -vV | awk '/^host:/ {print $2}')}"
   suffix=""; case "$target" in *windows*) suffix=".exe" ;; esac
-  for binary in mahoquot-gateway mahoquot-captcha-solver; do
+  for binary in mahoquot-gateway; do
     [ -f "crates/monitor-ui/gateways/$binary-$target$suffix" ] || die "missing pre-staged $binary for $target"
   done
   for directory in "$frontend" site; do

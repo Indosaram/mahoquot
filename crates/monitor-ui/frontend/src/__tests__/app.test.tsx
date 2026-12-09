@@ -317,75 +317,6 @@ describe("operations console", () => {
     expect(localStorage.getItem("mahoquot.theme")).toBe("light");
   });
 
-  it("completes the ZCode CLI flow by polling the gateway session", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let statusCalls = 0;
-    const calls: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        calls.push(url);
-        if (url.includes("/admin/stats")) {
-          return new Response(JSON.stringify(stats));
-        }
-        if (url.includes("auth-files")) {
-          return new Response(JSON.stringify({ files: [] }));
-        }
-        if (url.includes("/logs")) {
-          return new Response(JSON.stringify({ lines: [] }));
-        }
-        if (url.includes("get-auth-status")) {
-          statusCalls += 1;
-          // First poll still pending, the next one completes server-side.
-          return new Response(
-            JSON.stringify(
-              statusCalls > 1 ? { status: "ok", provider: "zcode" } : { status: "pending" },
-            ),
-          );
-        }
-        if (url.includes("zcode-auth-url")) {
-          return new Response(
-            JSON.stringify({
-              url: "https://zcode.z.ai/authorize?flow=1",
-              state: "s1",
-              provider: "zcode",
-            }),
-          );
-        }
-        return new Response(JSON.stringify({ ok: true }));
-      }),
-    );
-    vi.spyOn(window, "open").mockReturnValue(null);
-
-    render(<App />);
-    fireEvent.click(screen.getAllByText("Accounts").at(0) as HTMLElement);
-    fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Coding plan" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Z.ai" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in with ZCode" }));
-    expect(
-      await screen.findByText(/Approve the Z.AI sign-in in your browser/i),
-    ).toBeInTheDocument();
-
-    // No click on "Check authorization status" — the gateway session completes
-    // on the poller tick.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6500);
-    });
-    expect(await screen.findByText(/ZCode authorization completed/i)).toBeInTheDocument();
-    expect(calls.some((url) => url.includes("zcode-auth-url"))).toBe(true);
-    expect(statusCalls).toBeGreaterThanOrEqual(2);
-    expect(calls.some((url) => url.includes("zcode-callback"))).toBe(false);
-    await waitFor(() =>
-      expect(calls.some((url) => url.endsWith("/admin/usage/refresh"))).toBe(true),
-    );
-    expect(
-      screen.queryByRole("complementary", { name: "Provider onboarding" }),
-    ).not.toBeInTheDocument();
-    vi.useRealTimers();
-  });
-
   it("saves a custom relay target as a claude credential with the chosen plan", async () => {
     const requests: Array<{ url: string; body: string }> = [];
     vi.stubGlobal(
@@ -683,54 +614,6 @@ describe("operations console", () => {
     fireEvent.contextMenu(screen.getByRole("radio", { name: "Codex 1 account" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Move right" }));
     await waitFor(() => expect(tabLabels()).toEqual(["Claude", "Codex"]));
-  });
-
-  it("adds a Z.ai account by writing a provisioned key credential", async () => {
-    const calls: Array<{ url: string; body: string }> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (init?.method === "POST") calls.push({ url, body: String(init.body ?? "") });
-        if (url.includes("/admin/stats")) return new Response(JSON.stringify(stats));
-        if (url.includes("auth-files")) return new Response(JSON.stringify({ files: [] }));
-        if (url.includes("/logs"))
-          return new Response(
-            JSON.stringify({ records: [], "request-count": 0, "proxy-count": 0 }),
-          );
-        return new Response(JSON.stringify({ status: "ok" }));
-      }),
-    );
-
-    render(<App />);
-    fireEvent.click(screen.getAllByText("Accounts").at(0) as HTMLElement);
-    fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Coding plan" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Z.ai" }));
-    fireEvent.click(screen.getByRole("button", { name: "Paste a plan token (JWT)" }));
-
-    fireEvent.change(screen.getByLabelText("Z.ai account email"), {
-      target: { value: "me@example.com" },
-    });
-    fireEvent.change(screen.getByLabelText("Z.ai provisioned API key"), {
-      target: { value: "eyJ.plan.jwt" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-
-    await waitFor(() =>
-      expect(calls.some((call) => call.url.endsWith("/v0/management/auth-files"))).toBe(true),
-    );
-    const written = calls.find((call) => call.url.endsWith("/v0/management/auth-files"));
-    expect(JSON.parse(written?.body ?? "{}")).toEqual({
-      name: "zcode-me@example.com.json",
-      content: { type: "zcode", access_token: "eyJ.plan.jwt", email: "me@example.com" },
-    });
-    await waitFor(() =>
-      expect(calls.some((call) => call.url.endsWith("/admin/usage/refresh"))).toBe(true),
-    );
-    expect(
-      screen.queryByRole("complementary", { name: "Provider onboarding" }),
-    ).not.toBeInTheDocument();
   });
 
   it("shows Claude subscription usage windows", async () => {
@@ -1557,9 +1440,6 @@ describe("operations console", () => {
       screen.queryByRole("button", { name: /OpenAI \(Codex login\)/ }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Google Vertex AI/ })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Z\.AI — GLM Coding Plan/ }),
-    ).not.toBeInTheDocument();
   });
 
   it("allows a reference key-optional provider to save without an API key", async () => {

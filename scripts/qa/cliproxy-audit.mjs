@@ -124,7 +124,7 @@ const REQUIRED_SOURCE_INPUTS = [
   "Cargo.toml", "Cargo.lock", "ui/index.html", ".omo/upstream/route-groups.json",
   "crates/gateway/Cargo.toml", "crates/types/Cargo.toml", "crates/registry/Cargo.toml",
   "crates/router/Cargo.toml", "crates/providers/Cargo.toml",
-  "crates/registry/catalog/models-v1.json", "crates/gateway/src/compat/zcode-system-blocks.json",
+  "crates/registry/catalog/models-v1.json",
   "crates/gateway/src/compat/devin.proto",
 ];
 

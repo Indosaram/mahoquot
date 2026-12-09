@@ -150,18 +150,6 @@ describe("App review 2026-10-12 regressions", () => {
     expect(screen.queryByText(/Unsupported provider/)).not.toBeInTheDocument();
   });
 
-  it("item 1: a provider with several methods shows the method list without auto-starting", async () => {
-    const calls = stubGateway({
-      accounts: [account("z@example.com", "zcode")],
-      files: [credential("zcode-z.json", "z@example.com", "zcode")],
-    });
-    render(<App />);
-    await openAccounts();
-    await clickMenuItem(/More actions for/, /Re-authenticate/);
-    expect(await screen.findByRole("button", { name: "Paste a plan token (JWT)" })).toBeEnabled();
-    expect(calls.some((call) => call.includes("zcode-auth-url"))).toBe(false);
-  });
-
   it("item 2: one card finishing does not release another card's pending key", async () => {
     const saves = new Map<string, ReturnType<typeof deferred<Response>>>();
     stubGateway({
@@ -318,16 +306,17 @@ describe("App review 2026-10-12 regressions", () => {
   });
 
   it("item 8: the onboarding tile counts accounts under the canonical provider id", async () => {
-    stubGateway({ accounts: [account("z@example.com", "zcode")] });
+    // "glm" is a gateway alias of the Z.AI GLM Coding Plan catalog id "zai".
+    stubGateway({ accounts: [account("z@example.com", "glm")] });
     render(<App />);
     await openAccounts();
     await screen.findByText("z@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
     fireEvent.click(await screen.findByRole("button", { name: "API" }));
     fireEvent.change(await screen.findByLabelText("Search providers"), {
-      target: { value: "BigModel" },
+      target: { value: "Z.AI" },
     });
-    const tile = (await screen.findAllByRole("button", { name: /BigModel/ }))[0];
+    const tile = (await screen.findAllByRole("button", { name: /Z\.AI — GLM Coding Plan/ }))[0];
     expect(tile?.querySelector(".provider-option-count")).toHaveTextContent("1");
   });
 

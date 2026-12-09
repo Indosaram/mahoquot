@@ -99,14 +99,6 @@
       "reason": "The reference runs exec on the operator's own machine. A standalone gateway has no such machine, so the documented behaviour is explicit local execution rather than an implicit fallback; operators who need isolation set MAHOQUOT_EXEC_BRIDGE or MAHOQUOT_EXEC_ROOT."
     },
     {
-      "id": "L6-D2",
-      "area": "zcode/plan identity",
-      "site": "crates/gateway/src/compat/zcode.rs:151-200",
-      "reference": "CLIProxyAPI zcode plugin (plan vs api host selected per model family)",
-      "behavior": "The plan identity is applied per model family so a plan-scoped model is never sent to the api host and vice versa.",
-      "reason": "The reference exposes separate hosts per family without a shared identity model; applying identity per family preserves routed model semantics without rewriting the client's model name."
-    },
-    {
       "id": "L6-D3",
       "area": "opencode/catalog binding",
       "site": "crates/providers/src/opencode.rs:62-67",

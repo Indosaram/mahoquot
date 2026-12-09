@@ -61,7 +61,7 @@ Admission to the registry is governed by explicit provider policies:
 
 | Policy | Providers | Dynamic Discovery Behavior | Codex Negative Space Fallback |
 |---|---|---|---|
-| **`Closed`** | `antigravity`, `claude`, `cursor`, `kiro`, `vertex`, `zcode` | **Prohibited.** Dynamic contributions are rejected with `UnauthorizedContribution`. Model lists, capabilities, and aliases must be declared via signed catalog or local operator overrides. | Ineligible. Cannot claim unknown arbitrary models. |
+| **`Closed`** | `antigravity`, `claude`, `cursor`, `kiro`, `vertex` | **Prohibited.** Dynamic contributions are rejected with `UnauthorizedContribution`. Model lists, capabilities, and aliases must be declared via signed catalog or local operator overrides. | Ineligible. Cannot claim unknown arbitrary models. |
 | **`Discovered`** | Generic OpenAI-compatible accounts with explicit discovery enabled | **Allowed within authority mask.** Discovered model IDs are bound to the discovering account, but cannot overwrite signed catalog capabilities or alias rules. | Ineligible. |
 | **`Open`** | `codex` (OpenAI ChatGPT / Codex) | **Open Fallback.** Operates across negative space: any unmapped model request that is NOT claimed by a Closed or Discovered provider is routed to Codex fallback. | **Yes.** Codex acts as the universal open fallback for standard LLM IDs, but cannot steal models claimed by closed providers. |
 

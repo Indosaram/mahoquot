@@ -14,7 +14,6 @@ pub fn provider_id_for_kind(kind: ProviderKind) -> Option<ProviderId> {
         ProviderKind::Cursor => ProviderId::cursor(),
         ProviderKind::Kiro => ProviderId::kiro(),
         ProviderKind::Vertex => ProviderId::vertex(),
-        ProviderKind::Zcode => ProviderId::zcode(),
         ProviderKind::OpenCode => ProviderId::opencode(),
         ProviderKind::Devin | ProviderKind::Generic => return None,
     };
@@ -63,7 +62,6 @@ fn member_matches_provider_binding(
         ProviderKind::Cursor => provider_id.as_str() == "cursor",
         ProviderKind::Kiro => provider_id.as_str() == "kiro",
         ProviderKind::Vertex => provider_id.as_str() == "vertex",
-        ProviderKind::Zcode => provider_id.as_str() == "zcode",
         ProviderKind::Devin => provider_id.as_str() == "devin",
         ProviderKind::OpenCode => provider_id.as_str() == "opencode",
         ProviderKind::Generic => member.provider_name() == provider_id.as_str(),
@@ -408,7 +406,6 @@ pub fn model_entries(providers: &[ProviderKind], env_override: Option<&str>) -> 
             ProviderKind::Antigravity => "google",
             ProviderKind::Vertex => "google-vertex",
             ProviderKind::Claude => "anthropic",
-            ProviderKind::Zcode => "z-ai",
             ProviderKind::Kiro => "kiro",
             ProviderKind::Cursor => "cursor",
             ProviderKind::Codex
@@ -545,7 +542,6 @@ mod tests {
                 "google",
             ),
             (ProviderKind::Claude, ProviderId::claude(), "anthropic"),
-            (ProviderKind::Zcode, ProviderId::zcode(), "z-ai"),
             (ProviderKind::Kiro, ProviderId::kiro(), "kiro"),
             (ProviderKind::Cursor, ProviderId::cursor(), "cursor"),
             (ProviderKind::Vertex, ProviderId::vertex(), "google-vertex"),
@@ -576,7 +572,6 @@ mod tests {
                 ProviderKind::Codex,
                 ProviderKind::Antigravity,
                 ProviderKind::Claude,
-                ProviderKind::Zcode,
                 ProviderKind::Kiro,
                 ProviderKind::Cursor,
                 ProviderKind::Vertex,
@@ -586,7 +581,6 @@ mod tests {
         let expected_total = DEFAULT_MODELS.len()
             + registry_models_for(ProviderId::antigravity()).len()
             + registry_models_for(ProviderId::claude()).len()
-            + registry_models_for(ProviderId::zcode()).len()
             + registry_models_for(ProviderId::kiro()).len()
             + registry_models_for(ProviderId::cursor()).len()
             + registry_models_for(ProviderId::vertex()).len();

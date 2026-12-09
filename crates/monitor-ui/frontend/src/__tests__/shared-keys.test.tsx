@@ -404,7 +404,7 @@ describe("SharedKeysCard", () => {
   it("dedupes account providers and model owned_by to canonical provider options", () => {
     renderCard({
       availableAccounts: [
-        { id: "acc_z", provider: "zcode" },
+        { id: "acc_z", provider: "zai" },
         { id: "acc_c", provider: "claude" },
         { id: "acc_o", provider: "codex" },
         { id: "acc_a", provider: "antigravity" },
@@ -423,13 +423,13 @@ describe("SharedKeysCard", () => {
     expect(screen.queryByRole("checkbox", { name: "anthropic" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "openai" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "google" })).toBeNull();
-    expect(screen.getByRole("checkbox", { name: "zcode" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "zai" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "claude" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "codex" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "antigravity" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "zcode" }));
-    expect(screen.getByText("acc_z · zcode")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "zai" }));
+    expect(screen.getByText("acc_z · zai")).toBeInTheDocument();
     expect(screen.getByText("glm-5.3-flash")).toBeInTheDocument();
     expect(screen.queryByText("claude-sonnet")).toBeNull();
   });

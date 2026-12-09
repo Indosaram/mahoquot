@@ -78,7 +78,6 @@ const KNOWN_PROVIDER_PREFIXES = [
   "antigravity-",
   "claude-",
   "codex-",
-  "zcode-",
   "generic-",
 ];
 

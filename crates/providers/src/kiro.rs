@@ -768,7 +768,7 @@ mod tests {
             "kiro-a.json",
             "kiro-b.json",
             "codex-a.json",
-            "zcode-a.json",
+            "cursor-a.json",
             "kiro-old.bak",
         ] {
             std::fs::write(dir.join(name), "{}").expect("write");

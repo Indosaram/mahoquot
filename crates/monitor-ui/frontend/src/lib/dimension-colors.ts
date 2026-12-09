@@ -26,7 +26,6 @@ const PROVIDER_DITHER_MAP: Readonly<Record<string, DitherColor>> = {
   kiro: "purple",
   cursor: "grey",
   zai: "blue",
-  zcode: "blue",
   cline: "blue",
   ccapi: "orange",
   straitly: "purple",
@@ -78,7 +77,7 @@ export const dimensionColor = (
  *
  * `dimensionDitherColor` alone is a single-key lookup, and the provider table
  * intentionally gives several providers the same preferred seed (`antigravity`,
- * `zai`, `zcode`, and `cline` all prefer `blue`). Painting a stack from that
+ * `zai`, and `cline` all prefer `blue`). Painting a stack from that
  * lookup alone makes two series identical; de-duplicating in only one consumer
  * makes one provider two colours on one screen. Both the activity chart and the
  * mix bar read this map, so a key has exactly one hue everywhere.

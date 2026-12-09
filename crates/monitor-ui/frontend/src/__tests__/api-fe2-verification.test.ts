@@ -46,7 +46,7 @@ describe("FE2 export falsification", () => {
 
 describe("FE2 excluded-model validation", () => {
   it("validates a wrapped map only once and preserves its keys, duplicates, and model order", async () => {
-    const excluded = { zcode: ["model-b", "model-a", "model-b"], codex: [] };
+    const excluded = { zai: ["model-b", "model-a", "model-b"], codex: [] };
     stubBody(JSON.stringify({ "oauth-excluded-models": excluded, unused: true }));
     const validate = vi.spyOn(ExcludedModelsSchema, "_parse");
 
@@ -58,7 +58,7 @@ describe("FE2 excluded-model validation", () => {
   });
 
   it("preserves the bare-map response shape", async () => {
-    const excluded = { zcode: ["model-b", "model-a", "model-b"], codex: [] };
+    const excluded = { zai: ["model-b", "model-a", "model-b"], codex: [] };
     stubBody(JSON.stringify(excluded));
     await expect(management().excludedModels()).resolves.toEqual(excluded);
   });

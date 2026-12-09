@@ -44,8 +44,6 @@ fi
 HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
 BUILD_TARGET="${MAHOQUOT_BUILD_TARGET:-$HOST_TARGET}"
 BUILD_PROFILE="${MAHOQUOT_BUILD_PROFILE:-release}"
-SUFFIX=""
-[[ "$BUILD_TARGET" != *windows* ]] || SUFFIX=".exe"
 case "$BUILD_PROFILE" in
   debug) PROFILE_ARGS=() ;;
   release) PROFILE_ARGS=(--release) ;;
@@ -56,10 +54,7 @@ set +u
 PROFILE_EXPANDED="${PROFILE_ARGS[@]}"
 set -u
 case "$BUILD_TARGET" in
-  aarch64-apple-darwin) BUN_TARGET=bun-darwin-arm64 ;;
-  x86_64-apple-darwin) BUN_TARGET=bun-darwin-x64 ;;
-  x86_64-pc-windows-msvc) BUN_TARGET=bun-windows-x64 ;;
-  x86_64-unknown-linux-gnu) BUN_TARGET=bun-linux-x64 ;;
+  aarch64-apple-darwin|x86_64-apple-darwin|x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu) ;;
   *) echo "Unsupported sidecar target: $BUILD_TARGET" >&2; exit 1 ;;
 esac
 # Cargo metadata honors both CARGO_TARGET_DIR and .cargo/config.toml. Use the
@@ -90,28 +85,4 @@ if [[ "$BUILD_TARGET" == *apple* ]]; then
   codesign --force --sign - "$DEST"
 fi
 
-echo "==> Building captcha solver sidecar (bun compile)..."
-SOLVER_DIR="$PROXY_DIR/captcha-solver"
-if [[ ! -f "$SOLVER_DIR/package.json" ]]; then
-  echo "Missing captcha solver source at: $SOLVER_DIR" >&2
-  exit 1
-fi
-(
-  cd "$SOLVER_DIR"
-  if [[ "${MAHOQUOT_SKIP_SOLVER_INSTALL:-0}" != 1 ]]; then
-    bun install --frozen-lockfile
-  fi
-  BUN_INSTALL_AUTO=disable bun build --compile --target="$BUN_TARGET" index.ts --outfile "$REPO_ROOT/crates/monitor-ui/gateways/mahoquot-captcha-solver-$BUILD_TARGET$SUFFIX"
-)
-SOLVER_DEST="crates/monitor-ui/gateways/mahoquot-captcha-solver-$BUILD_TARGET"
-case "$BUILD_TARGET" in
-  *windows*)
-    SOLVER_DEST="${SOLVER_DEST}.exe"
-    ;;
-esac
-if [[ "$BUILD_TARGET" == *apple* ]]; then
-  codesign --force --sign - "$SOLVER_DEST"
-fi
-
 echo "==> Gateway sidecar ready at: $DEST"
-echo "==> Captcha solver sidecar ready at: $SOLVER_DEST"

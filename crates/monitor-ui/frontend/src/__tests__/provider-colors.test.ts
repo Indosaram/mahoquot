@@ -6,13 +6,14 @@ describe("provider colors", () => {
     expect(providerColors.codex).toBe("#10A37F");
     expect(providerColors.antigravity).toBe("#3186FF");
     expect(providerColors.claude).toBe("#D97757");
-    expect(providerColors.zcode).toBe("#22B8CF");
+    expect(providerColors.zai).toBe("#56D4DD");
     expect(providerColors.cline).toBe("#4ADE80");
     expect(providerColors.generic).toBe("#94A3B8");
   });
 
-  it("resolves accent colors for zcode, cline and generic without falling back to grey", () => {
-    expect(providerColor("zcode")).toBe("#22B8CF");
+  it("resolves accent colors for zai, cline and generic without falling back to grey", () => {
+    expect(providerColor("zai")).toBe("#56D4DD");
+    expect(providerColor("glm")).toBe("#56D4DD");
     expect(providerColor("cline")).toBe("#4ADE80");
     expect(providerColor("generic")).toBe("#94A3B8");
   });

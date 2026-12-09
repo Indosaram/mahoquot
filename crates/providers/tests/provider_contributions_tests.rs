@@ -91,9 +91,6 @@ const LEGACY_VERTEX_MODELS: [&str; 21] = [
     "gemini-3.7-flash-thinking",
 ];
 
-const LEGACY_ZCODE_MODELS: [&str; 5] =
-    ["glm-4.6", "glm-5.1", "glm-5.2", "glm-5.3", "glm-5.3-flash"];
-
 #[test]
 fn test_antigravity_typed_contribution_and_capabilities() {
     let contrib = mahoquot_providers::antigravity::default_contribution();
@@ -298,34 +295,6 @@ fn test_vertex_typed_contribution_and_capabilities() {
     ));
 
     // Exclusions
-    assert!(!contrib.supports_model("claude-sonnet-4-6"));
-    assert!(!contrib.supports_model("gpt-5.6-sol"));
-}
-
-#[test]
-fn test_zcode_typed_contribution_and_capabilities() {
-    let contrib = mahoquot_providers::zcode::default_contribution();
-    assert_eq!(contrib.provider_id, ProviderId::zcode());
-    assert_eq!(contrib.policy(), ProviderPolicy::Closed);
-
-    for id in LEGACY_ZCODE_MODELS {
-        assert!(
-            contrib.supports_model(id),
-            "Zcode contribution must support legacy model {id}"
-        );
-        assert!(
-            mahoquot_providers::zcode::is_zcode_model(id),
-            "is_zcode_model must return true for legacy model {id}"
-        );
-    }
-    assert_eq!(contrib.models.len(), 5);
-
-    let glm_caps = contrib
-        .capability_profile("glm-5.3-flash")
-        .expect("glm-5.3-flash capabilities");
-    assert!(glm_caps.contains(&ModelCapability::Chat));
-    assert!(glm_caps.contains(&ModelCapability::Tools));
-
     assert!(!contrib.supports_model("claude-sonnet-4-6"));
     assert!(!contrib.supports_model("gpt-5.6-sol"));
 }

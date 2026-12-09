@@ -49,7 +49,6 @@ async function createSyntheticSSDEnvironment(dir) {
     "crates/providers/Cargo.toml": "[package]\nname = 'providers'\n",
     "crates/gateway/src/main.rs": "fn main() {}\n",
     "crates/registry/catalog/models-v1.json": "{}\n",
-    "crates/gateway/src/compat/zcode-system-blocks.json": "[]\n",
     "crates/gateway/src/compat/devin.proto": 'syntax = "proto3";\n',
     "ui/index.html": "<html>synthetic</html>\n",
     ".omo/upstream/route-groups.json": "{}\n",

@@ -56,8 +56,7 @@ export type OnboardingStep =
       readonly kind: "devin-cli-import";
       readonly identity: string;
       readonly label: string;
-    }
-  | { readonly kind: "zcode-key"; readonly email: string; readonly key: string };
+    };
 
 export const PROVIDER_STEP: OnboardingStep = { kind: "providers" };
 export const ACCOUNT_KIND_STEP: OnboardingStep = { kind: "account-kind" };
@@ -235,24 +234,6 @@ export const ONBOARDING_PROVIDERS: readonly OnboardingProvider[] = [
     methods: [{ id: "xai", name: "Sign in with xAI", hint: "Opens the xAI consent page." }],
   },
   {
-    glyph: "zcode",
-    name: "Z.ai",
-    methods: [
-      {
-        id: "zcode",
-        name: "Sign in with ZCode",
-        hint: "Opens the Z.AI consent page; the gateway polls for approval and completes the login itself.",
-      },
-      {
-        id: "zcode-key",
-        name: "Paste a plan token (JWT)",
-        // The Start Plan JWT is normally fetched by the gateway's CLI poll flow;
-        // pasting skips the browser round-trip entirely.
-        hint: "Paste the start-plan JWT (e.g. from the ZCode client config) without signing in.",
-      },
-    ],
-  },
-  {
     glyph: "devin",
     name: "Devin",
     methods: [
@@ -298,8 +279,6 @@ export const formStepFor = (methodId: string): OnboardingStep | null => {
         label: "ClinePass",
         apiKey: "",
       };
-    case "zcode-key":
-      return { kind: "zcode-key", email: "", key: "" };
     case "devin-token":
       return {
         kind: "devin-token",

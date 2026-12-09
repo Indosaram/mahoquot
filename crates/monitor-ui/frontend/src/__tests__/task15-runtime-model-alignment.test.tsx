@@ -247,8 +247,8 @@ describe("Task 15: Runtime model consumption and catalog metadata alignment", ()
     expect(normalizeToQuotioProviderId("google-antigravity")).toBe("antigravity");
     expect(normalizeToOpenCodexProviderId("antigravity")).toBe("google-antigravity");
 
-    expect(normalizeToQuotioProviderId("zai")).toBe("zcode");
-    expect(normalizeToOpenCodexProviderId("zcode")).toBe("zai");
+    expect(normalizeToQuotioProviderId("glm")).toBe("zai");
+    expect(normalizeToOpenCodexProviderId("glm")).toBe("zai");
 
     // Presets lookup
     const anthropic = getProviderPreset("claude");

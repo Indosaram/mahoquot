@@ -2863,37 +2863,6 @@
         "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
       }
     },
-    "glm-4.6": {
-      "id": "glm-4.6",
-      "owned_by": "z-ai",
-      "capabilities": [
-        "chat",
-        "tools"
-      ],
-      "bindings": {
-        "zcode": {
-          "provider_id": "zcode",
-          "policy": "closed",
-          "source": "embedded_fallback",
-          "capabilities": [
-            "chat",
-            "tools"
-          ],
-          "authority": {
-            "models": true,
-            "capabilities": true,
-            "aliases": true,
-            "prefixes": true,
-            "upstream_id": true
-          },
-          "priority": 100
-        }
-      },
-      "aliases": [],
-      "metadata": {
-        "context_limit": "131072"
-      }
-    },
     "glm-5": {
       "id": "glm-5",
       "owned_by": "z-ai",
@@ -2933,23 +2902,6 @@
         "tools"
       ],
       "bindings": {
-        "zcode": {
-          "provider_id": "zcode",
-          "policy": "closed",
-          "source": "embedded_fallback",
-          "capabilities": [
-            "chat",
-            "tools"
-          ],
-          "authority": {
-            "models": true,
-            "capabilities": true,
-            "aliases": true,
-            "prefixes": true,
-            "upstream_id": true
-          },
-          "priority": 100
-        },
         "opencode": {
           "provider_id": "opencode",
           "policy": "discovered",
@@ -2981,23 +2933,6 @@
         "tools"
       ],
       "bindings": {
-        "zcode": {
-          "provider_id": "zcode",
-          "policy": "closed",
-          "source": "embedded_fallback",
-          "capabilities": [
-            "chat",
-            "tools"
-          ],
-          "authority": {
-            "models": true,
-            "capabilities": true,
-            "aliases": true,
-            "prefixes": true,
-            "upstream_id": true
-          },
-          "priority": 100
-        },
         "opencode": {
           "provider_id": "opencode",
           "policy": "discovered",
@@ -3029,23 +2964,6 @@
         "tools"
       ],
       "bindings": {
-        "zcode": {
-          "provider_id": "zcode",
-          "policy": "closed",
-          "source": "embedded_fallback",
-          "capabilities": [
-            "chat",
-            "tools"
-          ],
-          "authority": {
-            "models": true,
-            "capabilities": true,
-            "aliases": true,
-            "prefixes": true,
-            "upstream_id": true
-          },
-          "priority": 100
-        },
         "opencode": {
           "provider_id": "opencode",
           "policy": "discovered",
@@ -3062,37 +2980,6 @@
             "upstream_id": true
           },
           "priority": 90
-        }
-      },
-      "aliases": [],
-      "metadata": {
-        "context_limit": "1000000"
-      }
-    },
-    "glm-5.3-flash": {
-      "id": "glm-5.3-flash",
-      "owned_by": "z-ai",
-      "capabilities": [
-        "chat",
-        "tools"
-      ],
-      "bindings": {
-        "zcode": {
-          "provider_id": "zcode",
-          "policy": "closed",
-          "source": "embedded_fallback",
-          "capabilities": [
-            "chat",
-            "tools"
-          ],
-          "authority": {
-            "models": true,
-            "capabilities": true,
-            "aliases": true,
-            "prefixes": true,
-            "upstream_id": true
-          },
-          "priority": 100
         }
       },
       "aliases": [],
@@ -4775,8 +4662,7 @@
     "opencode": "discovered",
     "opencode-zen": "discovered",
     "qwen": "discovered",
-    "vertex": "closed",
-    "zcode": "closed"
+    "vertex": "closed"
   },
   "aliases": {
     "gemini-3.1-pro-high": {

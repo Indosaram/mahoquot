@@ -1905,10 +1905,7 @@ fn resolve_target(
                 replay: None,
             });
         }
-        if matches!(
-            member.kind(),
-            crate::account::ProviderKind::Claude | crate::account::ProviderKind::Zcode
-        ) {
+        if member.kind() == crate::account::ProviderKind::Claude {
             let mut anthropic_val: serde_json::Value = if plan.mode == RelayMode::Anthropic {
                 let bytes = body_with_model(&plan.original_body, upstream_model);
                 let mut value: serde_json::Value =
@@ -1977,19 +1974,9 @@ fn resolve_target(
                 }
             }
 
-            if member.kind() == crate::account::ProviderKind::Zcode {
-                let user_id =
-                    mahoquot_providers::zcode::plan_user_id_from_jwt(&member.access_token());
-                compat::zcode::apply_zcode_plan_identity(
-                    &mut anthropic_val,
-                    upstream_model,
-                    user_id.as_deref(),
-                );
-            }
-
             // Anthropic answers a fifth cache_control breakpoint with HTTP 400.
             // Every Anthropic-shaped body built in THIS branch (subscription,
-            // relay, Zcode) leaves here, so the cap runs last: after the
+            // relay) leaves here, so the cap runs last: after the
             // path-specific placement above may have added its own markers. The
             // Generic anthropic adapter returns earlier and is capped by the
             // translator itself.
@@ -2229,22 +2216,6 @@ async fn send_upstream(
         }
     }
 
-    let plan_replay = (member.kind() == crate::account::ProviderKind::Zcode).then(|| {
-        crate::plan_captcha::ReplayPieces {
-            client: &client,
-            url: target_url,
-            headers: member_headers.clone(),
-            content_type: headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string),
-            accept: accept.map(str::to_string),
-            body: body_bytes.clone(),
-            config_url: state.captcha_config_url.clone(),
-            solver_bin: state.captcha_solver_bin.clone(),
-            solve_gate: &state.captcha_solve_gate,
-        }
-    });
     if protocol != compat::Protocol::CommandCode {
         strip_ingress_headers(&mut member_headers, headers);
     }
@@ -2368,149 +2339,10 @@ async fn send_upstream(
     };
     let elapsed_ms = req_start.elapsed().as_secs_f64() * 1000.0;
     state.monitor.record_ttft(member.id(), elapsed_ms);
-    let resp = if member.kind() == crate::account::ProviderKind::Zcode {
-        zcode_plan_gateway_response(resp, plan_replay.as_ref()).await
-    } else {
-        resp
-    };
     Ok(UpstreamExchange {
         response: resp,
         cursor_reply,
     })
-}
-
-/// The plan gateway reports business errors (quota, auth, WAF) inside HTTP 200
-/// JSON bodies — for streaming requests leaving them in place surfaces
-/// downstream as a silently truncated SSE stream. Map the known shapes onto
-/// real statuses; genuine message bodies pass through untouched.
-///
-/// Non-2xx WAF challenges (verify-param header or in-body 3007) are resolved
-/// when a replay context is available: the vendored traceless solver mints a
-/// single-use verify param and the challenged request replays ONCE with it.
-/// A replay that is challenged again, a solve failure, and biz 3012 are hard
-/// blocks surfacing as 502 — retrying into a hard block only deepens it (the
-/// reference implementation's posture).
-async fn zcode_plan_gateway_response(
-    resp: reqwest::Response,
-    pieces: Option<&crate::plan_captcha::ReplayPieces<'_>>,
-) -> reqwest::Response {
-    let status = resp.status();
-    let is_json = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
-        .unwrap_or(false);
-    if status.is_success() && !is_json {
-        return resp;
-    }
-    let challenge_header = resp
-        .headers()
-        .get(mahoquot_providers::zcode::ZCODE_CAPTCHA_PARAM_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    let upstream_headers = resp.headers().clone();
-    let body = match bounded_response_bytes(resp).await {
-        Ok(body) => body,
-        Err(message) => return buffered_failure_response(&message),
-    };
-    if !status.is_success() {
-        if challenge_header
-            || mahoquot_providers::zcode::ZCODE_CAPTCHA_BODY_MARKERS
-                .iter()
-                .any(|marker| body.windows(marker.len()).any(|w| w == marker.as_bytes()))
-        {
-            return match pieces {
-                Some(pieces) => match crate::plan_captcha::resolve_challenge(pieces).await {
-                    Ok(replayed) => {
-                        let replay_status = replayed.status();
-                        let replay_json = replayed
-                            .headers()
-                            .get(reqwest::header::CONTENT_TYPE)
-                            .and_then(|v| v.to_str().ok())
-                            .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
-                            .unwrap_or(false);
-                        if replay_status.is_success() && !replay_json {
-                            return replayed;
-                        }
-                        let replay_headers = replayed.headers().clone();
-                        let replay_body = match bounded_response_bytes(replayed).await {
-                            Ok(body) => body,
-                            Err(message) => return buffered_failure_response(&message),
-                        };
-                        let replay_challenge = mahoquot_providers::zcode::is_plan_captcha_challenge(
-                            replay_status.as_u16(),
-                            replay_headers
-                                .get(mahoquot_providers::zcode::ZCODE_CAPTCHA_PARAM_HEADER)
-                                .and_then(|v| v.to_str().ok()),
-                            &String::from_utf8_lossy(&replay_body),
-                        );
-                        if replay_challenge {
-                            plan_challenge_502(
-                                    "challenge persisted after captcha solve replay — hard block, retry after a few minutes",
-                                )
-                        } else {
-                            map_plan_body(replay_status, replay_headers, &replay_body)
-                        }
-                    }
-                    Err(failure) => {
-                        plan_challenge_502(&format!("automatic solve failed: {failure}"))
-                    }
-                },
-                None => plan_challenge_502(
-                    "no captcha solver is available in this relay — retry after a few minutes",
-                ),
-            };
-        }
-        return rebuild_plan_response(status, &upstream_headers, &body);
-    }
-    map_plan_body(status, upstream_headers, &body)
-}
-
-/// Shared tail: a JSON body is inspected for in-200 business errors (quota,
-/// auth, WAF); anything unparseable or with `code` 0 passes through untouched.
-fn map_plan_body(
-    status: reqwest::StatusCode,
-    upstream_headers: http::HeaderMap,
-    body: &[u8],
-) -> reqwest::Response {
-    let parsed: serde_json::Value = match serde_json::from_slice(body) {
-        Ok(parsed) => parsed,
-        Err(_) => return rebuild_plan_response(status, &upstream_headers, body),
-    };
-    let code = parsed.get("code").and_then(serde_json::Value::as_i64);
-    let Some(code) = code else {
-        return rebuild_plan_response(status, &upstream_headers, body);
-    };
-    if code == 0 {
-        return rebuild_plan_response(status, &upstream_headers, body);
-    }
-    let (mapped_status, error_type) = mahoquot_providers::zcode::plan_biz_error(code);
-    let message = format!(
-        "zcode-plan: gateway biz error {code}: {}",
-        parsed
-            .get("msg")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown")
-    );
-    let error_body = serde_json::to_vec(&serde_json::json!({
-        "error": { "message": message, "type": error_type, "code": code }
-    }))
-    .unwrap_or_default();
-    let mapped = StatusCode::from_u16(mapped_status).unwrap_or(StatusCode::BAD_GATEWAY);
-    rebuild_plan_response(mapped, &http::HeaderMap::new(), &error_body)
-}
-
-fn plan_challenge_502(message: &str) -> reqwest::Response {
-    let body = serde_json::to_vec(&serde_json::json!({
-        "error": {
-            "message": format!("zcode-plan: the gateway issued a WAF captcha challenge (biz 3007); {message}"),
-            "type": "upstream_error"
-        }
-    }))
-    .unwrap_or_default();
-    rebuild_plan_response(StatusCode::BAD_GATEWAY, &http::HeaderMap::new(), &body)
 }
 
 /// Rebuild a reqwest response after its body was consumed. Hop-by-hop and
@@ -2785,8 +2617,8 @@ pub(crate) fn resolve_cline_deadline(
 }
 
 /// A 429 whose body says the account ran out of usage budget rather than
-/// misbehaving — cline's daily free limit (`INFERENCE_CAP_ERROR`) or the
-/// zcode plan's quota biz error (1005). Exhaustion is an expected state the
+/// misbehaving — cline's daily free limit (`INFERENCE_CAP_ERROR`), credit
+/// exhaustion, or a kiro quota payment error. Exhaustion is an expected state the
 /// cooldown deadline already surfaces, so it must not be recorded as an
 /// account error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2984,22 +2816,10 @@ fn failure_is_limit_exhaustion(body: &[u8]) -> bool {
     if parse_cline_cap_error(body).is_some() || failure_is_insufficient_credits(body) {
         return true;
     }
-    if matches!(
+    matches!(
         classify_kiro_payment_error(body),
         KiroPaymentClassification::QuotaExhausted(_)
-    ) {
-        return true;
-    }
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|parsed| {
-            parsed
-                .get("error")
-                .and_then(|error| error.get("code"))
-                .and_then(serde_json::Value::as_i64)
-        })
-        .map(|code| code == mahoquot_providers::zcode::PLAN_QUOTA_BIZ_CODE)
-        .unwrap_or(false)
+    )
 }
 
 /// A 400 whose body says the request itself was too large for the upstream
@@ -4683,7 +4503,6 @@ fn member_provider_id(member: &AccountMember) -> Option<ProviderId> {
         crate::account::ProviderKind::Claude => ProviderId::claude(),
         crate::account::ProviderKind::Cursor => ProviderId::cursor(),
         crate::account::ProviderKind::Kiro => ProviderId::kiro(),
-        crate::account::ProviderKind::Zcode => ProviderId::zcode(),
         crate::account::ProviderKind::Vertex => ProviderId::vertex(),
         crate::account::ProviderKind::Devin => ProviderId::devin(),
         crate::account::ProviderKind::OpenCode => ProviderId::opencode(),
@@ -9240,12 +9059,6 @@ mod limit_exhaustion_tests {
     }
 
     #[test]
-    fn zcode_plan_quota_body_is_limit_exhaustion() {
-        let body = br#"{"error":{"code":1005,"message":"zcode-plan: gateway biz error 1005: exceed quota limit","type":"rate_limit_error"}}"#;
-        assert!(failure_is_limit_exhaustion(body));
-    }
-
-    #[test]
     fn other_429_bodies_are_not_limit_exhaustion() {
         assert!(!failure_is_limit_exhaustion(br#"{"error":"rate limited"}"#));
         assert!(!failure_is_limit_exhaustion(br#"{"error":{"code":1006}}"#));
@@ -9585,7 +9398,7 @@ mod routing_tests {
     }
 
     #[tokio::test]
-    async fn buffered_upstream_limits_cover_chunked_errors_and_zcode() {
+    async fn buffered_upstream_limits_cover_chunked_errors() {
         assert_eq!(
             bounded_response_bytes(chunked_response(StatusCode::OK, false))
                 .await
@@ -9601,10 +9414,6 @@ mod routing_tests {
         let failure = extract_failure(chunked_response(StatusCode::BAD_REQUEST, true), 400).await;
         assert_eq!(failure.status, StatusCode::BAD_GATEWAY);
         assert!(failure.body.len() < 1024);
-        let response =
-            zcode_plan_gateway_response(chunked_response(StatusCode::OK, true), None).await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert!(bounded_response_bytes(response).await.unwrap().len() < 1024);
     }
 
     #[tokio::test]
@@ -9845,7 +9654,6 @@ mod routing_tests {
             "claude",
             "cursor",
             "kiro",
-            "zcode",
             "vertex",
         ] {
             std::fs::write(auth_dir.join(format!("{kind}-test.json")), credential(kind))
@@ -10424,7 +10232,6 @@ mod routing_tests {
             "gpt-5.6-sol",
             "gemini-3.7-flash-high",
             "claude-sonnet-4-5-20250929",
-            "glm-5.3",
             "kiro/claude-opus-5.5",
             "cursor/auto",
         ] {

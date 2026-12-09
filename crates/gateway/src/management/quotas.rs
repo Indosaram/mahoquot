@@ -22,7 +22,6 @@ fn provider_supports_quota(kind: ProviderKind) -> bool {
             | ProviderKind::Claude
             | ProviderKind::Cursor
             | ProviderKind::Kiro
-            | ProviderKind::Zcode
     )
 }
 
@@ -33,7 +32,6 @@ fn provider_display_name(id: &str) -> &'static str {
         "claude" => "Claude",
         "cursor" => "Cursor",
         "kiro" => "Kiro",
-        "zcode" => "Zcode",
         _ => "Provider",
     }
 }

@@ -134,27 +134,26 @@ async fn spawn_gateway(auth_dir: &Path) -> String {
 
 #[test]
 fn pool_loads_every_supported_provider_from_one_auth_dir() {
-    let dir = TempAuthDir::new("six");
+    let dir = TempAuthDir::new("five");
     let kinds = [
         ("codex", ProviderKind::Codex),
         ("antigravity", ProviderKind::Antigravity),
         ("claude", ProviderKind::Claude),
         ("cursor", ProviderKind::Cursor),
         ("kiro", ProviderKind::Kiro),
-        ("zcode", ProviderKind::Zcode),
     ];
     for (name, _) in kinds {
         dir.write(&format!("{name}-user.json"), &credential(name));
     }
 
     let members = load_account_members(dir.path()).expect("loader must succeed");
-    assert_eq!(members.len(), 6, "expected one member per provider");
+    assert_eq!(members.len(), 5, "expected one member per provider");
 
     let mut loaded: Vec<&str> = members.iter().map(|m| m.kind().as_str()).collect();
     loaded.sort_unstable();
     assert_eq!(
         loaded,
-        vec!["antigravity", "claude", "codex", "cursor", "kiro", "zcode"]
+        vec!["antigravity", "claude", "codex", "cursor", "kiro"]
     );
 }
 
@@ -189,7 +188,7 @@ fn an_auth_dir_with_only_bad_credentials_yields_an_empty_pool_rather_than_an_err
 #[test]
 fn each_provider_only_claims_models_it_can_actually_serve() {
     let dir = TempAuthDir::new("models");
-    for name in ["codex", "claude", "cursor", "kiro", "zcode"] {
+    for name in ["codex", "claude", "cursor", "kiro"] {
         dir.write(&format!("{name}-user.json"), &credential(name));
     }
     let members = load_account_members(dir.path()).expect("load");
@@ -204,12 +203,10 @@ fn each_provider_only_claims_models_it_can_actually_serve() {
     // A Kiro account must not be picked for an OpenAI model: it cannot serve it,
     // and routing there would send the request to the wrong upstream entirely.
     assert!(!by_kind(ProviderKind::Kiro).supports_model("gpt-5.6-sol"));
-    assert!(!by_kind(ProviderKind::Zcode).supports_model("gpt-5.6-sol"));
     assert!(!by_kind(ProviderKind::Claude).supports_model("gpt-5.6-sol"));
 
     // ...but each must claim its own catalogue.
     assert!(by_kind(ProviderKind::Kiro).supports_model("kiro/claude-opus-5.5"));
-    assert!(by_kind(ProviderKind::Zcode).supports_model("glm-5.2"));
     assert!(by_kind(ProviderKind::Claude).supports_model("claude-sonnet-4-5-20250929"));
 }
 

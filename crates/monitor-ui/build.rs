@@ -169,14 +169,7 @@ fn stage_bundle_sidecar(proxy_dir: Option<&Path>) {
     );
     if std::env::var_os("MAHOQUOT_SKIP_GATEWAY_BUILD").is_none() {
         let proxy = proxy_dir.expect("proxy source is required to build sidecars");
-        for input in [
-            "Cargo.toml",
-            "Cargo.lock",
-            "crates",
-            "captcha-solver/index.ts",
-            "captcha-solver/package.json",
-            "captcha-solver/bun.lock",
-        ] {
+        for input in ["Cargo.toml", "Cargo.lock", "crates"] {
             println!("cargo:rerun-if-changed={}", proxy.join(input).display());
         }
         use std::hash::{Hash, Hasher};
@@ -205,7 +198,7 @@ fn stage_bundle_sidecar(proxy_dir: Option<&Path>) {
             .expect("run sidecar setup");
         assert!(status.success(), "sidecar setup failed");
     }
-    for name in ["mahoquot-gateway", "mahoquot-captcha-solver"] {
+    for name in ["mahoquot-gateway"] {
         let staged = manifest
             .join("gateways")
             .join(format!("{name}-{target}{suffix}"));
@@ -227,7 +220,7 @@ fn sync_dev_gateway(_proxy_dir: Option<&Path>) {
         .ancestors()
         .nth(3)
         .expect("Cargo profile output directory");
-    for name in ["mahoquot-gateway", "mahoquot-captcha-solver"] {
+    for name in ["mahoquot-gateway"] {
         let source = manifest
             .join("gateways")
             .join(format!("{name}-{target}{suffix}"));

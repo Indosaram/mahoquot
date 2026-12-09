@@ -669,7 +669,7 @@ const stressAccountsStats = {
   ttft: { p50_ms: 95, p90_ms: 180, p99_ms: 320, samples: 1_000 },
   accounts: Array.from({ length: 24 }, (_, i) => ({
     id: `stress-account-${i}-with-a-very-long-runtime-identifier-for-stress-testing-${i}@example.com`,
-    provider: ["codex", "claude", "antigravity", "kiro", "cursor", "zcode"][i % 6] as string,
+    provider: ["codex", "claude", "antigravity", "kiro", "cursor", "qwen"][i % 6] as string,
     health: {
       status: (i % 3 === 0 ? "available" : i % 3 === 1 ? "cooldown" : "error") as
         | "available"
@@ -698,7 +698,7 @@ const stressCredentialsPayload = {
     path: `/auth/stress-cred-${i}.json`,
     size: 256,
     label: `${longStressLabel} #${i}`,
-    type: ["codex", "claude", "antigravity", "kiro", "cursor", "zcode"][i % 6] as string,
+    type: ["codex", "claude", "antigravity", "kiro", "cursor", "qwen"][i % 6] as string,
     email: `stress-user-${i}-${unbrokenToken.slice(0, 32)}@example.com`,
     disabled: i % 5 === 0,
     unavailable: false,
@@ -1249,29 +1249,6 @@ test("overlay containment under responsive 390x844 viewport and long content str
 
   await closeConfigBtn.click();
   await expect(configDrawer).toHaveCount(0);
-});
-
-// Ported from the deleted zcode-methods.spec.ts (plan D3): the Z.ai tile must
-// offer the gateway-session sign-in and the plan-JWT paste method.
-test("z.ai tile exposes zcode methods and waits for browser approval", async ({ page }) => {
-  await installMocks(page);
-  await page.route(/zcode-auth-url$/, (route) =>
-    route.fulfill({
-      json: { url: "https://zcode.z.ai/authorize?a=1", state: "s1", provider: "zcode" },
-    }),
-  );
-  await page.setViewportSize({ width: 1100, height: 720 });
-  await page.goto("/management.html");
-  await page
-    .getByRole("button", { name: /Accounts/ })
-    .first()
-    .click();
-  await page.getByRole("button", { name: "Add account" }).click();
-  await openProviderCatalog(page, "Coding plan");
-  await page.getByRole("button", { name: "Z.ai", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sign in with ZCode" })).toBeVisible();
-  await page.getByRole("button", { name: "Sign in with ZCode" }).click();
-  await expect(page.getByText(/Approve the Z.AI sign-in in your browser/i)).toBeVisible();
 });
 
 // Ported from the deleted task18 WCAG audit (plan D3/TEST-1): axe-core now

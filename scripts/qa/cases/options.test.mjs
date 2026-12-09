@@ -155,7 +155,6 @@ async function createSyntheticEnvironment(dir) {
     "crates/router/Cargo.toml": "[package]\nname = 'router'\n",
     "crates/providers/Cargo.toml": "[package]\nname = 'providers'\n",
     "crates/registry/catalog/models-v1.json": "{}\n",
-    "crates/gateway/src/compat/zcode-system-blocks.json": "[]\n",
     "crates/gateway/src/compat/devin.proto": 'syntax = "proto3";\n',
     "ui/index.html": "<html>synthetic</html>\n",
     ".omo/upstream/route-groups.json": "{}\n",

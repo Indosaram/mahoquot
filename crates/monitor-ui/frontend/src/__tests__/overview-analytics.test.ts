@@ -204,7 +204,7 @@ describe("analytics account identity indexing", () => {
     inFlight: 0,
     p50Ms: 0,
     p90Ms: 0,
-    providers: ["codex", "claude", "qwen", "zcode", "unknown"].map((provider) => ({
+    providers: ["codex", "claude", "qwen", "zai", "unknown"].map((provider) => ({
       provider,
       requests: 1,
       successes: 1,
@@ -229,7 +229,7 @@ describe("analytics account identity indexing", () => {
       { ...makeAccount("lowercase", "CASE@EXAMPLE.COM", "qwen"), label: "" },
       makeAccount("shared-first", "shared@example.com", "codex"),
       makeAccount("shared-second", "shared@example.com", "claude"),
-      { ...makeAccount("credential", "cred@example.com", "zcode"), credentialName: "Custom.JSON" },
+      { ...makeAccount("credential", "cred@example.com", "zai"), credentialName: "Custom.JSON" },
       { ...makeAccount("no-label", "no-label@example.com", "codex"), label: "" },
     ];
     const ids = [

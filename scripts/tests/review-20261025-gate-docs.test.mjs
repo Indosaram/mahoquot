@@ -17,7 +17,7 @@ async function recordGate({ missingMinisign = false, mode = '--all', fail = '', 
       await mkdir(join(fixture, directory), { recursive: true });
     }
     await copyFile(join(root, 'scripts/verify.sh'), join(fixture, 'scripts/verify.sh'));
-    for (const path of ['mahoquot-proxy/Cargo.toml', 'mahoquot-proxy/ui/index.html', 'crates/monitor-ui/ui/index.html', 'crates/monitor-ui/gateways/mahoquot-gateway-fixture', 'crates/monitor-ui/gateways/mahoquot-captcha-solver-fixture']) {
+    for (const path of ['mahoquot-proxy/Cargo.toml', 'mahoquot-proxy/ui/index.html', 'crates/monitor-ui/ui/index.html', 'crates/monitor-ui/gateways/mahoquot-gateway-fixture']) {
       await writeFile(join(fixture, path), 'synthetic invocation fixture; not an executable or certification');
     }
     const recorder = join(fixture, 'recorder.cjs');

@@ -1,6 +1,5 @@
 mod common;
 
-use base64::Engine as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -82,15 +81,7 @@ async fn start_mock(
 }
 
 fn credential(kind: &str, upstream: &str) -> String {
-    // The zcode plan account authenticates with a JWT; metadata.user_id comes
-    // from its payload, so the fixture uses a real three-segment token.
-    let access_token = if kind == "zcode" {
-        let payload =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"user_id":"usr-42"}"#);
-        format!("eyJhbGciOiJub25lIn0.{payload}.sig")
-    } else {
-        format!("{kind}-token")
-    };
+    let access_token = format!("{kind}-token");
     let mut value = serde_json::json!({
         "identity_slug": format!("{kind}-relay"),
         "access_token": access_token,
@@ -1010,20 +1001,7 @@ async fn assert_anthropic_native(kind: &str, model: &str) {
         .cloned()
         .expect("upstream call");
     assert_eq!(request.path, "/v1/messages");
-    if kind == "zcode" {
-        // The plan gateway requires the official ZCode identity blocks and the
-        // client's two-phase cache_control, so string content becomes a block
-        // array with the ephemeral breakpoint on the last message.
-        let content = request.body["messages"][0]["content"].as_array().unwrap();
-        assert_eq!(content[0]["text"], "ping");
-        assert_eq!(content[0]["cache_control"]["type"], "ephemeral");
-        let system = request.body["system"].as_array().unwrap();
-        assert!(system[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("You are ZCode"));
-        assert_eq!(request.body["metadata"]["user_id"], "usr-42");
-    } else if kind == "claude" {
+    if kind == "claude" {
         // Subscription requests get a cache breakpoint on the conversation
         // tail, which turns string content into a single text block.
         let content = request.body["messages"][0]["content"].as_array().unwrap();
@@ -1054,19 +1032,14 @@ async fn claude_relays_native_anthropic_wire_end_to_end() {
     assert_anthropic_native("claude", "claude-sonnet-4-5-20250929").await;
 }
 
-#[tokio::test]
-async fn zcode_relays_native_anthropic_wire_end_to_end() {
-    assert_anthropic_native("zcode", "glm-5.2").await;
-}
-
 /// Anthropic answers a fifth cache_control breakpoint with HTTP 400. A client
 /// that manages its own markers can send more than the cap, so the gateway has
-/// to enforce the limit on every Anthropic-shaped destination, not only on the
-/// subscription path that places its own breakpoints.
+/// to enforce the limit on the native `/v1/messages` passthrough as well as on
+/// translated paths.
 #[tokio::test]
-async fn zcode_native_client_breakpoints_are_capped_before_upstream() {
+async fn claude_native_client_breakpoints_are_capped_before_upstream() {
     let (upstream, seen, mock_task) = start_mock(ANTHROPIC_STREAM, "text/event-stream").await;
-    let (gateway, auth_dir, gateway_task) = start_gateway("zcode", &upstream).await;
+    let (gateway, auth_dir, gateway_task) = start_gateway("claude", &upstream).await;
 
     let marker = || serde_json::json!({"type":"ephemeral"});
     let response = reqwest::Client::new()
@@ -1074,7 +1047,7 @@ async fn zcode_native_client_breakpoints_are_capped_before_upstream() {
         .header("x-api-key", "relay-key")
         .header("anthropic-version", "2023-06-01")
         .json(&serde_json::json!({
-            "model": "glm-5.2",
+            "model": "claude-sonnet-4-5-20250929",
             "max_tokens": 64,
             "stream": true,
             "system": [{"type":"text","text":"s","cache_control": marker()}],

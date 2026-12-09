@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mahoquot_providers::credential_file::write_credential_atomically;
@@ -11,121 +11,8 @@ use mahoquot_providers::refresh_exec::{
 use mahoquot_providers::{
     derive_identity_slug, is_antigravity_model, load_antigravity_account, AntigravityAccount,
     ClaudeAccount, CodexAccount, CursorAccount, KiroAccount, LoadError, VertexAccount,
-    ZcodeAccount,
 };
 use mahoquot_types::{Health, PoolMember};
-
-// ── ZCode client identity values ──────────────────────────────────────────
-//
-// The plan gateway fingerprints the official client's identity headers. These
-// accessors reproduce what the desktop client's runtime reports (node
-// `platform()`/`arch()` naming, `os.release()`, BCP-47 locale, IANA timezone)
-// and are computed once — the values must not flip between requests, and
-// `uname` would otherwise run per request.
-
-pub(crate) fn zcode_node_platform() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-pub(crate) fn zcode_node_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        "x86_64" => "x64",
-        other => other,
-    }
-}
-
-pub(crate) fn zcode_os_category() -> String {
-    match std::env::consts::OS {
-        "macos" => "macos",
-        "windows" => "windows",
-        _ => "linux",
-    }
-    .to_string()
-}
-
-fn zcode_os_version() -> String {
-    static OS_VERSION: OnceLock<String> = OnceLock::new();
-    OS_VERSION
-        .get_or_init(|| {
-            #[cfg(target_os = "macos")]
-            {
-                let status = std::process::Command::new("uname").arg("-r").output();
-                if let Ok(output) = status {
-                    if output.status.success() {
-                        let release = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !release.is_empty() {
-                            return release;
-                        }
-                    }
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Ok(release) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
-                    let release = release.trim().to_string();
-                    if !release.is_empty() {
-                        return release;
-                    }
-                }
-            }
-            "unknown".to_string()
-        })
-        .clone()
-}
-
-pub(crate) fn zcode_client_language() -> String {
-    static LANGUAGE: OnceLock<String> = OnceLock::new();
-    LANGUAGE
-        .get_or_init(|| {
-            let raw = std::env::var("LC_ALL")
-                .or_else(|_| std::env::var("LANG"))
-                .unwrap_or_default();
-            // `ko_KR.UTF-8` -> `ko-KR`; anything unshaped stays "unknown".
-            let stripped = raw.split('.').next().unwrap_or("");
-            let mut parts = stripped.split('_');
-            match (parts.next(), parts.next()) {
-                (Some(lang), Some(region)) if !lang.is_empty() && !region.is_empty() => {
-                    format!(
-                        "{}-{}",
-                        lang.to_ascii_lowercase(),
-                        region.to_ascii_uppercase()
-                    )
-                }
-                (Some(lang), None) if lang.len() == 2 => lang.to_ascii_lowercase(),
-                _ => "unknown".to_string(),
-            }
-        })
-        .clone()
-}
-
-pub(crate) fn zcode_client_timezone() -> String {
-    static TIMEZONE: OnceLock<String> = OnceLock::new();
-    TIMEZONE
-        .get_or_init(|| {
-            if let Ok(tz) = std::env::var("TZ") {
-                let tz = tz.trim();
-                if !tz.is_empty() && !tz.starts_with(':') {
-                    return tz.trim_start_matches('/').to_string();
-                }
-            }
-            if let Ok(target) = std::fs::read_link("/etc/localtime") {
-                // .../zoneinfo/<Area>/<City> — keep the IANA id.
-                let path = target.to_string_lossy();
-                if let Some(idx) = path.find("zoneinfo/") {
-                    let id = path[idx + "zoneinfo/".len()..].trim().to_string();
-                    if !id.is_empty() {
-                        return id;
-                    }
-                }
-            }
-            "unknown".to_string()
-        })
-        .clone()
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProviderKind {
@@ -134,7 +21,6 @@ pub enum ProviderKind {
     Claude,
     Cursor,
     Kiro,
-    Zcode,
     Vertex,
     Devin,
     OpenCode,
@@ -148,7 +34,6 @@ pub enum ProviderAccount {
     Claude(ClaudeAccount),
     Cursor(CursorAccount),
     Kiro(KiroAccount),
-    Zcode(ZcodeAccount),
     Vertex(VertexAccount),
     Devin(mahoquot_providers::DevinAccount),
     OpenCode(mahoquot_providers::OpenCodeAccount),
@@ -226,7 +111,6 @@ impl ProviderKind {
             ProviderKind::Codex => {
                 !mahoquot_providers::antigravity::is_antigravity_model_in_snapshot(snapshot, model)
                     && !mahoquot_providers::claude::is_claude_model_in_snapshot(snapshot, model)
-                    && !mahoquot_providers::zcode::is_zcode_model_in_snapshot(snapshot, model)
                     && !model.starts_with("cursor-")
                     && !model.starts_with("cursor/")
                     && !model.starts_with("kiro/")
@@ -254,9 +138,6 @@ impl ProviderKind {
             ProviderKind::Kiro => model.strip_prefix("kiro/").is_some_and(|stripped| {
                 mahoquot_providers::kiro::is_kiro_model_in_snapshot(snapshot, stripped)
             }),
-            ProviderKind::Zcode => {
-                mahoquot_providers::zcode::is_zcode_model_in_snapshot(snapshot, model)
-            }
             ProviderKind::Vertex => {
                 mahoquot_providers::vertex::is_vertex_model_in_snapshot(snapshot, model)
             }
@@ -273,7 +154,6 @@ impl ProviderKind {
             ProviderKind::Claude => "claude",
             ProviderKind::Cursor => "cursor",
             ProviderKind::Kiro => "kiro",
-            ProviderKind::Zcode => "zcode",
             ProviderKind::Vertex => "google-vertex",
             ProviderKind::OpenCode => "opencode",
             ProviderKind::Devin => "devin",
@@ -289,7 +169,6 @@ impl ProviderKind {
             "claude" | "anthropic" => Some(Self::Claude),
             "cursor" => Some(Self::Cursor),
             "kiro" => Some(Self::Kiro),
-            "zcode" => Some(Self::Zcode),
             "vertex" | "google-vertex" => Some(Self::Vertex),
             "opencode" => Some(Self::OpenCode),
             "devin" => Some(Self::Devin),
@@ -502,7 +381,6 @@ mod provider_kind_contract_tests {
         for provider in [
             mahoquot_registry::ProviderId::antigravity(),
             mahoquot_registry::ProviderId::claude(),
-            mahoquot_registry::ProviderId::zcode(),
             mahoquot_registry::ProviderId::vertex(),
         ] {
             let contribution =
@@ -1012,7 +890,6 @@ impl ProviderAccount {
             Self::Claude(_) => ProviderKind::Claude,
             Self::Cursor(_) => ProviderKind::Cursor,
             Self::Kiro(_) => ProviderKind::Kiro,
-            Self::Zcode(_) => ProviderKind::Zcode,
             Self::Vertex(_) => ProviderKind::Vertex,
             Self::OpenCode(_) => ProviderKind::OpenCode,
             Self::Devin(_) => ProviderKind::Devin,
@@ -1030,7 +907,6 @@ impl ProviderAccount {
             },
             Self::Cursor(a) => a.access_token.clone(),
             Self::Kiro(a) => a.effective_access_token().to_string(),
-            Self::Zcode(a) => a.access_token.clone(),
             Self::Vertex(a) => a.access_token.clone(),
             Self::OpenCode(a) => a.api_key.clone(),
             Self::Devin(a) => a.access_token.clone(),
@@ -1069,7 +945,6 @@ impl ProviderAccount {
             }
             Self::Cursor(a) => a.refresh_token.clone(),
             Self::Kiro(a) => a.refresh_token.clone(),
-            Self::Zcode(a) => a.refresh_token.clone(),
             Self::Vertex(_) => String::new(),
             Self::OpenCode(_) => String::new(),
             Self::Devin(_) => String::new(),
@@ -1090,13 +965,6 @@ impl ProviderAccount {
             }
             Self::Cursor(a) => expired_at_is_past(&a.expired, now_unix),
             Self::Kiro(a) => !a.is_static_token() && expired_at_is_past(&a.expired, now_unix),
-            // A provisioned {id}.{secret} key carries no expiry and cannot be
-            // refreshed, so an absent timestamp means "never expires" here
-            // rather than the "expired" default the OAuth providers take.
-            Self::Zcode(a) => {
-                !mahoquot_providers::zcode::is_provisioned_api_key(&a.access_token)
-                    && expired_at_is_past(&a.expired, now_unix)
-            }
             // Cline CLI login (WorkOS OAuth) carries a short-lived JWT and a
             // server-side refresh; expiry gates re-auth like other OAuth.
             Self::Generic(a) if a.provider == "cline" => expired_at_is_past(&a.expired, now_unix),
@@ -1204,56 +1072,6 @@ impl ProviderAccount {
                 if let Some(token_type) = mahoquot_providers::kiro_token_type_header(a.auth_mode) {
                     headers.push(("tokentype".to_string(), token_type.to_string()));
                 }
-                headers
-            }
-            // Identity and attribution mirror the official client's LLM calls
-            // exactly (opencodex PR #4437): UA with the AI SDK suffix, X-ZCode-Agent
-            // last, fresh per-request trace ids, x-zcode-session-type: main, and NO
-            // device id on LLM calls. The gateway fingerprints this set; a missing
-            // or wrong header answers biz 3012.
-            Self::Zcode(a) => {
-                let headers = vec![
-                    (
-                        "authorization".to_string(),
-                        format!("Bearer {}", a.access_token),
-                    ),
-                    ("anthropic-version".to_string(), "2023-06-01".to_string()),
-                    ("content-type".to_string(), "application/json".to_string()),
-                    (
-                        "http-referer".to_string(),
-                        mahoquot_providers::zcode::ZCODE_PLAN_ORIGIN.to_string(),
-                    ),
-                    (
-                        "user-agent".to_string(),
-                        format!(
-                            "{} {}",
-                            mahoquot_providers::zcode::ZCODE_SDK_UA,
-                            mahoquot_providers::zcode::ZCODE_ANTHROPIC_SDK_UA,
-                        ),
-                    ),
-                    (
-                        "x-zcode-app-version".to_string(),
-                        mahoquot_providers::zcode::ZCODE_APP_VERSION.to_string(),
-                    ),
-                    ("x-title".to_string(), "Z Code@cli".to_string()),
-                    ("x-release-channel".to_string(), "production".to_string()),
-                    ("x-client-language".to_string(), zcode_client_language()),
-                    ("x-client-timezone".to_string(), zcode_client_timezone()),
-                    (
-                        "x-platform".to_string(),
-                        format!("{}-{}", zcode_node_platform(), zcode_node_arch()),
-                    ),
-                    ("x-os-category".to_string(), zcode_os_category()),
-                    ("x-os-version".to_string(), zcode_os_version()),
-                    ("x-zcode-session-type".to_string(), "main".to_string()),
-                    ("x-request-id".to_string(), uuid::Uuid::new_v4().to_string()),
-                    (
-                        "x-zcode-trace-id".to_string(),
-                        uuid::Uuid::new_v4().to_string(),
-                    ),
-                    // The official client sends this header last.
-                    ("x-zcode-agent".to_string(), "glm".to_string()),
-                ];
                 headers
             }
             Self::Vertex(a) => a.build_upstream_headers(),
@@ -2192,7 +2010,6 @@ impl AccountMember {
             ProviderAccount::Devin(a) => a.api_server_url.clone(),
             ProviderAccount::Generic(a) => a.base_url.clone(),
             ProviderAccount::Cursor(_) => mahoquot_providers::CURSOR_UPSTREAM_BASE.to_string(),
-            ProviderAccount::Zcode(_) => mahoquot_providers::ZCODE_API_BASE.to_string(),
             ProviderAccount::Claude(_) => "https://api.anthropic.com".to_string(),
             ProviderAccount::Codex(_) => "https://api.openai.com".to_string(),
             ProviderAccount::Antigravity(_) => "https://api.antigravity.dev".to_string(),
@@ -2367,7 +2184,6 @@ impl AccountMember {
             ProviderAccount::Claude(a) => Some(a.email.clone()),
             ProviderAccount::Cursor(a) => Some(a.email.clone()),
             ProviderAccount::Kiro(a) => Some(a.email.clone()),
-            ProviderAccount::Zcode(a) => Some(a.email.clone()),
             ProviderAccount::Vertex(a) => Some(a.email.clone()),
             ProviderAccount::OpenCode(_) => None,
             ProviderAccount::Devin(a) => a.email.clone(),
@@ -2416,7 +2232,6 @@ impl AccountMember {
             ProviderAccount::Cursor(account) => account.disabled,
             ProviderAccount::Kiro(account) => account.disabled,
             ProviderAccount::Vertex(account) => account.disabled,
-            ProviderAccount::Zcode(account) => account.disabled,
             ProviderAccount::Devin(account) => account.disabled,
             ProviderAccount::OpenCode(account) => account.disabled,
             ProviderAccount::Codex(_) => false,
@@ -3320,14 +3135,6 @@ impl AccountMember {
             mahoquot_providers::execute_cline_refresh(client, &self.refresh_token())
                 .await
                 .map(|tokens| (tokens, None))?
-        } else if self.kind() == ProviderKind::Zcode {
-            // The plan JWT carries no `exp` claim and has no refresh grant: a
-            // gateway rejection is terminal and surfaces as re-login (the
-            // reference implementation disables refresh entirely for it).
-            return Err(RefreshError::Status {
-                code: 401,
-                body: "the ZCode plan JWT cannot be refreshed; re-authenticate".to_string(),
-            });
         } else if self.kind() == ProviderKind::Generic
             && self.provider_name() == mahoquot_providers::google_ai_ultra::PROVIDER
         {
@@ -4412,7 +4219,6 @@ fn provider_account_from_value(
         ProviderKind::Claude => ProviderAccount::Claude(serde_json::from_value(value)?),
         ProviderKind::Cursor => ProviderAccount::Cursor(serde_json::from_value(value)?),
         ProviderKind::Kiro => ProviderAccount::Kiro(serde_json::from_value(value)?),
-        ProviderKind::Zcode => ProviderAccount::Zcode(serde_json::from_value(value)?),
         ProviderKind::Vertex => ProviderAccount::Vertex(serde_json::from_value(value)?),
         ProviderKind::OpenCode => ProviderAccount::OpenCode(serde_json::from_value(value)?),
         ProviderKind::Devin => ProviderAccount::Devin(serde_json::from_value(value)?),
@@ -4439,7 +4245,6 @@ fn set_identity_slug(account: &mut ProviderAccount, slug: String) {
         ProviderAccount::Claude(a) => a.identity_slug = slug,
         ProviderAccount::Cursor(a) => a.identity_slug = slug,
         ProviderAccount::Kiro(a) => a.identity_slug = slug,
-        ProviderAccount::Zcode(a) => a.identity_slug = slug,
         ProviderAccount::Vertex(a) => a.identity_slug = slug,
         ProviderAccount::OpenCode(a) => a.identity_slug = slug,
         ProviderAccount::Devin(a) => a.identity_slug = slug,
@@ -4454,7 +4259,6 @@ fn identity_slug_of(account: &ProviderAccount) -> &str {
         ProviderAccount::Claude(a) => &a.identity_slug,
         ProviderAccount::Cursor(a) => &a.identity_slug,
         ProviderAccount::Kiro(a) => &a.identity_slug,
-        ProviderAccount::Zcode(a) => &a.identity_slug,
         ProviderAccount::Vertex(a) => &a.identity_slug,
         ProviderAccount::OpenCode(a) => &a.identity_slug,
         ProviderAccount::Devin(a) => &a.identity_slug,
@@ -4766,27 +4570,6 @@ mod identity_tests {
     }
 
     #[test]
-    fn zcode_provisioned_key_never_counts_as_expired() {
-        let provisioned = ProviderAccount::Zcode(mahoquot_providers::ZcodeAccount {
-            access_token: "keyid.keysecret".to_string(),
-            email: "u@example.com".to_string(),
-            expired: String::new(),
-            r#type: "zcode".to_string(),
-            ..Default::default()
-        });
-        assert!(!provisioned.is_expired(4_102_444_800));
-
-        let oauth_token = ProviderAccount::Zcode(mahoquot_providers::ZcodeAccount {
-            access_token: "not-a-provisioned-key".to_string(),
-            email: "u@example.com".to_string(),
-            expired: String::new(),
-            r#type: "zcode".to_string(),
-            ..Default::default()
-        });
-        assert!(oauth_token.is_expired(4_102_444_800));
-    }
-
-    #[test]
     fn antigravity_provider_name_slug_is_replaced_by_filename_identity() {
         let dir = std::env::temp_dir().join(format!(
             "mahoquot-antigravity-identity-{}",
@@ -4850,7 +4633,6 @@ fn classify_credential(file_path: &Path, declared_type: &str) -> Option<Provider
         ProviderKind::Claude,
         ProviderKind::Cursor,
         ProviderKind::Kiro,
-        ProviderKind::Zcode,
         ProviderKind::Vertex,
         ProviderKind::Devin,
         ProviderKind::Generic,
@@ -5004,7 +4786,6 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
                 | ProviderKind::Claude
                 | ProviderKind::Cursor
                 | ProviderKind::Kiro
-                | ProviderKind::Zcode
                 | ProviderKind::Vertex
                 | ProviderKind::OpenCode => None,
             })

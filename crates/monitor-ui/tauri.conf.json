@@ -67,8 +67,7 @@
     "targets": ["app", "dmg", "deb", "rpm", "appimage", "nsis", "msi"],
     "createUpdaterArtifacts": true,
     "externalBin": [
-      "gateways/mahoquot-gateway",
-      "gateways/mahoquot-captcha-solver"
+      "gateways/mahoquot-gateway"
     ],
     "icon": [
       "icons/32x32.png",

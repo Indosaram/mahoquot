@@ -1,7 +1,7 @@
 //! Tests for provider discovery authority and typed contributions (Task 7)
 //!
 //! Scope:
-//! - Closed providers (Claude, Antigravity, Kiro, Cursor, Vertex, Zcode) can only expose
+//! - Closed providers (Claude, Antigravity, Kiro, Cursor, Vertex) can only expose
 //!   catalog-declared models. Dynamic discovery cannot add models here.
 //! - Discovered providers discover models dynamically with explicit authority masks
 //!   and cannot overwrite catalog capabilities or alias targets.

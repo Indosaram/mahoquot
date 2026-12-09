@@ -174,7 +174,7 @@ const providerMix = [
   { key: "antigravity", weight: 0.55, failed: 1 },
   { key: "claude", weight: 0.27, failed: 2 },
   { key: "codex", weight: 0.14, failed: 0 },
-  { key: "zcode", weight: 0.04, failed: 0 },
+  { key: "zai", weight: 0.04, failed: 0 },
 ];
 
 const hourBuckets = Array.from({ length: 24 }, (_, index) => {
@@ -241,7 +241,7 @@ const modelMix = [
   { model: "gemini-3.8-pro", provider: "antigravity", weight: 0.38 },
   { model: "claude-opus-5-5", provider: "claude", weight: 0.27 },
   { model: "gpt-6-astra", provider: "codex", weight: 0.21 },
-  { model: "glm-5.3", provider: "zcode", weight: 0.14 },
+  { model: "glm-5.3", provider: "zai", weight: 0.14 },
 ];
 
 const seriesModels = hourBuckets.flatMap(({ bucketStart, requests }) =>
