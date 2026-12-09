@@ -388,6 +388,30 @@ async fn models_handler(
         None => pool.models.clone(),
     };
 
+    // `pool.models` is projected from the registry, which knows which providers
+    // own a model but nothing about health, cooldowns or exhausted quota. The
+    // relay refuses those accounts, so advertising their models promises a
+    // request that can only fail. Keep only ids the relay would actually route.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default();
+    // The operator's profile is the authority on what the catalog advertises:
+    // its `remove` list tombstones ids the registry still carries, so a name no
+    // provider answers stops appearing here even before the next derivation.
+    let removed: std::collections::HashSet<String> = state
+        .settings
+        .current()
+        .omo_profile
+        .as_ref()
+        .map(|profile| profile.remove.iter().cloned().collect())
+        .unwrap_or_default();
+    models.retain(|entry| {
+        !removed.contains(&entry.id)
+            && !crate::relay::model_is_rejected(&entry.id)
+            && !crate::relay::eligible_account_ids_for_model(&state, &entry.id, now_ms).is_empty()
+    });
+
     let aistudio_models = state.aistudio.visible_models(scoped_key.map(|v| &**v));
     for m in aistudio_models {
         if !models.iter().any(|existing| existing.id == m.id) {

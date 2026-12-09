@@ -721,8 +721,7 @@ async fn main() -> anyhow::Result<()> {
     let kiro_version_refresher = tokio::spawn({
         let client = reqwest::Client::new();
         async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
             loop {
                 interval.tick().await;
                 match mahoquot_providers::refresh_kiro_cli_version(&client).await {

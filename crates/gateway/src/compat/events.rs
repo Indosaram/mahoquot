@@ -41,6 +41,15 @@ pub enum CodexEvent {
     },
     OutputLimitReached,
     ContentFilterReached,
+    /// The upstream named a stop reason that the downstream wire formats cannot
+    /// express, and that must not be reported as a clean completion: a
+    /// `pause_turn` pause is resumable, and a `stop_sequence` the caller never
+    /// supplied is a cut. Emitted just before `Completed` so renderers can
+    /// choose an honest finish reason instead of falling through to `stop`.
+    UpstreamStop {
+        reason: String,
+        sequence: Option<String>,
+    },
     Completed {
         usage: Option<Usage>,
     },

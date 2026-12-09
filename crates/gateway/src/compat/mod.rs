@@ -312,18 +312,8 @@ enum KiroResponsesPreamble {
 }
 
 fn classify_kiro_responses_preamble(buf: &[u8]) -> KiroResponsesPreamble {
-    let text = String::from_utf8_lossy(buf).replace(
-        "
-", "
-",
-    );
-    let mut frames: Vec<&str> = text
-        .split(
-            "
-
-",
-        )
-        .collect();
+    let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
+    let mut frames: Vec<&str> = text.split("\n\n").collect();
     frames.pop();
     for frame in frames {
         let data: String = frame
@@ -2034,7 +2024,10 @@ mod bounded_stream_tests {
                 json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]})
             );
             assert!(
-                matches!(classify_codex_preamble(buf.as_bytes()), CodexPreamble::Served),
+                matches!(
+                    classify_codex_preamble(buf.as_bytes()),
+                    CodexPreamble::Served
+                ),
                 "{finish} must be served"
             );
         }

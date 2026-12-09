@@ -1,8 +1,9 @@
 // allow: SIZE_OK — single-loop failover relay state machine with auth refresh, retry, and in-flight tracking
 
+use std::collections::BTreeSet;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
@@ -275,6 +276,78 @@ pub(crate) fn count_interactions_response(
             state.plugins.clone(),
         )),
     )
+}
+
+/// Model names the upstream answered with a permanent "no such model". A
+/// catalog entry can outlive the provider's own model list, and advertising
+/// such a name promises a request that can only ever 404. The entry is dropped
+/// from the derived profile once recorded here.
+static REJECTED_MODELS: LazyLock<Mutex<BTreeSet<String>>> =
+    LazyLock::new(|| Mutex::new(BTreeSet::new()));
+
+/// Upstream rejections that mean "this model does not exist", as opposed to a
+/// transient failure or a quota condition that will clear.
+fn is_unknown_model_rejection(status: StatusCode, body: &[u8]) -> bool {
+    if status == StatusCode::NOT_FOUND {
+        return true;
+    }
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    (lower.contains("not_found_error") || lower.contains("model_not_found"))
+        || (lower.contains("is unavailable") && lower.contains("model"))
+        // Zhipu answers an unknown id with its own code and a Chinese message;
+        // matching the code keeps that case out of the catalog rather than
+        // leaving an id that can only ever fail.
+        || lower.contains("\"code\":\"1211\"")
+        || lower.contains("模型不存在")
+}
+
+pub(crate) fn record_rejected_model(model: &str, status: StatusCode, body: &[u8]) {
+    if !is_unknown_model_rejection(status, body) {
+        return;
+    }
+    let inserted = REJECTED_MODELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(model.to_string());
+    if inserted {
+        tracing::info!(
+            model,
+            status = status.as_u16(),
+            "upstream does not know this model; dropping it from the advertised profile"
+        );
+    }
+}
+
+pub(crate) fn model_is_rejected(model: &str) -> bool {
+    REJECTED_MODELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(model)
+}
+
+/// How long an account that failed to open a connection is benched. Long
+/// enough to stop burning a failover slot on every request, short enough that a
+/// transient network blip heals without operator action.
+const TRANSPORT_UNREACHABLE_COOLDOWN_MS: i64 = 60_000;
+
+/// Ceiling for the escalating unreachable bench. A host whose DNS record is
+/// gone never recovers on its own, so the account must stop being retried
+/// rather than cost a failover slot on every request forever.
+const TRANSPORT_UNREACHABLE_MAX_COOLDOWN_MS: i64 = 30 * 60_000;
+
+/// Unreachable bench length grows with the consecutive transport-failure run.
+/// Each failure doubles it from the base, so a one-off network blip costs a
+/// minute while a dead endpoint stops consuming failover slots. `record_ok`
+/// clears the run, so a recovered host returns to service immediately.
+fn transport_unreachable_cooldown_ms(member: &AccountMember) -> i64 {
+    let run = member.fail_streak.load(Ordering::Relaxed).max(1);
+    let factor = 1i64 << run.min(5);
+    TRANSPORT_UNREACHABLE_COOLDOWN_MS
+        .saturating_mul(factor)
+        .min(TRANSPORT_UNREACHABLE_MAX_COOLDOWN_MS)
 }
 
 struct FinalFailure {
@@ -1133,6 +1206,24 @@ fn body_with_model(body: &Bytes, model: &str) -> Bytes {
     Bytes::from(value.to_string())
 }
 
+/// `[1m]` on a model id is the client's request for the 1M-token context
+/// window (Claude Code's convention), not part of any provider's model name.
+/// Generic accounts may list `glm-5.3[1m]` so clients can pick that window, but
+/// the upstream only knows `glm-5.3` and answers the bracketed id with "model
+/// does not exist" (Zhipu code 1211).
+fn strip_context_window_marker(model: &str) -> &str {
+    let trimmed = model.trim_end();
+    let len = trimmed.len();
+    if len > 4
+        && trimmed.is_char_boundary(len - 4)
+        && trimmed[len - 4..].eq_ignore_ascii_case("[1m]")
+    {
+        trimmed[..len - 4].trim_end()
+    } else {
+        model
+    }
+}
+
 fn openai_body_with_model(plan: &RelayPlan, model: &str) -> Option<serde_json::Value> {
     let mut body = plan.openai_body.clone()?;
     // Internal translation markers never leave the gateway. A mid-conversation
@@ -1614,6 +1705,7 @@ fn resolve_target(
             });
         }
         if member.kind() == crate::account::ProviderKind::Generic {
+            let upstream_model = strip_context_window_marker(upstream_model);
             let adapter = member
                 .generic_adapter()
                 .unwrap_or_else(|| "openai-chat".to_string());
@@ -2082,6 +2174,17 @@ impl UpstreamSendError {
     fn is_ambiguous(&self) -> bool {
         match self {
             Self::Reqwest(e) => e.is_timeout() || e.is_connect() || e.is_request(),
+            Self::DevinClient(_) => false,
+            Self::ProxyClient(_) => false,
+            Self::CursorReply(_) => false,
+        }
+    }
+
+    /// True when no HTTP exchange happened because the connection itself could
+    /// not be established (DNS failure, refused port, TLS handshake refused).
+    fn is_connect(&self) -> bool {
+        match self {
+            Self::Reqwest(e) => e.is_connect(),
             Self::DevinClient(_) => false,
             Self::ProxyClient(_) => false,
             Self::CursorReply(_) => false,
@@ -3001,6 +3104,9 @@ async fn record_cooldown(
     let claude_model_scoped = member.kind() == crate::account::ProviderKind::Claude
         && claude_model_scoped_rejection(resp.headers());
     let failure = extract_failure(resp, status_code).await;
+    if let Some(model) = model {
+        record_rejected_model(model, failure.status, &failure.body);
+    }
     if claude_model_scoped {
         if let Some(model) = model {
             member.set_model_cooldown(model, header_until_unix_ms);
@@ -4320,6 +4426,88 @@ fn persist_banned_disable(state: &AppState, member: &AccountMember) {
     );
 }
 
+/// Rewrites a dash level suffix in the request body's `model` into the
+/// parenthesised suffix the translator understands, leaving every other field
+/// byte-identical.
+///
+/// Clients name level variants either way; only the parenthesised form carries
+/// the level into upstream translation, so normalising here keeps routing and
+/// thinking resolution in agreement. A name the registry already owns is left
+/// alone: `gemini-4-hydrogen-high` is a model, not a level variant.
+fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
+    };
+    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
+        return body;
+    };
+    let Some((prefix, level)) = split_dash_level(model) else {
+        return body;
+    };
+    let (Ok(full_id), Ok(base_id)) = (
+        mahoquot_registry::ModelId::new(model),
+        mahoquot_registry::ModelId::new(prefix),
+    ) else {
+        return body;
+    };
+    if pool.registry.models().contains_key(&full_id)
+        || !pool.registry.models().contains_key(&base_id)
+    {
+        return body;
+    }
+    value["model"] = serde_json::Value::String(format!("{prefix}({level})"));
+    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+}
+
+/// Rewrites a trailing `-thinking` into the parenthesised thinking suffix the
+/// translator understands.
+///
+/// A catalog entry such as `claude-opus-4-5-20251101-thinking` names a variant
+/// whose provider publishes only the base model, so passing the literal name
+/// upstream answers 404 for a model that is in fact available. The rewrite
+/// requires only that the base name is registered: the catalog registers these
+/// variants itself, so a guard on the long form being absent would never fire.
+/// The level carries a budget, because these providers reject `thinking.enabled`
+/// without one and the plain "on" form would fail after the name resolved.
+fn normalize_thinking_suffix_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
+    };
+    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
+        return body;
+    };
+    let Some(base) = model.strip_suffix("-thinking") else {
+        return body;
+    };
+    let (prefix, bare) = parse_model_prefix(base);
+    if bare.is_empty() {
+        return body;
+    }
+    let Ok(base_id) = mahoquot_registry::ModelId::new(bare) else {
+        return body;
+    };
+    if !pool.registry.models().contains_key(&base_id) {
+        return body;
+    }
+    let rewritten = match prefix {
+        Some(ModelPrefix::Anthropic) => format!("anthropic-{bare}(medium)"),
+        Some(ModelPrefix::Nekos) => format!("nekos-{bare}(medium)"),
+        None => format!("{bare}(medium)"),
+    };
+    value["model"] = serde_json::Value::String(rewritten);
+    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+}
+
+/// The model name and level behind a dash level suffix, or `None` when the name
+/// carries no level.
+fn split_dash_level(model: &str) -> Option<(&str, &'static str)> {
+    DASH_LEVELS.iter().find_map(|suffix| {
+        let base = model.strip_suffix(suffix)?;
+        let base = base.strip_suffix(')').is_none().then_some(base)?;
+        (!base.is_empty()).then(|| (base, suffix.trim_start_matches('-')))
+    })
+}
+
 fn build_plan(
     mode: RelayMode,
     req_path: &str,
@@ -4580,6 +4768,25 @@ pub fn parse_model_prefix(model: &str) -> (Option<ModelPrefix>, &str) {
     }
 }
 
+/// Thinking levels a client may append with a dash instead of the parenthesised
+/// suffix the translator understands, longest first so `-extra-low` wins over
+/// `-low`.
+const DASH_LEVELS: [&str; 5] = ["-extra-low", "-xhigh", "-medium", "-high", "-low"];
+
+/// The registered model behind a dash level suffix, or `None` when the name is
+/// not a level variant.
+///
+/// The registry wins: models that genuinely end in a level word
+/// (`gemini-4-hydrogen-high`) are already registered under that exact id and
+/// never reach here, so only real level variants are rewritten.
+fn dash_level_base<'a>(pool: &crate::state::PoolSnapshot, model: &'a str) -> Option<&'a str> {
+    DASH_LEVELS.iter().find_map(|suffix| {
+        let base = model.strip_suffix(suffix)?;
+        let id = mahoquot_registry::ModelId::new(base).ok()?;
+        pool.registry.models().contains_key(&id).then_some(base)
+    })
+}
+
 pub(crate) fn resolve_model(
     pool: &crate::state::PoolSnapshot,
     requested_model: &str,
@@ -4591,6 +4798,8 @@ pub(crate) fn resolve_model(
     }
     let resolved_model_id = if pool.registry.models().contains_key(&base_id) {
         base_model
+    } else if let Some(base) = dash_level_base(pool, base_model) {
+        base
     } else if base_model.starts_with("claude-") {
         let mut dated_models = pool.registry.models().keys().filter(|id| {
             id.as_str()
@@ -6957,6 +7166,9 @@ pub async fn handle_relay(
     let created = now_ms / 1000;
 
     let prompt_cache_key = prompt_cache_key_for(headers, body_bytes.as_ref());
+    let pool = state.pool.load_full();
+    let body_bytes =
+        normalize_thinking_suffix_model(normalize_dash_level_model(body_bytes, &pool), &pool);
     let mut plan = match build_plan(mode, req_path, body_bytes, prompt_cache_key.as_deref()) {
         Ok(plan) => plan,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -7774,6 +7986,42 @@ pub async fn handle_relay(
                         &format!("ambiguous upstream request error: {e}"),
                     );
                 }
+                // Record the transport cause: without it the request ends as a
+                // bare 502 naming no account, and the failover loop looks like
+                // it exhausted a healthy pool.
+                tracing::warn!(
+                    %e,
+                    account = member.id(),
+                    model = plan.model.as_deref().unwrap_or_default(),
+                    "upstream transport failed; trying next member"
+                );
+                // A connection that never opened (DNS gone, port closed) says
+                // the endpoint is unreachable, not that the request was bad.
+                // Without this the account keeps `Available` forever, stays in
+                // the eligible set, and answers every future request with 502.
+                if e.is_connect() {
+                    member.set_health(Health::Cooldown {
+                        until_unix_ms: now_ms + transport_unreachable_cooldown_ms(&member),
+                    });
+                }
+                // An earlier HTTP failure stays the final answer; this record
+                // only replaces the bare 502 when nothing else was received.
+                if last_failure.is_none() {
+                    last_failure = Some(FinalFailure {
+                        status: StatusCode::BAD_GATEWAY,
+                        content_type: Some("application/json".to_string()),
+                        body: Bytes::from(
+                            serde_json::json!({
+                                "type": "error",
+                                "error": {
+                                    "type": "upstream_transport_error",
+                                    "message": e.to_string(),
+                                }
+                            })
+                            .to_string(),
+                        ),
+                    });
+                }
                 failover_budget += 1;
                 continue;
             }
@@ -7848,7 +8096,16 @@ pub async fn handle_relay(
                             cursor_reply = retry_exchange.cursor_reply;
                             status_code = resp.status().as_u16();
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            // Losing this reason leaves the response as a bare
+                            // 502 with no account attributed; the transport
+                            // error is the only evidence of what went wrong.
+                            tracing::warn!(
+                                %error,
+                                account = member.id(),
+                                model = plan.model.as_deref().unwrap_or_default(),
+                                "upstream transport failed; trying next member"
+                            );
                             member.record_fail();
                             state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
                             failover_budget += 1;
@@ -8808,6 +9065,9 @@ pub async fn handle_relay(
             );
         }
 
+        if let Some(model) = plan.model.as_deref() {
+            record_rejected_model(model, failure.status, &failure.body);
+        }
         state
             .metrics
             .exposed_client_errors
@@ -8885,7 +9145,17 @@ pub async fn handle_relay(
             .header(header::CONTENT_TYPE, "text/event-stream")
             .body(compat::error_stream_body("all failover attempts failed"))
             .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "upstream failure").into_response()),
-        None => json_error(StatusCode::BAD_GATEWAY, "all failover attempts failed"),
+        None => {
+            // Reaching here means every attempt ended without an HTTP response,
+            // which leaves the operator with a bare 502 and no account named.
+            tracing::warn!(
+                model = plan.model.as_deref().unwrap_or_default(),
+                candidates = initial_eligible.len(),
+                attempted = attempted.len(),
+                "all failover attempts failed without an upstream response"
+            );
+            json_error(StatusCode::BAD_GATEWAY, "all failover attempts failed")
+        }
     };
     let (parts, body) = response.into_parts();
     let bytes_out = http_body::Body::size_hint(&body).exact().unwrap_or(0);
@@ -9648,14 +9918,7 @@ mod routing_tests {
             rand::random::<u64>()
         ));
         std::fs::create_dir_all(&auth_dir).expect("create auth dir");
-        for kind in [
-            "codex",
-            "antigravity",
-            "claude",
-            "cursor",
-            "kiro",
-            "vertex",
-        ] {
+        for kind in ["codex", "antigravity", "claude", "cursor", "kiro", "vertex"] {
             std::fs::write(auth_dir.join(format!("{kind}-test.json")), credential(kind))
                 .expect("write credential");
         }
@@ -9986,6 +10249,77 @@ mod routing_tests {
 
         // Then: shorthand matching must not override the configured target.
         assert_eq!(route.canonical_model, "claude-3-7-sonnet-20250219");
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn dash_level_models_route_to_the_registered_base() {
+        let (state, auth_dir) = six_provider_state();
+        let base = resolve_route(&state.pool.load_full(), Some("claude-opus-5"), None)
+            .unwrap()
+            .unwrap();
+
+        for level in ["low", "medium", "high"] {
+            let model = format!("claude-opus-5-{level}");
+            let route = resolve_route(&state.pool.load_full(), Some(&model), None)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{model} must resolve"));
+            assert_eq!(
+                route.canonical_model, base.canonical_model,
+                "{model} must route as its base model"
+            );
+        }
+
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn a_dash_suffix_stays_part_of_a_registered_model_name() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+
+        for registered in pool.registry.models().keys() {
+            let name = registered.as_str();
+            let Some((prefix, level)) = split_dash_level(name) else {
+                continue;
+            };
+            let route = resolve_route(&pool, Some(name), None).unwrap().unwrap();
+            assert_eq!(
+                route.canonical_model, name,
+                "{name} is registered and must not be split into {prefix}({level})"
+            );
+        }
+
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn a_dash_level_becomes_the_parenthesised_thinking_suffix() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+
+        let body = Bytes::from(r#"{"model":"claude-opus-5-high","messages":[]}"#);
+        let body = normalize_dash_level_model(body, &pool);
+        let plan = build_plan(RelayMode::OpenAiCompat, "/v1/chat/completions", body, None).unwrap();
+        let translated = compat::openai_to_codex_with_cache_key(&plan.original_body, None).unwrap();
+        assert_eq!(translated.model, "claude-opus-5");
+        let sent: serde_json::Value = serde_json::from_slice(&translated.body).unwrap();
+        assert_eq!(
+            sent["reasoning"]["effort"].as_str(),
+            Some("high"),
+            "the dash level must reach upstream as a thinking level"
+        );
+
+        for registered in ["gemini-4-hydrogen-high", "claude-opus-5"] {
+            let body = Bytes::from(format!(r#"{{"model":"{registered}","messages":[]}}"#));
+            let body = normalize_dash_level_model(body, &pool);
+            assert_eq!(
+                body.as_ref(),
+                format!(r#"{{"model":"{registered}","messages":[]}}"#).as_bytes(),
+                "{registered} is a registered name and must stay intact"
+            );
+        }
+
         std::fs::remove_dir_all(auth_dir).unwrap();
     }
 
@@ -10992,5 +11326,19 @@ mod kiro_tools_snippet_tests {
             .expect("tools are present");
         assert!(!snippet.contains('\n'));
         assert!(snippet.contains("\\n"));
+    }
+}
+
+#[cfg(test)]
+mod context_window_marker_tests {
+    use super::strip_context_window_marker;
+
+    #[test]
+    fn strips_the_one_million_marker_from_generic_upstream_ids() {
+        assert_eq!(strip_context_window_marker("glm-5.3[1m]"), "glm-5.3");
+        assert_eq!(strip_context_window_marker("glm-5.2[1M]"), "glm-5.2");
+        assert_eq!(strip_context_window_marker("glm-5.3"), "glm-5.3");
+        assert_eq!(strip_context_window_marker("[1m]"), "[1m]");
+        assert_eq!(strip_context_window_marker("x[1m]y"), "x[1m]y");
     }
 }

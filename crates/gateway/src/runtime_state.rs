@@ -1033,7 +1033,10 @@ mod closed_contribution_tests {
 
     #[test]
     fn a_closed_provider_declaration_skips_unclaimed_models_instead_of_failing() {
-        let members = vec![generic_member("vertex", &["gemini-3-pro", "brand-new-gemini"])];
+        let members = vec![generic_member(
+            "vertex",
+            &["gemini-3-pro", "brand-new-gemini"],
+        )];
         let composition = compute_candidate_composition(
             1,
             members,

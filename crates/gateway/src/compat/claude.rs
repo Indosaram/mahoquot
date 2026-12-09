@@ -37,6 +37,10 @@ pub struct AnthropicDecoder {
 pub struct StreamDiagnostics {
     pub message_id: Option<String>,
     pub stop_reason: Option<String>,
+    /// The caller-supplied marker that actually ended the stream, when the
+    /// upstream named one. Without it a stop-sequence cut looks like a natural
+    /// end, because the OpenAI-shaped downstream has no field to carry it.
+    pub stop_sequence: Option<String>,
     pub output_tokens_reported: bool,
     pub text_deltas: u64,
     pub thinking_deltas: u64,
@@ -184,6 +188,12 @@ impl AnthropicDecoder {
                 if let Some(stop) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     self.diagnostics.stop_reason = Some(stop.to_string());
                 }
+                if let Some(sequence) = value
+                    .pointer("/delta/stop_sequence")
+                    .and_then(Value::as_str)
+                {
+                    self.diagnostics.stop_sequence = Some(sequence.to_string());
+                }
                 let usage = &value["usage"];
                 self.output_tokens = usage["output_tokens"].as_u64().unwrap_or(0);
                 self.diagnostics.output_tokens_reported = usage["output_tokens"].as_u64().is_some();
@@ -215,6 +225,14 @@ impl AnthropicDecoder {
                         thinking_deltas = d.thinking_deltas,
                         "anthropic upstream message ended without text or tool calls"
                     );
+                }
+                // The stop reason must land before `Completed`: renderers pick
+                // their finish reason while handling that event.
+                if let Some(reason) = self.diagnostics.stop_reason.clone() {
+                    out.push(CodexEvent::UpstreamStop {
+                        reason,
+                        sequence: self.diagnostics.stop_sequence.clone(),
+                    });
                 }
                 let prompt_tokens =
                     self.input_tokens + self.cache_read_tokens + self.cache_write_tokens;
@@ -626,6 +644,39 @@ pub fn apply_thinking_mode(
     result: &mut Value,
 ) -> Result<bool, String> {
     let mut thinking_enabled = false;
+    // A model with adaptive reasoning thinks by default when the field is
+    // absent and ignores `budget_tokens`, so the whole `max_tokens` goes to
+    // reasoning and the client gets an empty answer. Effort is the only lever
+    // that bounds it; keep reasoning cheap so text always has room.
+    let client_chose = body.get("thinking").is_some()
+        || body.get("reasoning_effort").is_some()
+        || body.get("thinking_budget").is_some()
+        || body
+            .get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .get("x_effort_update")
+                        .and_then(Value::as_str)
+                        .is_some()
+                })
+            });
+    // Only a small output budget risks starvation; a large one can afford the
+    // provider's default effort, so leave it untouched there.
+    let small_budget = body
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .is_some_and(|max_tokens| max_tokens <= 8192);
+    if !client_chose && small_budget {
+        if let mahoquot_registry::ThinkingCapability::Supported(support) = capability {
+            if support.dynamic_allowed && !support.levels.is_empty() {
+                result["thinking"] = json!({"type":"adaptive"});
+                result["output_config"] = json!({"effort":"low"});
+                thinking_enabled = true;
+            }
+        }
+    }
     if let Some(mode) =
         super::request::thinking_mode(raw_model, body).map_err(|error| error.to_string())?
     {
@@ -635,7 +686,13 @@ pub fn apply_thinking_mode(
         let mode = super::request::target_thinking_mode(mode, capability, true)?;
         let budget = match mode {
             ThinkingMode::None => {
-                result["thinking"] = json!({"type":"disabled"});
+                let off = match capability {
+                    ThinkingCapability::Supported(support) if support.zero_allowed => {
+                        "between_tools"
+                    }
+                    _ => "disabled",
+                };
+                result["thinking"] = json!({"type":off});
                 None
             }
             ThinkingMode::Auto => {
@@ -661,11 +718,24 @@ pub fn apply_thinking_mode(
             let budget =
                 u64::try_from(budget.clamp(minimum, maximum)).map_err(|error| error.to_string())?;
             let max_tokens = result["max_tokens"].as_u64().unwrap_or(32_768);
-            if max_tokens <= u64::try_from(minimum).map_err(|error| error.to_string())? {
+            let minimum = u64::try_from(minimum).map_err(|error| error.to_string())?;
+            if max_tokens <= minimum {
                 return Err("max_tokens cannot accommodate Claude minimum thinking budget: unsupported option conflict".to_string());
             }
+            // Thinking tokens count against max_tokens, so a budget of
+            // max_tokens - 1 leaves the model unable to finish its answer and
+            // the reply is cut mid-sentence under finish_reason "length".
+            // Reserve a text share; reject instead of silently starving it.
+            const MIN_TEXT_TOKENS: u64 = 1024;
+            let text_reserve = (max_tokens / 4).max(MIN_TEXT_TOKENS);
+            let budget_ceiling = max_tokens.saturating_sub(text_reserve);
+            if budget_ceiling < minimum {
+                return Err(format!(
+                    "max_tokens {max_tokens} cannot accommodate a thinking budget plus a usable text response: raise max_tokens"
+                ));
+            }
             result["thinking"] =
-                json!({"type":"enabled", "budget_tokens":budget.min(max_tokens - 1)});
+                json!({"type":"enabled", "budget_tokens":budget.min(budget_ceiling)});
             thinking_enabled = true;
         }
     }
@@ -823,13 +893,31 @@ pub fn openai_to_anthropic_with_capability(
         };
         let mut content = content;
         if role == "assistant" {
-            if let Some(signature) = message["reasoning_signature"].as_str().filter(|signature| {
-                if message["reasoning_redacted"] == true {
-                    !signature.is_empty()
-                } else {
-                    plausible_claude_signature(signature)
-                }
-            }) {
+            let replayed_signature = message["reasoning_details"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|detail| detail["type"] == "reasoning.text")
+                .find_map(|detail| detail["signature"].as_str())
+                .filter(|signature| {
+                    message["reasoning_signature"].is_null()
+                        && plausible_claude_signature(signature)
+                });
+            if let Some(signature) = replayed_signature {
+                let thinking = message["reasoning_content"].as_str().unwrap_or_default();
+                content.insert(
+                    0,
+                    json!({"type":"thinking","thinking":thinking,"signature":signature}),
+                );
+            } else if let Some(signature) =
+                message["reasoning_signature"].as_str().filter(|signature| {
+                    if message["reasoning_redacted"] == true {
+                        !signature.is_empty()
+                    } else {
+                        plausible_claude_signature(signature)
+                    }
+                })
+            {
                 if message["reasoning_redacted"] == true {
                     content.insert(0, json!({"type":"redacted_thinking","data":signature}));
                 } else if let Some(thinking) = message["reasoning_content"].as_str() {
@@ -1353,6 +1441,13 @@ pub fn anthropic_json_to_openai(body: &Value, model: &str, created: i64) -> Valu
     if !reasoning.is_empty() {
         message["reasoning_content"] = Value::String(reasoning);
     }
+    if let Some(signature) = content
+        .iter()
+        .filter(|block| block["type"] == "thinking")
+        .find_map(|block| block["signature"].as_str())
+    {
+        message["reasoning_details"] = json!([super::render::signed_reasoning_detail(signature)]);
+    }
     if !tool_calls.is_empty() {
         message["tool_calls"] = Value::Array(tool_calls);
     }
@@ -1421,6 +1516,44 @@ pub fn stop_reason_for(finish: &str) -> &'static str {
         "length" => "max_tokens",
         "tool_calls" => "tool_use",
         _ => "end_turn",
+    }
+}
+
+/// Anthropic stop reasons the wire format can express verbatim.
+///
+/// `pause_turn` matters most: a paused long-running turn is resumable, and
+/// reporting it as `end_turn` tells the client the reply is complete when the
+/// model was cut off mid-sentence.
+const ANTHROPIC_STOP_REASONS: [&str; 6] = [
+    "end_turn",
+    "max_tokens",
+    "stop_sequence",
+    "tool_use",
+    "pause_turn",
+    "refusal",
+];
+
+/// The upstream stop reason rendered into an Anthropic `stop_reason`, or `None`
+/// when the reason is already one Anthropic clients understand.
+pub fn anthropic_stop_reason(reason: &str) -> Option<&'static str> {
+    ANTHROPIC_STOP_REASONS
+        .iter()
+        .find(|known| **known == reason)
+        .copied()
+}
+
+/// The OpenAI `finish_reason` for an upstream stop reason that the OpenAI wire
+/// format cannot name exactly.
+///
+/// `length` is the only OpenAI value that means "incomplete", so a paused turn
+/// maps there instead of to `stop`; that is what lets a client notice the cut
+/// and resume rather than save a half-finished message.
+pub fn openai_finish_for_upstream(reason: &str) -> &'static str {
+    match reason {
+        "max_tokens" | "pause_turn" => "length",
+        "tool_use" => "tool_calls",
+        "refusal" => "content_filter",
+        _ => "stop",
     }
 }
 
@@ -1645,6 +1778,9 @@ pub struct AnthropicStreamRenderer {
     thinking_index: Option<u64>,
     output_limit_reached: bool,
     content_filter_reached: bool,
+    /// The provider's own terminal stop reason, when it named one.
+    upstream_stop: Option<String>,
+    upstream_stop_sequence: Option<String>,
 }
 
 impl AnthropicStreamRenderer {
@@ -1662,6 +1798,8 @@ impl AnthropicStreamRenderer {
             thinking_index: None,
             output_limit_reached: false,
             content_filter_reached: false,
+            upstream_stop: None,
+            upstream_stop_sequence: None,
         }
     }
 
@@ -1795,25 +1933,44 @@ impl AnthropicStreamRenderer {
             }
             CodexEvent::OutputLimitReached => self.output_limit_reached = true,
             CodexEvent::ContentFilterReached => self.content_filter_reached = true,
+            CodexEvent::UpstreamStop { reason, sequence } => {
+                self.upstream_stop = Some(reason);
+                self.upstream_stop_sequence = sequence;
+            }
             CodexEvent::Completed { usage } => {
                 self.close_thinking(&mut out);
                 self.close_text(&mut out);
                 self.close_open_tools(&mut out);
-                let stop = if self.content_filter_reached {
-                    "refusal"
-                } else if self.output_limit_reached {
-                    "max_tokens"
-                } else if self.tool_index > 0 {
-                    "tool_use"
-                } else {
-                    "end_turn"
+                // The upstream's own reason wins over the flags: a `pause_turn`
+                // or `stop_sequence` cut must reach the client as such, not as
+                // the `end_turn` a client reads as "the reply is complete".
+                let (stop, sequence) = match self.upstream_stop.as_deref() {
+                    Some(reason) => (
+                        anthropic_stop_reason(reason).unwrap_or("end_turn"),
+                        self.upstream_stop_sequence
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null),
+                    ),
+                    None => (
+                        if self.content_filter_reached {
+                            "refusal"
+                        } else if self.output_limit_reached {
+                            "max_tokens"
+                        } else if self.tool_index > 0 {
+                            "tool_use"
+                        } else {
+                            "end_turn"
+                        },
+                        Value::Null,
+                    ),
                 };
                 out.push(Self::frame(
                     "message_delta",
                     // message_start went out before the provider reported usage, so the
                     // final input count is carried here (Anthropic clients merge
                     // message_delta usage into the message).
-                    json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":Value::Null},"usage":anthropic_usage(usage.as_ref())}),
+                    json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":sequence},"usage":anthropic_usage(usage.as_ref())}),
                 ));
                 out.push(Self::frame("message_stop", json!({"type":"message_stop"})));
                 self.terminated = true;
@@ -2154,6 +2311,18 @@ mod tests {
         assert_eq!(
             openai_to_anthropic(&thinking_only).unwrap()["messages"][0]["content"][0]["type"],
             "thinking"
+        );
+        let replayed = json!({"model":"fixture","messages":[{"role":"assistant","content":"done","reasoning_details":[{"type":"reasoning.text","text":"","signature":signature,"format":"anthropic-claude-v1","index":0}]}]});
+        let blocks = openai_to_anthropic(&replayed).unwrap()["messages"][0]["content"].clone();
+        assert_eq!(
+            blocks[0],
+            json!({"type":"thinking","thinking":"","signature":signature})
+        );
+        assert_eq!(blocks[1], json!({"type":"text","text":"done"}));
+        let foreign = json!({"model":"fixture","messages":[{"role":"assistant","content":"done","reasoning_details":[{"type":"reasoning.text","text":"","signature":"gAAAAforeign"}]}]});
+        assert_eq!(
+            openai_to_anthropic(&foreign).unwrap()["messages"][0]["content"][0]["type"],
+            "text"
         );
         let redacted = json!({"model":"fixture","messages":[{"role":"assistant","content":"","reasoning_redacted":true,"reasoning_signature":"opaque-redacted-data"}]});
         assert_eq!(
@@ -2733,9 +2902,27 @@ mod contract_tests {
         let out = openai_to_anthropic(&body).unwrap();
         assert_eq!(
             out["thinking"],
-            json!({"type": "enabled", "budget_tokens": 4095})
+            json!({"type": "enabled", "budget_tokens": 3072})
         );
         assert_eq!(out["max_tokens"], json!(4096));
+    }
+
+    #[test]
+    fn thinking_budget_never_consumes_the_whole_output_budget() {
+        for max_tokens in [2048u64, 4096, 8192, 32_768, 128_000] {
+            for effort in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+                let body = json!({"model":"claude-3-7-sonnet",
+                    "reasoning_effort":effort, "max_tokens":max_tokens,
+                    "messages":[{"role":"user","content":"hi"}]});
+                let out = openai_to_anthropic(&body).unwrap();
+                let budget = out["thinking"]["budget_tokens"].as_u64().expect("budget");
+                let text_share = max_tokens - budget;
+                assert!(
+                    text_share >= 1024,
+                    "effort {effort} at max_tokens {max_tokens} leaves only {text_share} tokens for text"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2764,6 +2951,80 @@ mod contract_tests {
         let msg = &out["choices"][0]["message"];
         assert_eq!(msg["content"], "Here is the answer.");
         assert_eq!(msg["reasoning_content"], "Let me ponder.");
+    }
+
+    #[test]
+    fn stop_sequence_cut_reaches_the_client_as_a_cut() {
+        // The upstream ended the reply on a caller-supplied marker: the client
+        // must see `stop_sequence`, not the `end_turn` that reads as "done".
+        let mut decoder = ClaudeDecoder::new();
+        let mut events = Vec::new();
+        for frame in [
+            json!({"type":"message_start","message":{"id":"msg_cut","usage":{"input_tokens":4}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"AAA\n"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"BBB"},"usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ] {
+            decoder.decode(frame.to_string().as_bytes(), &mut events);
+        }
+        assert_eq!(decoder.diagnostics().stop_sequence.as_deref(), Some("BBB"));
+
+        let mut renderer = AnthropicStreamRenderer::new("m".into(), 0);
+        let rendered: String = events
+            .into_iter()
+            .flat_map(|event| renderer.render(event))
+            .map(|frame| String::from_utf8_lossy(&frame).into_owned())
+            .collect();
+        assert!(
+            rendered.contains(r#""stop_reason":"stop_sequence""#),
+            "{rendered}"
+        );
+        assert!(rendered.contains(r#""stop_sequence":"BBB""#), "{rendered}");
+    }
+
+    #[test]
+    fn paused_turn_is_not_reported_as_a_clean_completion() {
+        // `pause_turn` is resumable, so a client told `stop` would save a
+        // half-finished message instead of asking the model to continue.
+        let mut decoder = ClaudeDecoder::new();
+        let mut events = Vec::new();
+        for frame in [
+            json!({"type":"message_start","message":{"id":"msg_pause","usage":{"input_tokens":4}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"pause_turn"},"usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ] {
+            decoder.decode(frame.to_string().as_bytes(), &mut events);
+        }
+
+        let events = events.clone();
+        let mut renderer = AnthropicStreamRenderer::new("m".into(), 0);
+        let anthropic: String = events
+            .clone()
+            .into_iter()
+            .flat_map(|event| renderer.render(event))
+            .map(|frame| String::from_utf8_lossy(&frame).into_owned())
+            .collect();
+        assert!(
+            anthropic.contains(r#""stop_reason":"pause_turn""#),
+            "{anthropic}"
+        );
+        assert!(
+            !anthropic.contains(r#""stop_reason":"end_turn""#),
+            "{anthropic}"
+        );
+
+        // The OpenAI shape has no `pause_turn`; `length` is its only value that
+        // means "incomplete", so the cut stays visible instead of becoming `stop`.
+        let mut renderer = crate::compat::ChunkRenderer::new("m".into(), 0, false);
+        let openai: String = events
+            .into_iter()
+            .flat_map(|event| renderer.render(event))
+            .map(|frame| String::from_utf8_lossy(&frame).into_owned())
+            .collect::<Vec<String>>()
+            .join("");
+        assert!(openai.contains(r#""finish_reason":"length""#), "{openai}");
+        assert!(!openai.contains(r#""finish_reason":"stop""#), "{openai}");
     }
 
     #[test]
@@ -3198,7 +3459,7 @@ mod openai_to_anthropic_tests {
             ("medium", 32768, 8192),
             ("high", 32768, 24576),
             ("2048", 32768, 2048),
-            ("max", 4096, 4095),
+            ("max", 4096, 3072),
         ] {
             let body = json!({"model":format!("claude-3-7-sonnet({raw})"),
                 "max_tokens":max_tokens, "messages":[]});

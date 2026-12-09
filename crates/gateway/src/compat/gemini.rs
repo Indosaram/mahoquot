@@ -1246,10 +1246,12 @@ fn openai_to_gemini_inner(
         .or_else(|| body.get("max_tokens"))
         .and_then(Value::as_i64)
     {
-        generation.insert(
-            "maxOutputTokens".to_string(),
-            json!(reserve_thinking_budget(model, m)),
-        );
+        if !rejects_output_token_limit(model) {
+            generation.insert(
+                "maxOutputTokens".to_string(),
+                json!(reserve_thinking_budget(model, m)),
+            );
+        }
     }
     if let Some(stop) = body.get("stop").or_else(|| body.get("stop_sequences")) {
         let sequences = match stop {
@@ -1752,6 +1754,13 @@ fn reserve_thinking_budget(model: &str, requested: i64) -> i64 {
     } else {
         requested
     }
+}
+
+/// Image-generation models reject an output-token limit outright, so the
+/// field must be withheld instead of failing the whole request.
+pub(crate) fn rejects_output_token_limit(model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    name.contains("nano-banana") || name.contains("-image") || name.contains("imagen")
 }
 
 fn is_thinking_model(model: &str) -> bool {

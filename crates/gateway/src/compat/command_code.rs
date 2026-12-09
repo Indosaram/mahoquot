@@ -332,7 +332,8 @@ mod tests {
             "model":"command-code/test",
             "messages":[{"role":"user","content":"hi"}],
             "tools":[{"type":"function"}]
-        })).unwrap_err();
+        }))
+        .unwrap_err();
         assert!(err.contains("missing function"));
     }
 }

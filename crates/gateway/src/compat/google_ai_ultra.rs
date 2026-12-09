@@ -205,7 +205,7 @@ pub fn openai_to_interactions(body: &Value, model: &str) -> Result<Value, String
         .get("max_completion_tokens")
         .or_else(|| body.get("max_tokens"))
     {
-        if !max_tokens.is_null() {
+        if !max_tokens.is_null() && !super::gemini::rejects_output_token_limit(model) {
             config.insert("max_output_tokens".into(), max_tokens.clone());
         }
     }
@@ -412,6 +412,31 @@ mod tests {
 
     fn frame(value: Value) -> Vec<u8> {
         format!("data: {value}\n\n").into_bytes()
+    }
+
+    #[test]
+    fn image_generation_models_get_no_output_token_limit() {
+        let body = json!({
+            "messages": [{ "role": "user", "content": "a red apple" }],
+            "max_tokens": 1024
+        });
+        let request = openai_to_interactions(&body, "gemini-nano-banana-3").unwrap();
+        assert!(
+            request["generation_config"]
+                .get("max_output_tokens")
+                .is_none(),
+            "image models reject max_output_tokens"
+        );
+    }
+
+    #[test]
+    fn text_models_still_get_the_output_token_limit() {
+        let body = json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 1024
+        });
+        let request = openai_to_interactions(&body, "gemini-4-hydrogen").unwrap();
+        assert_eq!(request["generation_config"]["max_output_tokens"], 1024);
     }
 
     #[test]
