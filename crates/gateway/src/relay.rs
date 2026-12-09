@@ -9062,6 +9062,30 @@ pub async fn handle_relay(
             }
         }
 
+        // "No such model" is about this account's upstream, not the request:
+        // a peer may still serve it. Exclude this account for the model and
+        // try the next one. When none can, every account was recorded in this
+        // one request, the model leaves the advertised lists, and the client
+        // gets the upstream's own answer. The account itself is healthy, so it
+        // takes no failure strike.
+        if is_unknown_model_rejection(failure.status, &failure.body) {
+            record_unknown_model(
+                &state,
+                &member,
+                plan.model.as_deref(),
+                Some(upstream_model),
+                failure.status,
+                &failure.body,
+            );
+            state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
+            state
+                .monitor
+                .record_error(member.id(), status_code, "model not served by account");
+            last_failure = Some(failure);
+            failover_budget += 1;
+            continue;
+        }
+
         if status_code == 403 {
             if member.kind() == crate::account::ProviderKind::Kiro {
                 maybe_refresh_kiro_version_on_gate(&failure.body);
@@ -9179,14 +9203,6 @@ pub async fn handle_relay(
             );
         }
 
-        record_unknown_model(
-            &state,
-            &member,
-            plan.model.as_deref(),
-            Some(upstream_model),
-            failure.status,
-            &failure.body,
-        );
         state
             .metrics
             .exposed_client_errors

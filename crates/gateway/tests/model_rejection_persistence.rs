@@ -37,6 +37,20 @@ async fn spawn_unknown_model_upstream() -> String {
     format!("http://{addr}")
 }
 
+async fn spawn_serving_upstream() -> String {
+    let app = axum::Router::new().fallback(|| async {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "text/event-stream")
+            .body(Body::from(common::codex_sse("ok")))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
 fn state_for(dir: &std::path::Path) -> Arc<AppState> {
     Arc::new(
         AppState::new(&GatewayConfig {
@@ -130,6 +144,7 @@ async fn an_unknown_model_leaves_the_list_and_stays_out_after_a_restart() {
 async fn one_accounts_rejection_does_not_hide_a_model_another_account_serves() {
     // given two accounts, only the first of which lacks the model
     let missing = spawn_unknown_model_upstream().await;
+    let serving = spawn_serving_upstream().await;
     let dir = unique_temp_dir("model-rejection-peer");
     std::fs::write(
         dir.join("codex-a.json"),
@@ -138,19 +153,53 @@ async fn one_accounts_rejection_does_not_hide_a_model_another_account_serves() {
     .unwrap();
     std::fs::write(
         dir.join("codex-b.json"),
-        create_auth_file_json("b", "acc_b", "token_b", Some("http://127.0.0.1:9")),
+        create_auth_file_json("b", "acc_b", "token_b", Some(&serving)),
     )
     .unwrap();
     let state = state_for(&dir);
 
     // when the first account answers "no such model"
-    assert!(!request(&state, RETIRED).await.is_success());
+    // then the request fails over and the client is served by the peer
+    assert_eq!(request(&state, RETIRED).await, StatusCode::OK);
 
-    // then only that account is excluded, and the model stays advertised
+    // and only the first account is excluded, so the model stays advertised
     assert!(!state.find_member("a").unwrap().supports_model(RETIRED));
     assert!(state.find_member("b").unwrap().supports_model(RETIRED));
     let listed = advertised(&state).await;
     assert!(listed.iter().any(|id| id == RETIRED), "{listed:?}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn one_request_walks_every_account_before_the_model_is_dropped() {
+    // given two accounts, neither of which has the model
+    let first = spawn_unknown_model_upstream().await;
+    let second = spawn_unknown_model_upstream().await;
+    let dir = unique_temp_dir("model-rejection-walk");
+    std::fs::write(
+        dir.join("codex-a.json"),
+        create_auth_file_json("a", "acc_a", "token_a", Some(&first)),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("codex-b.json"),
+        create_auth_file_json("b", "acc_b", "token_b", Some(&second)),
+    )
+    .unwrap();
+    let state = state_for(&dir);
+
+    // when a single request is made
+    assert_eq!(request(&state, RETIRED).await, StatusCode::NOT_FOUND);
+
+    // then both accounts were tried and excluded, so the model is gone from
+    // the list after one request rather than one request per account
+    assert!(!state.find_member("a").unwrap().supports_model(RETIRED));
+    assert!(!state.find_member("b").unwrap().supports_model(RETIRED));
+    let listed = advertised(&state).await;
+    assert!(!listed.iter().any(|id| id == RETIRED), "{listed:?}");
+    // and neither account was benched for it
+    assert!(advertised(&state).await.iter().any(|id| id == KEPT));
 
     std::fs::remove_dir_all(&dir).ok();
 }
