@@ -199,11 +199,11 @@ pub async fn derive_into_settings(state: &AppState) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default();
-    // The advertised list must equal the set the relay will actually route to.
-    // Two ways an id can be unroutable are filtered here: no account can reach
-    // it (checked with the relay's own eligibility predicate, so cooldowns and
-    // group benches count), and the upstream already answered that the model
-    // does not exist, which a catalog entry can outlive.
+    crate::relay::expire_model_rejections(state, now_ms / 1000);
+    // The advertised list must equal the set the relay will actually route to,
+    // so it is filtered with the relay's own eligibility predicate: cooldowns
+    // and group benches count, and so does an account whose upstream answered
+    // that the model does not exist (a catalog entry can outlive it).
     let candidates: BTreeSet<String> = snapshot
         .models()
         .keys()
@@ -227,7 +227,6 @@ pub async fn derive_into_settings(state: &AppState) {
         .collect();
     let servable: BTreeSet<String> = candidates
         .into_iter()
-        .filter(|id| !crate::relay::model_is_rejected(id))
         .filter(|id| !crate::relay::eligible_account_ids_for_model(state, id, now_ms).is_empty())
         .collect();
     let settings = Arc::clone(&state.settings);

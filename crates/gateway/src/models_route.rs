@@ -126,10 +126,6 @@ pub fn project_model_entries(
     for (model_id, descriptor) in registry.models() {
         let id_str = model_id.as_str();
 
-        if crate::relay::model_is_rejected(id_str) {
-            continue;
-        }
-
         let Ok(resolved) = registry.resolve(id_str) else {
             continue;
         };

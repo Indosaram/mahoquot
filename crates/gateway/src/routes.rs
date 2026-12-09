@@ -408,7 +408,6 @@ async fn models_handler(
         .unwrap_or_default();
     models.retain(|entry| {
         !removed.contains(&entry.id)
-            && !crate::relay::model_is_rejected(&entry.id)
             && !crate::relay::eligible_account_ids_for_model(&state, &entry.id, now_ms).is_empty()
     });
 

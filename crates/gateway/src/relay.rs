@@ -278,54 +278,103 @@ pub(crate) fn count_interactions_response(
     )
 }
 
-/// Model names the upstream answered with a permanent "no such model". A
-/// catalog entry can outlive the provider's own model list, and advertising
-/// such a name promises a request that can only ever 404. The entry is dropped
-/// from the derived profile once recorded here.
-static REJECTED_MODELS: LazyLock<Mutex<BTreeSet<String>>> =
-    LazyLock::new(|| Mutex::new(BTreeSet::new()));
-
 /// Upstream rejections that mean "this model does not exist", as opposed to a
 /// transient failure or a quota condition that will clear.
 fn is_unknown_model_rejection(status: StatusCode, body: &[u8]) -> bool {
-    if status == StatusCode::NOT_FOUND {
-        return true;
-    }
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
     };
     let lower = text.to_ascii_lowercase();
-    (lower.contains("not_found_error") || lower.contains("model_not_found"))
+    // A bare 404 can also be a wrong path on a misconfigured base URL; only a
+    // 404 that talks about the model says the model is what is missing.
+    (status == StatusCode::NOT_FOUND && lower.contains("model"))
+        || (lower.contains("not_found_error") || lower.contains("model_not_found"))
         || (lower.contains("is unavailable") && lower.contains("model"))
-        // Zhipu answers an unknown id with its own code and a Chinese message;
-        // matching the code keeps that case out of the catalog rather than
-        // leaving an id that can only ever fail.
+        // Zhipu answers an unknown id with its own code and a Chinese message.
         || lower.contains("\"code\":\"1211\"")
         || lower.contains("模型不存在")
 }
 
-pub(crate) fn record_rejected_model(model: &str, status: StatusCode, body: &[u8]) {
+/// Every name a request for this model could arrive under: as sent, without a
+/// thinking suffix, without a vendor prefix, and the id sent upstream. Routing
+/// compares the requested, canonical and upstream ids against the exclusion,
+/// so all of them are recorded.
+fn rejection_keys(requested: Option<&str>, upstream: Option<&str>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        let id = id.trim();
+        if !id.is_empty() && !keys.iter().any(|k| k == id) {
+            keys.push(id.to_string());
+        }
+    };
+    if let Some(requested) = requested {
+        push(requested);
+        let base = compat::request::parse_model_suffix(requested)
+            .map(|(base, _)| base)
+            .unwrap_or(requested);
+        push(base);
+        push(parse_model_prefix(base).1);
+    }
+    if let Some(upstream) = upstream {
+        push(upstream);
+    }
+    keys
+}
+
+/// Excludes `member` from a model its upstream says does not exist, and
+/// persists that, so the model leaves every advertised list once no account is
+/// left to serve it and stays out across restarts.
+pub(crate) fn record_unknown_model(
+    state: &AppState,
+    member: &AccountMember,
+    requested: Option<&str>,
+    upstream: Option<&str>,
+    status: StatusCode,
+    body: &[u8],
+) {
     if !is_unknown_model_rejection(status, body) {
         return;
     }
-    let inserted = REJECTED_MODELS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(model.to_string());
-    if inserted {
+    let keys = rejection_keys(requested, upstream);
+    if keys.is_empty() {
+        return;
+    }
+    for key in &keys {
+        member.mark_model_unsupported(key);
+    }
+    state.model_restrictions.store(true, Ordering::Relaxed);
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let added = state.model_rejections.record(member.id(), &keys, now_unix);
+    if !added.is_empty() {
         tracing::info!(
-            model,
+            account = member.id(),
+            models = ?added,
             status = status.as_u16(),
-            "upstream does not know this model; dropping it from the advertised profile"
+            "upstream does not know this model; excluding the account for it"
         );
     }
 }
 
-pub(crate) fn model_is_rejected(model: &str) -> bool {
-    REJECTED_MODELS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(model)
+/// Re-admits accounts whose model rejection has aged out, so a model the
+/// provider brought back is routed and advertised again.
+pub(crate) fn expire_model_rejections(state: &AppState, now_unix: i64) {
+    let expired = state.model_rejections.expire(now_unix);
+    if expired.is_empty() {
+        return;
+    }
+    let pool = state.pool.load();
+    for (account, model) in &expired {
+        if let Some(member) = pool.members.iter().find(|m| m.id() == account) {
+            member.unmark_model_unsupported(model);
+        }
+    }
+    tracing::info!(
+        count = expired.len(),
+        "model rejections expired; accounts re-admitted"
+    );
 }
 
 /// How long an account that failed to open a connection is benched. Long
@@ -3111,9 +3160,7 @@ async fn record_cooldown(
     let claude_model_scoped = member.kind() == crate::account::ProviderKind::Claude
         && claude_model_scoped_rejection(resp.headers());
     let failure = extract_failure(resp, status_code).await;
-    if let Some(model) = model {
-        record_rejected_model(model, failure.status, &failure.body);
-    }
+    record_unknown_model(state, member, model, None, failure.status, &failure.body);
     if claude_model_scoped {
         if let Some(model) = model {
             member.set_model_cooldown(model, header_until_unix_ms);
@@ -9133,9 +9180,14 @@ pub async fn handle_relay(
             );
         }
 
-        if let Some(model) = plan.model.as_deref() {
-            record_rejected_model(model, failure.status, &failure.body);
-        }
+        record_unknown_model(
+            &state,
+            &member,
+            plan.model.as_deref(),
+            Some(upstream_model),
+            failure.status,
+            &failure.body,
+        );
         state
             .metrics
             .exposed_client_errors

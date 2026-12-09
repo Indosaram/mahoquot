@@ -14,6 +14,7 @@ pub mod interactions;
 pub mod management;
 pub mod media;
 pub mod metrics;
+pub mod model_rejections;
 pub mod models_route;
 pub mod monitor;
 pub mod omo_profile_derive;
