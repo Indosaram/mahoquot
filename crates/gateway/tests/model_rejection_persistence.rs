@@ -173,33 +173,39 @@ async fn one_accounts_rejection_does_not_hide_a_model_another_account_serves() {
 
 #[tokio::test]
 async fn one_request_walks_every_account_before_the_model_is_dropped() {
-    // given two accounts, neither of which has the model
-    let first = spawn_unknown_model_upstream().await;
-    let second = spawn_unknown_model_upstream().await;
+    // given more accounts than the failover ceiling (3), none with the model
     let dir = unique_temp_dir("model-rejection-walk");
-    std::fs::write(
-        dir.join("codex-a.json"),
-        create_auth_file_json("a", "acc_a", "token_a", Some(&first)),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("codex-b.json"),
-        create_auth_file_json("b", "acc_b", "token_b", Some(&second)),
-    )
-    .unwrap();
+    let ids = ["a", "b", "c", "d", "e"];
+    for id in ids {
+        let upstream = spawn_unknown_model_upstream().await;
+        std::fs::write(
+            dir.join(format!("codex-{id}.json")),
+            create_auth_file_json(
+                id,
+                &format!("acc_{id}"),
+                &format!("token_{id}"),
+                Some(&upstream),
+            ),
+        )
+        .unwrap();
+    }
     let state = state_for(&dir);
 
     // when a single request is made
     assert_eq!(request(&state, RETIRED).await, StatusCode::NOT_FOUND);
 
-    // then both accounts were tried and excluded, so the model is gone from
+    // then every account was tried and excluded, so the model is gone from
     // the list after one request rather than one request per account
-    assert!(!state.find_member("a").unwrap().supports_model(RETIRED));
-    assert!(!state.find_member("b").unwrap().supports_model(RETIRED));
+    for id in ids {
+        assert!(
+            !state.find_member(id).unwrap().supports_model(RETIRED),
+            "account {id} was not reached"
+        );
+    }
     let listed = advertised(&state).await;
     assert!(!listed.iter().any(|id| id == RETIRED), "{listed:?}");
-    // and neither account was benched for it
-    assert!(advertised(&state).await.iter().any(|id| id == KEPT));
+    // and no account was benched for it: its other models stay advertised
+    assert!(listed.iter().any(|id| id == KEPT), "{listed:?}");
 
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -4765,9 +4765,25 @@ fn account_declares_binding_model(
         .unsupported_models
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if unsupported.iter().any(|model| {
-        model == requested_model || model == canonical_model || model == &provider.upstream_model
-    }) {
+    // An exclusion recorded for the base model covers every thinking level of
+    // it: the level is an option, not a different model upstream.
+    let base = |id: &str| -> String {
+        compat::request::parse_model_suffix(id)
+            .map(|(base, _)| base.to_string())
+            .unwrap_or_else(|_| id.to_string())
+    };
+    let candidates = [
+        requested_model.to_string(),
+        canonical_model.to_string(),
+        provider.upstream_model.clone(),
+        base(requested_model),
+        base(canonical_model),
+        base(&provider.upstream_model),
+    ];
+    if unsupported
+        .iter()
+        .any(|model| candidates.iter().any(|candidate| candidate == model))
+    {
         return false;
     }
     drop(unsupported);
@@ -5253,12 +5269,31 @@ fn prefer_claude_api_keys(ordered: &mut [usize], members: &[Arc<AccountMember>])
     }
 }
 
+/// The model name a request for `model` is routed under, after the same
+/// dash-level and `-thinking` rewrites `handle_relay` applies to the body.
+fn routed_model_name(pool: &crate::state::PoolSnapshot, model: &str) -> String {
+    let body = Bytes::from(serde_json::json!({ "model": model }).to_string());
+    let body = normalize_thinking_suffix_model(normalize_dash_level_model(body, pool), pool);
+    serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| value.get("model")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| model.to_string())
+}
+
 pub(crate) fn eligible_account_ids_for_model(
     state: &AppState,
     model: &str,
     now_ms: i64,
 ) -> Vec<String> {
     let pool = state.pool.load_full();
+    // Judge the name the relay will actually route: a dash level or a
+    // `-thinking` variant is rewritten to its base before routing, and an
+    // account excluded for the base must not keep the variant advertised.
+    // The level is an option, not part of the model an account serves.
+    let routed = routed_model_name(&pool, model);
+    let model = compat::request::parse_model_suffix(&routed)
+        .map(|(base, _)| base)
+        .unwrap_or(routed.as_str());
     let Ok(Some(route)) = resolve_route(&pool, Some(model), None) else {
         return Vec::new();
     };
@@ -9082,7 +9117,13 @@ pub async fn handle_relay(
                 .monitor
                 .record_error(member.id(), status_code, "model not served by account");
             last_failure = Some(failure);
-            failover_budget += 1;
+            // Neither the failover budget nor the round's credential cap is
+            // spent: the answer is cheap, the account is now excluded for this
+            // model, and `attempted` ends the walk once every account has been
+            // tried, so the extra hops across all requests are bounded by the
+            // account count. Spending them stopped the walk after a few
+            // accounts and left the model advertised.
+            round_attempts = round_attempts.saturating_sub(1);
             continue;
         }
 
@@ -10385,6 +10426,38 @@ mod routing_tests {
 
         // Then: shorthand matching must not override the configured target.
         assert_eq!(route.canonical_model, "claude-3-7-sonnet-20250219");
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn a_thinking_variant_is_judged_by_the_base_it_routes_to() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+        let thinking = pool
+            .registry
+            .models()
+            .keys()
+            .map(|id| id.as_str().to_string())
+            .find(|id| {
+                id.strip_suffix("-thinking").is_some_and(|base| {
+                    mahoquot_registry::ModelId::new(base)
+                        .is_ok_and(|base| pool.registry.models().contains_key(&base))
+                }) && !eligible_account_ids_for_model(&state, id, 0).is_empty()
+            })
+            .expect("a servable -thinking variant with a registered base");
+        let base = thinking.strip_suffix("-thinking").unwrap();
+
+        // when every account is told by its upstream that the base does not exist
+        for member in &pool.members {
+            member.mark_model_unsupported(base);
+        }
+
+        // then the variant, which routes to the base, is not advertised either
+        assert!(
+            eligible_account_ids_for_model(&state, &thinking, 0).is_empty(),
+            "{thinking} routes to {base} and must follow its exclusion"
+        );
+
         std::fs::remove_dir_all(auth_dir).unwrap();
     }
 
