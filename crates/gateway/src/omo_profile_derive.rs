@@ -16,7 +16,15 @@ use crate::management::settings::OmoProfile;
 /// null: a limit below the provider's real ceiling truncates every long answer.
 /// Reading the clock for `updated_at` is the only external dependency; nothing
 /// is saved.
-pub fn derive_profile(registry: &Registry, existing: &OmoProfile) -> Option<OmoProfile> {
+///
+/// `servable` answers whether any account can actually serve an id right now.
+/// The catalog lists far more than a pool can reach, so advertising on catalog
+/// presence alone hands the client ids that answer 503 on first use.
+pub fn derive_profile(
+    registry: &Registry,
+    existing: &OmoProfile,
+    servable: &dyn Fn(&str) -> bool,
+) -> Option<OmoProfile> {
     if registry.models().is_empty() {
         return None;
     }
@@ -37,13 +45,12 @@ pub fn derive_profile(registry: &Registry, existing: &OmoProfile) -> Option<OmoP
         };
         if resolved.eligible_bindings.is_empty()
             || !descriptor.metadata.contains_key("context_limit")
+            || !servable(id.as_str())
         {
             continue;
         }
         let mut input = vec!["text"];
-        if descriptor.has_capability(ModelCapability::Vision)
-            || descriptor.has_capability(ModelCapability::Image)
-        {
+        if accepts_images(&descriptor.effective_capabilities()) {
             input.push("image");
         }
         let reasoning = descriptor.bindings.keys().any(|provider| {
@@ -77,18 +84,23 @@ pub fn derive_profile(registry: &Registry, existing: &OmoProfile) -> Option<OmoP
     // descriptor at all, so "absent from the catalog" must never mean delete.
     // Dropping is reserved for entries the registry actively refuses (globally
     // excluded, or unbound with no open provider left to serve them).
-    models.extend(
-        existing
-            .models
-            .iter()
-            .filter(|model| {
-                let Some(id) = model.get("id").and_then(Value::as_str) else {
-                    return false;
-                };
-                !derived.contains(id) && !tombstones.contains(id) && registry.resolve(id).is_ok()
-            })
-            .cloned(),
-    );
+    //
+    // A preserved entry keeps its curated fields, except that image input the
+    // catalog promises is added. Otherwise a text-only entry written while its
+    // accounts were unservable stays text-only forever, and the client strips
+    // every image sent to a model that can see.
+    models.extend(existing.models.iter().filter_map(|model| {
+        let id = model.get("id").and_then(Value::as_str)?;
+        if derived.contains(id) || tombstones.contains(id) {
+            return None;
+        }
+        let resolved = registry.resolve(id).ok()?;
+        let mut model = model.clone();
+        if accepts_images(&resolved.effective_capabilities) {
+            add_image_input(&mut model);
+        }
+        Some(model)
+    }));
     sort_models(&mut models);
     // Never blank a populated profile. Derivation can legitimately drop every
     // curated entry (all excluded, or no provider left to serve them); writing
@@ -115,6 +127,20 @@ pub fn derive_profile(registry: &Registry, existing: &OmoProfile) -> Option<OmoP
         models,
         remove: existing.remove.clone(),
     })
+}
+
+fn accepts_images(capabilities: &BTreeSet<ModelCapability>) -> bool {
+    capabilities.contains(&ModelCapability::Vision)
+        || capabilities.contains(&ModelCapability::Image)
+}
+
+fn add_image_input(model: &mut Map<String, Value>) {
+    let input = model.entry("input").or_insert_with(|| json!(["text"]));
+    match input.as_array_mut() {
+        Some(input) if input.iter().any(|kind| kind == "image") => {}
+        Some(input) => input.push(json!("image")),
+        None => *input = json!(["text", "image"]),
+    }
 }
 
 fn sort_models(models: &mut [Map<String, Value>]) {
@@ -183,6 +209,29 @@ mod tests {
             .clone()
     }
 
+    fn all_servable(_model: &str) -> bool {
+        true
+    }
+
+    #[test]
+    fn unservable_models_are_never_advertised() {
+        let registry = registry(vec![
+            model("reachable", true, true),
+            model("orphaned", true, true),
+        ]);
+        let servable = |id: &str| id == "reachable";
+        let result = derive_profile(&registry, &OmoProfile::default(), &servable).unwrap();
+        assert_eq!(
+            result
+                .models
+                .iter()
+                .map(|m| m["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["reachable"],
+            "a catalog entry no account can serve must not reach the client"
+        );
+    }
+
     #[test]
     fn only_eligible_metadata_models_are_included() {
         let mut registry = registry(vec![
@@ -196,7 +245,7 @@ mod tests {
             model_id: ModelId::new("excluded").unwrap(),
             provider_id: None,
         });
-        let result = derive_profile(&registry, &OmoProfile::default()).unwrap();
+        let result = derive_profile(&registry, &OmoProfile::default(), &all_servable).unwrap();
         assert_eq!(
             result
                 .models
@@ -211,7 +260,8 @@ mod tests {
     fn new_model_without_metadata_is_excluded() {
         assert!(derive_profile(
             &registry(vec![model("new", false, true)]),
-            &OmoProfile::default()
+            &OmoProfile::default(),
+            &all_servable
         )
         .is_none());
     }
@@ -225,6 +275,7 @@ mod tests {
         let result = derive_profile(
             &registry(vec![model("manual", false, true), model("new", true, true)]),
             &existing,
+            &all_servable,
         )
         .unwrap();
         assert_eq!(result.models[0], existing.models[0]);
@@ -246,7 +297,7 @@ mod tests {
         });
         // Both entries are unservable, so the stored list stands untouched
         // rather than collapsing to an empty catalog.
-        assert!(derive_profile(&registry, &existing).is_none());
+        assert!(derive_profile(&registry, &existing, &all_servable).is_none());
     }
 
     #[test]
@@ -258,6 +309,7 @@ mod tests {
         let result = derive_profile(
             &registry_with_open_provider(vec![model("new", true, true)]),
             &existing,
+            &all_servable,
         )
         .unwrap();
         let ids = result
@@ -281,7 +333,7 @@ mod tests {
             model_id: ModelId::new("excluded").unwrap(),
             provider_id: None,
         });
-        let result = derive_profile(&registry, &existing).unwrap();
+        let result = derive_profile(&registry, &existing, &all_servable).unwrap();
         let ids = result
             .models
             .iter()
@@ -301,7 +353,7 @@ mod tests {
             model_id: ModelId::new("excluded").unwrap(),
             provider_id: None,
         });
-        assert!(derive_profile(&registry, &existing).is_none());
+        assert!(derive_profile(&registry, &existing, &all_servable).is_none());
     }
 
     #[test]
@@ -310,8 +362,12 @@ mod tests {
             models: vec![entry("unserved")],
             ..Default::default()
         };
-        let result =
-            derive_profile(&registry(vec![model("ready", true, true)]), &existing).unwrap();
+        let result = derive_profile(
+            &registry(vec![model("ready", true, true)]),
+            &existing,
+            &all_servable,
+        )
+        .unwrap();
         let ids = result
             .models
             .iter()
@@ -326,17 +382,17 @@ mod tests {
             models: vec![entry("keep")],
             ..Default::default()
         };
-        assert!(derive_profile(&registry(vec![]), &existing).is_none());
-        assert!(derive_profile(&registry(vec![]), &OmoProfile::default()).is_none());
+        assert!(derive_profile(&registry(vec![]), &existing, &all_servable).is_none());
+        assert!(derive_profile(&registry(vec![]), &OmoProfile::default(), &all_servable).is_none());
     }
 
     #[test]
     fn second_derivation_and_reordering_do_not_change_revision() {
         let registry = registry(vec![model("b", true, true), model("a", true, true)]);
-        let mut first = derive_profile(&registry, &OmoProfile::default()).unwrap();
-        assert!(derive_profile(&registry, &first).is_none());
+        let mut first = derive_profile(&registry, &OmoProfile::default(), &all_servable).unwrap();
+        assert!(derive_profile(&registry, &first, &all_servable).is_none());
         first.models.reverse();
-        assert!(derive_profile(&registry, &first).is_none());
+        assert!(derive_profile(&registry, &first, &all_servable).is_none());
     }
 
     #[test]
@@ -346,7 +402,12 @@ mod tests {
             remove: vec!["z".into(), "a".into(), "z".into()],
             ..Default::default()
         };
-        let result = derive_profile(&registry(vec![model("b", true, true)]), &existing).unwrap();
+        let result = derive_profile(
+            &registry(vec![model("b", true, true)]),
+            &existing,
+            &all_servable,
+        )
+        .unwrap();
         assert_eq!(result.compat, existing.compat);
         assert_eq!(result.remove, existing.remove);
     }
@@ -367,6 +428,7 @@ mod tests {
                 model("fresh", true, true),
             ]),
             &existing,
+            &all_servable,
         )
         .unwrap();
         let ids = result
@@ -388,6 +450,7 @@ mod tests {
         let result = derive_profile(
             &registry_with_open_provider(vec![model("fresh", true, true)]),
             &existing,
+            &all_servable,
         )
         .unwrap();
         let ids = result
@@ -405,7 +468,12 @@ mod tests {
         descriptor
             .metadata
             .insert("thinking.test".into(), r#"{"min":1024,"max":8192}"#.into());
-        let result = derive_profile(&registry(vec![descriptor]), &OmoProfile::default()).unwrap();
+        let result = derive_profile(
+            &registry(vec![descriptor]),
+            &OmoProfile::default(),
+            &all_servable,
+        )
+        .unwrap();
         assert_eq!(
             json!(result.models[0]),
             json!({"id": "vision", "name": "Vision", "contextWindow": 200000, "maxTokens": null, "input": ["text", "image"], "reasoning": true})
@@ -413,17 +481,45 @@ mod tests {
     }
 
     #[test]
+    fn preserved_text_only_entry_gains_image_input_from_vision_catalog() {
+        // The production failure: a curated text-only entry for a vision model
+        // whose accounts were unservable at derivation time must still advertise
+        // image input, while every other curated field stays as written.
+        let mut descriptor = model("claude-sonnet-5-5", true, true);
+        descriptor.capabilities.insert(ModelCapability::Vision);
+        let mut curated = entry("claude-sonnet-5-5");
+        curated.insert("input".into(), json!(["text"]));
+        let existing = OmoProfile {
+            models: vec![curated.clone(), entry("text-only")],
+            ..Default::default()
+        };
+        let unservable = |_: &str| false;
+        let registry = registry(vec![descriptor, model("text-only", true, true)]);
+        let result = derive_profile(&registry, &existing, &unservable).unwrap();
+        let mut expected = curated;
+        expected.insert("input".into(), json!(["text", "image"]));
+        assert_eq!(result.models[0], expected);
+        assert_eq!(result.models[1], existing.models[1]);
+        assert!(derive_profile(&registry, &result, &unservable).is_none());
+    }
+
+    #[test]
     fn image_generation_capability_also_emits_image_input() {
         let mut descriptor = model("img-gen", true, true);
         descriptor.capabilities.insert(ModelCapability::Image);
-        let result = derive_profile(&registry(vec![descriptor]), &OmoProfile::default()).unwrap();
+        let result = derive_profile(
+            &registry(vec![descriptor]),
+            &OmoProfile::default(),
+            &all_servable,
+        )
+        .unwrap();
         assert_eq!(result.models[0]["input"], json!(["text", "image"]));
     }
 
     #[test]
     fn embedded_catalog_emits_image_input_for_vision_models_without_image_generation() {
         let snapshot = mahoquot_registry::embedded_registry_snapshot().unwrap();
-        let profile = derive_profile(&snapshot, &OmoProfile::default()).unwrap();
+        let profile = derive_profile(&snapshot, &OmoProfile::default(), &all_servable).unwrap();
         for id in ["kiro/claude-opus-5.5", "gemini-4-hydrogen-xhigh"] {
             let entry = profile
                 .models
@@ -441,6 +537,51 @@ mod tests {
         }
     }
 
+    // Vision input is a product promise for the Claude family: every Claude
+    // model the catalog can serve must derive as image-capable input. Pinning
+    // only the kiro alias let `claude-opus-5` and friends ship text-only, so
+    // this walks the whole family instead of naming a few ids.
+    #[test]
+    fn embedded_catalog_emits_image_input_for_every_claude_model() {
+        let snapshot = mahoquot_registry::embedded_registry_snapshot().unwrap();
+        let profile = derive_profile(&snapshot, &OmoProfile::default(), &all_servable).unwrap();
+        let claude_ids = snapshot
+            .models()
+            .keys()
+            .map(|id| id.as_str())
+            .filter(|id| id.to_ascii_lowercase().contains("claude"))
+            .collect::<Vec<_>>();
+        assert!(
+            !claude_ids.is_empty(),
+            "embedded catalog must declare the Claude family"
+        );
+        let mut wrong = Vec::new();
+        for id in claude_ids {
+            let Some(entry) = profile.models.iter().find(|m| m["id"] == id) else {
+                wrong.push(format!("{id}: missing from derived profile"));
+                continue;
+            };
+            if entry["input"] != json!(["text", "image"]) {
+                wrong.push(format!("{id}: input {}", entry["input"]));
+            }
+            // Vision input must never be encoded as the image *generation*
+            // capability: clients use that flag to expose a generation surface.
+            if snapshot
+                .resolve(id)
+                .unwrap()
+                .effective_capabilities
+                .contains(&ModelCapability::Image)
+            {
+                wrong.push(format!("{id}: gained image generation capability"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "Claude models must derive vision input:\n{}",
+            wrong.join("\n")
+        );
+    }
+
     #[test]
     fn output_limit_metadata_becomes_max_tokens() {
         // A catalog-supplied ceiling must reach the client verbatim: the client
@@ -449,7 +590,12 @@ mod tests {
         descriptor
             .metadata
             .insert("max_output_tokens".into(), "65536".into());
-        let result = derive_profile(&registry(vec![descriptor]), &OmoProfile::default()).unwrap();
+        let result = derive_profile(
+            &registry(vec![descriptor]),
+            &OmoProfile::default(),
+            &all_servable,
+        )
+        .unwrap();
         assert_eq!(result.models[0]["maxTokens"], json!(65536));
         assert_eq!(result.models[0]["contextWindow"], json!(200000));
     }
@@ -464,8 +610,12 @@ mod tests {
         empty
             .metadata
             .insert("max_output_tokens".into(), String::new());
-        let result =
-            derive_profile(&registry(vec![unparsable, empty]), &OmoProfile::default()).unwrap();
+        let result = derive_profile(
+            &registry(vec![unparsable, empty]),
+            &OmoProfile::default(),
+            &all_servable,
+        )
+        .unwrap();
         for model in result.models {
             assert_eq!(model["maxTokens"], Value::Null);
         }
@@ -480,6 +630,7 @@ mod tests {
         let result = derive_profile(
             &registry(vec![unsupported, model("unknown", true, true)]),
             &OmoProfile::default(),
+            &all_servable,
         )
         .unwrap();
         for model in result.models {
@@ -500,7 +651,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let result = derive_profile(&registry(vec![model("new", true, true)]), &existing).unwrap();
+        let result = derive_profile(
+            &registry(vec![model("new", true, true)]),
+            &existing,
+            &all_servable,
+        )
+        .unwrap();
         let after = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

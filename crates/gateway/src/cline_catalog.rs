@@ -188,10 +188,12 @@ pub async fn derive_into_settings(state: &AppState) {
         return;
     }
     let settings = Arc::clone(&state.settings);
+    let pool = state.pool.load_full();
     let outcome = tokio::task::spawn_blocking(move || {
         settings.try_mutate(|settings| {
             let existing = settings.omo_profile.clone().unwrap_or_default();
-            match crate::omo_profile_derive::derive_profile(&snapshot, &existing) {
+            let servable = |model: &str| !pool.routable_accounts_for_model(model).is_empty();
+            match crate::omo_profile_derive::derive_profile(&snapshot, &existing, &servable) {
                 Some(next) => {
                     settings.omo_profile = Some(next);
                     Ok(())
