@@ -15,7 +15,7 @@ fn main() {
         println!("cargo:warning=using proxy directory: {}", dir.display());
     } else {
         println!(
-            "cargo:warning=mahoquot-proxy repository not found; sidecar will not be auto-staged"
+            "cargo:warning=mahoquot-gateway sources not found at the repository root; sidecar will not be auto-staged"
         );
     }
 
@@ -66,87 +66,20 @@ fn generated_windows_icon() -> Option<PathBuf> {
 
 fn resolve_proxy_dir(repo_root: &Path) -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=MAHOQUOT_PROXY_DIR");
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join(".mahoquot-proxy-path").display()
-    );
-    let explicit = |value: &str| {
-        let p = repo_root.join(value);
+    if let Ok(value) = std::env::var("MAHOQUOT_PROXY_DIR") {
+        let path = repo_root.join(&value);
         assert!(
-            !value.is_empty() && p.join("Cargo.toml").is_file(),
+            !value.is_empty() && path.join("Cargo.toml").is_file(),
             "Invalid proxy directory: {}",
-            p.display()
+            path.display()
         );
-        Some(p.canonicalize().expect("cannot resolve proxy directory"))
-    };
-    // 1. Explicit env var override
-    if let Ok(dir) = std::env::var("MAHOQUOT_PROXY_DIR") {
-        return explicit(&dir);
+        return Some(path.canonicalize().expect("cannot resolve proxy directory"));
     }
-    // 2. Explicit config file
-    let config = repo_root.join(".mahoquot-proxy-path");
-    if config.exists() {
-        let layout = std::fs::read_to_string(config).expect("cannot read proxy path config");
-        return explicit(layout.trim());
-    }
-    // 3. Sibling checkout (../mahoquot-proxy)
-    if let Some(parent) = repo_root.parent() {
-        let sibling = parent.join("mahoquot-proxy");
-        if sibling.join("Cargo.toml").is_file() {
-            return Some(
-                sibling
-                    .canonicalize()
-                    .expect("cannot resolve sibling proxy"),
-            );
-        }
-    }
-    // 4. In-repo submodule (mahoquot-proxy)
-    let in_repo = repo_root.join("mahoquot-proxy");
-    if in_repo.join("Cargo.toml").is_file() {
-        return Some(
-            in_repo
-                .canonicalize()
-                .expect("cannot resolve in-repo proxy"),
-        );
-    }
-    // 5. Try git submodule init or clone if not yet populated
-    if ensure_submodule_initialized(repo_root, &in_repo) && in_repo.join("Cargo.toml").is_file() {
-        return Some(
-            in_repo
-                .canonicalize()
-                .expect("cannot resolve initialized proxy"),
-        );
-    }
-    None
-}
-
-fn ensure_submodule_initialized(repo_root: &Path, in_repo: &Path) -> bool {
-    let submodule_updated = Command::new("git")
-        .args([
-            "submodule",
-            "update",
-            "--init",
-            "--recursive",
-            "mahoquot-proxy",
-        ])
-        .current_dir(repo_root)
-        .status()
-        .is_ok_and(|s| s.success());
-    if submodule_updated && in_repo.join("Cargo.toml").is_file() {
-        return true;
-    }
-    let cloned = Command::new("git")
-        .args([
-            "clone",
-            "--depth",
-            "1",
-            "https://github.com/Indosaram/mahoquot-proxy.git",
-            "mahoquot-proxy",
-        ])
-        .current_dir(repo_root)
-        .status()
-        .is_ok_and(|s| s.success());
-    cloned && in_repo.join("Cargo.toml").is_file()
+    repo_root.join("Cargo.toml").is_file().then(|| {
+        repo_root
+            .canonicalize()
+            .expect("cannot resolve proxy directory")
+    })
 }
 
 fn stage_bundle_sidecar(proxy_dir: Option<&Path>) {

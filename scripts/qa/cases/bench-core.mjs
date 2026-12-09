@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runFixture } from '../cliproxy-parity.mjs';
-import { validateRounds, balancedOrder } from '../../../mahoquot-proxy/tools/bench/scripts/fair-translation.mjs';
+import { validateRounds, balancedOrder } from '../../../tools/bench/scripts/fair-translation.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 async function child(argv, cwd, env) {
@@ -31,7 +31,7 @@ export async function runCase(variant, evidencePath, context) {
   if (!['happy', 'failure'].includes(variant)) throw new Error('unknown variant');
   const base = await runFixture('happy', `${evidencePath}.fixture.json`);
   const target = join(dirname(context.binary), '..');
-  const built = await child(['cargo', 'build', '-p', 'bench', '--bin', 'bench'], join(root, 'mahoquot-proxy'), { ...process.env, CARGO_TARGET_DIR: target, CARGO_NET_OFFLINE: 'true' });
+  const built = await child(['cargo', 'build', '-p', 'bench', '--bin', 'bench'], root, { ...process.env, CARGO_TARGET_DIR: target, CARGO_NET_OFFLINE: 'true' });
   if (built.code !== 0) throw new Error(built.stderr);
   const bench = join(dirname(context.binary), 'bench');
   const captures = [], reports = {}, events = [...base.events];

@@ -56,10 +56,9 @@ The desktop application bundles the gateway as a managed native process.
 
 1. **Clone the repository**:
    ```bash
-   git clone --recurse-submodules https://github.com/Indosaram/mahoquot.git
+   git clone https://github.com/Indosaram/mahoquot.git
    cd mahoquot
    ```
-   *(If cloned without `--recurse-submodules`, the build process automatically initializes and fetches the `mahoquot-proxy` submodule.)*
 
 2. **Run in development**:
    ```bash
@@ -85,10 +84,10 @@ The desktop application bundles the gateway as a managed native process.
 
 ## Standalone Proxy
 
-The proxy core can run headless without the desktop UI. It is maintained in [`mahoquot-proxy`](https://github.com/Indosaram/mahoquot-proxy) (submodule at `./mahoquot-proxy` or sibling checkout `../mahoquot-proxy`).
+The proxy core can run headless without the desktop UI. It lives at the repository root beside the desktop crate (`crates/gateway`), so a single checkout builds both.
 
 ```bash
-cd mahoquot-proxy
+cd "$(git rev-parse --show-toplevel)"
 cargo build --release --bin mahoquot-gateway
 ./target/release/mahoquot-gateway serve --auth-dir ~/.mahoquot/auth
 ```
@@ -104,7 +103,7 @@ bash scripts/verify.sh
 ```
 
 Provision prerequisites separately: Rust with rustfmt/clippy and cached Cargo dependencies,
-Bun, Node, Python 3, minisign (and codesign on macOS), the pinned proxy submodule,
+Bun, Node, Python 3, minisign (and codesign on macOS),
 locked frontend/site dependencies, and each package's Playwright Chromium plus system
 libraries. The gate does not install dependencies or browsers. Pre-stage the reviewed
 target-named gateway sidecar in `crates/monitor-ui/gateways/`, then
@@ -170,18 +169,18 @@ results must not be described as error-free. No new benchmark was run for this d
 
 ### Reproducing Benchmarks
 
-The benchmark package is `mahoquot-proxy/tools/bench/Cargo.toml`, not a member of
+The benchmark package is `tools/bench/Cargo.toml`, not a member of
 the desktop workspace. The following is a **single-tier mock smoke example**, not
 reproduction of the paired table. From the desktop repository root:
 
 ```bash
-cd mahoquot-proxy
+cd "$(git rev-parse --show-toplevel)"
 cargo build --release -p bench --target-dir target
 
 # 1. Deterministic mock upstream (40 ms TTFT floor, 20 SSE chunks)
 target/release/bench mock --port 18850 --ttft-ms 40 --chunks 20
 
-# 2. In a second terminal, also in mahoquot-proxy (mock remains running)
+# 2. In a second terminal, also at the repository root (mock remains running)
 target/release/bench run --url http://127.0.0.1:18850/v1/chat/completions \
   --out /tmp/mahoquot-bench-owned/direct.json \
   --concurrency 500 --total 2000 --timeout-ms 15000

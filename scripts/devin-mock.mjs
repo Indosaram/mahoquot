@@ -1,5 +1,5 @@
 /**
- * Devin Upstream Mock Harness for mahoquot-proxy.
+ * Devin Upstream Mock Harness for the mahoquot gateway.
  *
  * Implements an independent mock server for Devin's Connect RPC endpoints:
  * - Unary: POST /exa.api_server_pb.ApiServerService/GetCascadeModelConfigs (application/proto)

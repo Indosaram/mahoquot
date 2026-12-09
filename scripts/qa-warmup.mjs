@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const evidence = path.resolve('.omo/evidence/warmup-config/process-http');
-const binary = path.resolve(process.env.GATEWAY_BIN ?? 'mahoquot-proxy/target/debug/mahoquot-gateway');
+const binary = path.resolve(process.env.GATEWAY_BIN ?? 'target/debug/mahoquot-gateway');
 const base = 'http://127.0.0.1:18841';
 const upstream = 'http://127.0.0.1:18842';
 const master = 'warmup-mock-master';

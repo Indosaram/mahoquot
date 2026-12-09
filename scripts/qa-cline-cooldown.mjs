@@ -21,7 +21,7 @@ import os from "node:os";
 
 const GATEWAY_BIN =
   process.env.GATEWAY_BIN ||
-  path.resolve("mahoquot-proxy/target/release/mahoquot-gateway");
+  path.resolve("target/release/mahoquot-gateway");
 const GATEWAY_PORT = 18841;
 const MOCK_1_PORT = 18842;
 const MOCK_2_PORT = 18843;

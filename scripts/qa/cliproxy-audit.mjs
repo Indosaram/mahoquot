@@ -139,7 +139,7 @@ function validateSourcePath(path) {
   `manifest path must be canonical relative: ${path}`);
 }
 
-export async function getSourceClosure(gatewayRoot = join(ROOT, "mahoquot-proxy")) {
+export async function getSourceClosure(gatewayRoot = ROOT) {
   const proc = Bun.spawn([
     "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
     ...SOURCE_CLOSURE_PATTERNS,
@@ -510,7 +510,7 @@ async function validateProvenance(provenance, label) {
   const computedTreeHash = sha256(sortedFiles.map((file) => `${file.path}\0${file.sha256}`).join("\n"));
   assert(computedTreeHash === provenance.gateway_source_sha256, `source tree hash mismatch: computed ${computedTreeHash}, declared ${provenance.gateway_source_sha256}: ${label}`);
 
-  const sourceRoot = provenance.source_root ?? join(ROOT, "mahoquot-proxy");
+  const sourceRoot = provenance.source_root ?? ROOT;
   const diskClosure = await getSourceClosure(sourceRoot);
   assert(sortedFiles.length === diskClosure.files.length, `source manifest file count mismatch: ${label}`);
   for (let index = 0; index < sortedFiles.length; index += 1) {
@@ -965,9 +965,9 @@ function runGate(command, cwd, timeoutMs = GATE_TIMEOUT_MS, options = {}) {
 
 async function executeF2(root) {
   const specs = [
-    ["gateway-cargo", ["cargo", "fmt", "--all", "--", "--check"], join(ROOT, "mahoquot-proxy")],
-    ["gateway-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], join(ROOT, "mahoquot-proxy")],
-    ["gateway-tests", ["cargo", "test", "--workspace", "--all-features"], join(ROOT, "mahoquot-proxy")],
+    ["workspace-fmt", ["cargo", "fmt", "--all", "--", "--check"], ROOT],
+    ["workspace-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], ROOT],
+    ["workspace-tests", ["cargo", "test", "--workspace", "--all-features"], ROOT],
     ["root-verify", ["bash", "scripts/verify.sh"], ROOT],
   ];
   const results = [];

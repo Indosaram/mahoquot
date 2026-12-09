@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const gateway = join(root, "mahoquot-proxy");
+const gateway = root;
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function assert(value, message) { if (!value) throw new Error(message); }
 function deferred() {
@@ -37,7 +37,7 @@ async function dirtyBytes() {
     const paths = (await git(directory, "ls-files", "--modified", "--others", "--exclude-standard", "-z"))
       .split("\0").filter(Boolean).sort();
     for (const path of paths) {
-      if (path.startsWith(".omo/") || path.startsWith("target/") || path.startsWith("mahoquot-proxy/")) continue;
+      if (path.startsWith(".omo/") || path.startsWith("target/")) continue;
       try {
         const info = await stat(join(directory, path));
         if (info.isFile()) result[join(directory, path)] = { mode: info.mode, sha256: hash(await readFile(join(directory, path))) };

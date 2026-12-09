@@ -8,7 +8,7 @@ import { snapshotGuestProfiles, requireAbsentGuestProfiles } from "./desktop-gue
 import { observeGatewayLifecycle } from "./desktop-lifecycle-events.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const gatewayDir = join(root, "mahoquot-proxy");
+const gatewayDir = root;
 const monitorUiDir = join(root, "crates/monitor-ui");
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");

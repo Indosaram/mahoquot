@@ -27,7 +27,7 @@ export async function runCase(variant, evidencePath, context) {
     const entries = (await catalog.json()).data;
     const { readFile } = await import("node:fs/promises");
     const { resolve } = await import("node:path");
-    const registry = JSON.parse(await readFile(resolve(import.meta.dirname, "../../../mahoquot-proxy/crates/registry/catalog/models-v1.json"), "utf8"));
+    const registry = JSON.parse(await readFile(resolve(import.meta.dirname, "../../../crates/registry/catalog/models-v1.json"), "utf8"));
     const image = entries.find((model) => registry.models[model.id]?.capabilities?.includes("image") && model.owned_by === "openai");
     const speech = entries.find((model) => model.id === "fixture-remote-audio")
       || { id: "fixture-remote-audio" };

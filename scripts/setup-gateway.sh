@@ -6,31 +6,10 @@ REPO_ROOT="$(pwd)"
 
 if [[ ${MAHOQUOT_PROXY_DIR+x} ]]; then
   PROXY_DIR="$MAHOQUOT_PROXY_DIR"
-elif [[ -f .mahoquot-proxy-path ]]; then
-  PROXY_DIR="$(< .mahoquot-proxy-path)"
-  PROXY_DIR="${PROXY_DIR#"${PROXY_DIR%%[![:space:]]*}"}"
-  PROXY_DIR="${PROXY_DIR%"${PROXY_DIR##*[![:space:]]}"}"
-elif [[ -f ../mahoquot-proxy/Cargo.toml ]]; then
-  PROXY_DIR="../mahoquot-proxy"
-elif [[ -f mahoquot-proxy/Cargo.toml ]]; then
-  PROXY_DIR="mahoquot-proxy"
 else
-echo "==> Ensuring mahoquot-proxy repository is present..."
-if [ ! -f "mahoquot-proxy/Cargo.toml" ] && [ ! -f "../mahoquot-proxy/Cargo.toml" ]; then
-  if [ -f ".gitmodules" ] && command -v git >/dev/null 2>&1; then
-    echo "Initializing git submodule mahoquot-proxy..."
-    git submodule update --init --recursive mahoquot-proxy || true
-  fi
+  PROXY_DIR="."
 fi
-
-if [ ! -f "mahoquot-proxy/Cargo.toml" ] && [ ! -f "../mahoquot-proxy/Cargo.toml" ]; then
-  echo "Cloning mahoquot-proxy repository..."
-  git clone --depth 1 https://github.com/Indosaram/mahoquot-proxy.git mahoquot-proxy
-fi
-
-PROXY_DIR="mahoquot-proxy"
-fi
-if [[ -z "$PROXY_DIR" || ! -f "$PROXY_DIR/Cargo.toml" ]]; then
+if [[ ! -f "$PROXY_DIR/Cargo.toml" ]]; then
   echo "Invalid proxy directory: $PROXY_DIR" >&2
   exit 1
 fi

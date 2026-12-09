@@ -91,7 +91,7 @@ export async function runCase(variant, evidencePath, context) {
   // Build the bench tool from the sources under test before use; a binary
   // left in the shared target by an earlier run may predate them.
   const build = Bun.spawn(['cargo', 'build', '-p', 'bench', '--bin', 'bench'], {
-    cwd: join(root, 'mahoquot-proxy'),
+    cwd: root,
     env: { ...process.env, CARGO_TARGET_DIR: targetDir, CARGO_NET_OFFLINE: 'true' },
     stdout: 'pipe',
     stderr: 'pipe',

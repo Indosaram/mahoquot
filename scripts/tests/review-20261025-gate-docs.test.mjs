@@ -13,11 +13,11 @@ const exec = promisify(execFile);
 async function recordGate({ missingMinisign = false, mode = '--all', fail = '', disposable = '1' } = {}) {
   const fixture = await mkdtemp(join(tmpdir(), 'mahoquot-gate-docs-'));
   try {
-    for (const directory of ['scripts', 'bin', 'site/node_modules', 'crates/monitor-ui/frontend/node_modules', 'crates/monitor-ui/ui', 'crates/monitor-ui/gateways', 'mahoquot-proxy/ui']) {
+    for (const directory of ['scripts', 'bin', 'site/node_modules', 'crates/monitor-ui/frontend/node_modules', 'crates/monitor-ui/ui', 'crates/monitor-ui/gateways', 'ui']) {
       await mkdir(join(fixture, directory), { recursive: true });
     }
     await copyFile(join(root, 'scripts/verify.sh'), join(fixture, 'scripts/verify.sh'));
-    for (const path of ['mahoquot-proxy/Cargo.toml', 'mahoquot-proxy/ui/index.html', 'crates/monitor-ui/ui/index.html', 'crates/monitor-ui/gateways/mahoquot-gateway-fixture']) {
+    for (const path of ['Cargo.toml', 'ui/index.html', 'crates/monitor-ui/ui/index.html', 'crates/monitor-ui/gateways/mahoquot-gateway-fixture']) {
       await writeFile(join(fixture, path), 'synthetic invocation fixture; not an executable or certification');
     }
     const recorder = join(fixture, 'recorder.cjs');

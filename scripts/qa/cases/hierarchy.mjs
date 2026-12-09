@@ -26,7 +26,7 @@ export async function runCase(variant, evidencePath, context) {
   assert(ports.length === 2 && ports[0] !== ports[1] && ports.every((p) => p >= 18840 && p <= 18899));
   await mkdir(dirname(evidencePath), { recursive: true });
   const work = await mkdtemp(join(dirname(evidencePath), "hierarchy-"));
-  const gateway = join(root, "mahoquot-proxy");
+  const gateway = root;
   const closure = await context.getSourceClosure();
   const revision = await git(gateway, "rev-parse", "HEAD");
   const binaryHash = hash(await readFile(context.binary));

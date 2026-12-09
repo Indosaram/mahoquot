@@ -115,7 +115,7 @@ export async function runCase(variant, evidencePath, context) {
     await writeFile(join(auth, "config.yaml"), "routing:\n  strategy: fill-first\nws-auth: true\napi-keys:\n  - fixture-caller\n");
     child = spawn(context.binary, ["serve", "--bind", "127.0.0.1", "--port", String(gatewayPort), "--auth-dir", auth,
       "--strategy", "fill-first", "--auth-refresh", "false", "--usage-poll-secs", "3600", "--log-level", "info"], {
-      cwd: join(root, "mahoquot-proxy"), stdio: ["ignore", "pipe", "pipe"],
+      cwd: root, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, AUTH_DIR: auth, MAHOQUOT_QA_LOOPBACK_ONLY: "1", no_proxy: "127.0.0.1,localhost",
         NO_PROXY: "127.0.0.1,localhost", HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "" },
     });
@@ -226,7 +226,7 @@ export async function runCase(variant, evidencePath, context) {
       const [out, err, code] = await bounded(Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]), "provenance");
       assert.equal(code, 0, err); return out.trim();
     };
-    const source = await context.getSourceClosure(), revision = await git(join(root, "mahoquot-proxy"), "rev-parse", "HEAD");
+    const source = await context.getSourceClosure(), revision = await git(root, "rev-parse", "HEAD");
     const bindingPath = join(dirname(dirname(context.binary)), "source-revision.txt");
     const requiredIds = variant === "happy"
       ? ["upgrade-after-dial", "two-turn-correlation", "cancel"]
@@ -235,9 +235,9 @@ export async function runCase(variant, evidencePath, context) {
       events, wireRequests: wire, externalDialCount: 0, provenance: {
         gateway_binary: context.binary, gateway_sha256: sha(await readFile(context.binary)),
         desktop_revision: await git(root, "rev-parse", "HEAD"), gateway_revision: revision,
-        gateway_source_sha256: source.sourceHash, source_root: join(root, "mahoquot-proxy"), source_manifest: { files: source.files },
+        gateway_source_sha256: source.sourceHash, source_root: root, source_manifest: { files: source.files },
         build_command: context.buildCommand, build_receipt: { path: bindingPath, sha256: sha(await readFile(bindingPath)) },
-        binary_source_revision: revision, dirty: Boolean(await git(join(root, "mahoquot-proxy"), "status", "--porcelain")),
+        binary_source_revision: revision, dirty: Boolean(await git(root, "status", "--porcelain")),
       }, teardown: { exit, listeners: 0, ownedProcesses: 0, listener_inventory: [], process_inventory: [], termination: "controlled-signal" } });
     delete receipt.wire_capture.external_dials;
     receipt.extra_assertions = extras;

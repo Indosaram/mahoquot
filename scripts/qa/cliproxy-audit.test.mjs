@@ -37,7 +37,7 @@ async function bindSyntheticManifest(provenance, files) {
 }
 
 async function createSyntheticSSDEnvironment(dir) {
-  const sourceRoot = join(dir, "mahoquot-proxy");
+  const sourceRoot = dir;
   await mkdir(join(sourceRoot, "crates/gateway/src"), { recursive: true });
   await syntheticGit(sourceRoot, "init", "-q");
   const inputs = {

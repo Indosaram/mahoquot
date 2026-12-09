@@ -250,7 +250,7 @@ export async function runCase(variant, evidencePath, context) {
     }
   }
   if (failure) throw failure;
-  const gatewayRoot = resolve(dirname(import.meta.path), "../../../mahoquot-proxy");
+  const gatewayRoot = resolve(dirname(import.meta.path), "../../..");
   const source = await context.getSourceClosure();
   const revision = (await command(["git", "-C", gatewayRoot, "rev-parse", "HEAD"])).trim();
   const binaryHash = createHash("sha256").update(await readFile(context.binary)).digest("hex");

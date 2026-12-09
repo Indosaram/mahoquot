@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { PAIRED_SCHEMA, pairedHash, recomputePairedRound, aggregatePairedRounds, validatePairedContract } from '../qa/paired-contract.mjs';
 import { pairedRuntimeEnvironment, pairedEnvelope } from '../qa/f4-paired.mjs';
-import { balancedOrder } from '../../mahoquot-proxy/tools/bench/scripts/fair-translation.mjs';
+import { balancedOrder } from '../../tools/bench/scripts/fair-translation.mjs';
 
 const digest = value => pairedHash(JSON.stringify(value));
 // Unit-only verifier: deliberately not exported as a production phase adapter.

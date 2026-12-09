@@ -244,7 +244,7 @@ export async function runLocalityBenchmark(env = process.env) {
   // sources under test, and a stale tool must not stand in for the current one.
   if (!env.BENCH) {
     const buildRun = owner.spawn(['cargo', 'build', '-p', 'bench'], {
-      cwd: join(root, 'mahoquot-proxy'),
+      cwd: root,
       env: { ...process.env, ...env, CARGO_TARGET_DIR: targetDir },
       stdout: 'pipe',
       stderr: 'pipe',
@@ -259,7 +259,7 @@ export async function runLocalityBenchmark(env = process.env) {
       ? join(env.MAHOQUOT_QA_EVIDENCE_ROOT, 'target/debug/mahoquot-gateway')
       : (await Bun.file(join(root, '.omo/shared-target/debug/mahoquot-gateway')).exists()
           ? join(root, '.omo/shared-target/debug/mahoquot-gateway')
-          : join(root, 'mahoquot-proxy/target/debug/mahoquot-gateway'))
+          : join(root, 'target/debug/mahoquot-gateway'))
   );
 
   const mockPort = Number(env.MOCK_PORT ?? findFreePort(18870, 18875));

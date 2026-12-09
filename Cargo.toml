@@ -3,15 +3,38 @@ resolver = "2"
 members = [
     "crates/monitor-ui",
     "crates/monitor-mobile",
+    "crates/types",
+    "crates/registry",
+    "crates/router",
+    "crates/providers",
+    "crates/gateway",
+    "tools/bench",
+    "tools/model-catalog",
 ]
+default-members = ["crates/gateway"]
 
 [workspace.package]
 version = "0.1.7"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Indosaram/mahoquot"
 
 [workspace.dependencies]
+mahoquot-types = { path = "crates/types" }
+mahoquot-registry = { path = "crates/registry" }
+mahoquot-router = { path = "crates/router" }
+mahoquot-providers = { path = "crates/providers" }
+rustls-pemfile = "2.1"
+tokio-rustls = "0.26"
+ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
+hex = "0.4"
+clap = { version = "4", features = ["derive", "env"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+http = "1"
 tokio = { version = "1", features = ["full"] }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "http2"] }
 rand = "0.8"
 base64 = "0.22"
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
@@ -21,16 +44,18 @@ http-body = "1"
 http-body-util = "0.1"
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Insertion order is wire order: the Antigravity envelope must serialize in
+# protobuf declaration order, and serde_json otherwise sorts object keys.
+serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 arc-swap = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "socks", "gzip", "deflate", "brotli", "zstd", "http2"] }
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 url = "2"
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"

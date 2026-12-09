@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { getSourceClosure } from "./cliproxy-audit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const GATEWAY = join(ROOT, "mahoquot-proxy");
+const GATEWAY = ROOT;
 const EVIDENCE_BASE = join(ROOT, ".omo/evidence/cliproxy-remediation");
 const RUN_ID = "6417c774-c554-4c53-880b-d8355082043e";
 const EVIDENCE_ROOT = join(EVIDENCE_BASE, RUN_ID);

@@ -55,7 +55,7 @@ export async function runCase(variant, evidencePath, context) {
   if (variant !== "happy" && variant !== "failure") throw new Error(`invalid variant: ${variant}`);
   const [gatewayPort, mockPort] = context.ports;
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const gatewayRoot = join(root, "mahoquot-proxy");
+  const gatewayRoot = root;
 
   const closure = await context.getSourceClosure();
   const revision = await git(gatewayRoot, "rev-parse", "HEAD");

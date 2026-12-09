@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const gateway = join(root, "mahoquot-proxy");
+const gateway = root;
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function assert(value, message) { if (!value) throw new Error(message); }
 async function bounded(promise, label, timeout = 10000) {

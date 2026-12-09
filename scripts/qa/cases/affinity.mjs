@@ -156,7 +156,7 @@ export async function runCase(variant, evidencePath, context) {
   const gatewayPort = ports[0] ?? PORTS[0];
   const mockPort = ports[1] ?? PORTS[1];
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const gatewayRoot = join(root, "mahoquot-proxy");
+  const gatewayRoot = root;
   const runKey = `${context.runId ?? "affinity"}.affinity-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   const fixtureRoot = join(context.evidenceBase, runKey);
   const authDir = join(fixtureRoot, "auth");

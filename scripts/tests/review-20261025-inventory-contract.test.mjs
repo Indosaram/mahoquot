@@ -174,7 +174,7 @@ test('source spans ignore comments and strings containing delimiters', () => {
 
 test('actual root and OAuth composition reject additional control flow and unmounted routers', async () => {
   for (const [file, symbol] of [['routes.rs', 'create_app'], ['management/oauth.rs', 'oauth_routes']]) {
-    const source = await readFile(new URL(`../../mahoquot-proxy/crates/gateway/src/${file}`, import.meta.url), 'utf8');
+    const source = await readFile(new URL(`../../crates/gateway/src/${file}`, import.meta.url), 'utf8');
     const body = sourceFunction(source, symbol).text;
     expect(() => checkedSpecialComposition(body, symbol)).not.toThrow();
     expect(() => checkedSpecialComposition(body.replace('{', '{ let unused = Router::new();'), symbol)).toThrow();

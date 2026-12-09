@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const gateway = join(root, "mahoquot-proxy");
+const gateway = root;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
 function deferred() {

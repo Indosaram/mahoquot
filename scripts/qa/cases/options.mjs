@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { auditInternals } from "../cliproxy-audit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const GATEWAY = join(ROOT, "mahoquot-proxy");
+const GATEWAY = ROOT;
 
 class CaseError extends Error {}
 
@@ -141,21 +141,18 @@ export async function rawSnapshot(entries, context) {
       else if (kind === "symlink") bytes = await readlink(path, { encoding: "buffer" });
       else if (kind === "directory") {
         const indexPath = relative(context.root, path);
-        const index = (await snapshotGit(context.root, ["ls-files", "--stage", "-z", "--", indexPath], context.gitControl)).split("\0").filter(Boolean);
-        const match = index.length === 1 && /^(160000) ([0-9a-f]{40,64}) 0\t(.*)$/s.exec(index[0]);
-        assert(match && match[3] === indexPath, `unexpected non-gitlink directory: ${path}`);
-        assert(path === context.gateway, `unsupported tracked gitlink: ${path}`);
-        kind = "gitlink";
+        assert(indexPath === "", `unexpected tracked directory: ${path}`);
+        kind = "root";
         const head = await snapshotGit(path, ["rev-parse", "HEAD"], context.gitControl);
         const closure = await context.getSourceClosure();
         const dirty = `${await snapshotGit(path, ["diff", "--name-only"], context.gitControl)}\n${await snapshotGit(path, ["diff", "--cached", "--name-only"], context.gitControl)}\n${await snapshotGit(path, ["ls-files", "--others", "--exclude-standard", "crates"], context.gitControl)}`.split("\n").filter(Boolean);
-        const nested = new Map(closure.files.map(({ path: name }) => [join(path, name), ["gitlink-source-closure"]]));
+        const nested = new Map(closure.files.map(({ path: name }) => [join(path, name), ["root-source-closure"]]));
         for (const name of dirty) {
           const absolute = join(path, name);
-          nested.set(absolute, [...(nested.get(absolute) ?? []), "gitlink-proxyDirty"]);
+          nested.set(absolute, [...(nested.get(absolute) ?? []), "root-dirty"]);
         }
         const nestedRecords = await rawSnapshot([...nested].map(([path, origins]) => ({ path, origins })), context);
-        metadata = { index_mode: match[1], index_head: match[2], head, closure,
+        metadata = { head, closure,
           records: nestedRecords.map(({ bytes, ...record }) => ({ ...record, bytes_base64: bytes.toString("base64") })) };
         bytes = Buffer.from(JSON.stringify(metadata));
       } else throw new CaseError(`unsupported snapshot path kind: ${kind}`);

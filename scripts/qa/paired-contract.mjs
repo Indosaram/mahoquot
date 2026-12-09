@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
-import { balancedOrder } from '../../mahoquot-proxy/tools/bench/scripts/fair-translation.mjs';
+import { balancedOrder } from '../../tools/bench/scripts/fair-translation.mjs';
 
 export const PAIRED_SCHEMA = 'mahoquot/paired-raw-v2';
 export const pairedHash = value => createHash('sha256').update(value).digest('hex');

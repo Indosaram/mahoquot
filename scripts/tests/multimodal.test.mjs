@@ -10,7 +10,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const EVIDENCE_BASE = join(ROOT, ".omo/evidence/cliproxy-remediation");
 
 async function createSyntheticProvenance(scratchDir, sourceBytes, binBytes) {
-  const sourceRoot = join(scratchDir, "mahoquot-proxy");
+  const sourceRoot = scratchDir;
   await mkdir(sourceRoot, { recursive: true });
   let proc;
   let timer;

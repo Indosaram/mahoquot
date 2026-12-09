@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';
 import http from 'node:http';
-import { balancedOrder } from '../../mahoquot-proxy/tools/bench/scripts/fair-translation.mjs';
+import { balancedOrder } from '../../tools/bench/scripts/fair-translation.mjs';
 import { runLocalityBenchmark, bounded } from '../bench-locality.mjs';
 import { runResilienceBenchmark } from '../bench-resilience.mjs';
 import { PAIRED_SCHEMA, recomputePairedRound, aggregatePairedRounds, validatePairedContract, validatePairedBuildReceipt } from './paired-contract.mjs';

@@ -143,7 +143,7 @@ async function syntheticGit(sourceRoot, args) {
 }
 
 async function createSyntheticEnvironment(dir) {
-  const sourceRoot = join(dir, "mahoquot-proxy");
+  const sourceRoot = dir;
   await mkdir(sourceRoot, { recursive: true });
   await syntheticGit(sourceRoot, ["init", "-q"]);
   const inputs = {
@@ -267,7 +267,7 @@ describe("options parity case contract", () => {
       let failure;
       try {
         await rawSnapshot([{ path: directory, origins: ["rootDirty"] }], {
-          root: dir, gateway: join(dir, "mahoquot-proxy"), phase: "before",
+          root: directory, gateway: directory, phase: "before",
           gitControl: { command, signal: deadline.signal,
             observe(chunk) {
               buffer += Buffer.from(chunk).toString("utf8");
@@ -281,7 +281,7 @@ describe("options parity case contract", () => {
       } catch (error) { failure = error; }
       expect(pid).toBeGreaterThan(0);
       if (mode === "missing-ready") expect(buffer.includes("READY")).toBe(false);
-      expect(failure).toMatchObject({ path: directory, phase: "before", kind: "directory" });
+      expect(failure).toMatchObject({ path: directory, phase: "before", kind: "root" });
       if (mode === "child") expect(failure.cause).toBe(primary);
       else {
         expect(failure.cause).toBeInstanceOf(AggregateError);
@@ -331,7 +331,7 @@ describe("options parity case contract", () => {
       await chmod(file, 0o751);
       await symlink(".", link);
       const entries = [file, link].map((path) => ({ path, origins: ["rootDirty"] }));
-      const context = { root: dir, gateway: join(dir, "mahoquot-proxy"), phase: "before" };
+      const context = { root: dir, gateway: dir, phase: "before" };
       const before = await rawSnapshot(entries, context);
       expect(before.map(({ kind }) => kind)).toEqual(["file", "symlink"]);
       expect(before[0].bytes).toEqual(bytes);
@@ -345,26 +345,21 @@ describe("options parity case contract", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  test("tracked gitlink includes index HEAD strict closure and nested dirty files", async () => {
-    const dir = join(EVIDENCE_BASE, `scratch-test-options-gitlink-${crypto.randomUUID()}`);
+  test("tracked repository root keeps HEAD strict closure and nested dirty files", async () => {
+    const dir = join(EVIDENCE_BASE, `scratch-test-options-root-${crypto.randomUUID()}`);
     await mkdir(dir, { recursive: true });
     try {
       const { sourceRoot } = await createSyntheticEnvironment(dir);
-      await syntheticGit(dir, ["init", "-q"]);
-      const indexHead = "1111111111111111111111111111111111111111";
       await syntheticGit(sourceRoot, ["add", "-f", "."]);
       await syntheticGit(sourceRoot, ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "owned snapshot fixture"]);
       const head = await syntheticGit(sourceRoot, ["rev-parse", "HEAD"]);
-      await syntheticGit(dir, ["update-index", "--add", "--cacheinfo", `160000,${indexHead},mahoquot-proxy`]);
       const dirtyFile = join(sourceRoot, "crates/dirty.bin");
       await writeFile(dirtyFile, Buffer.from([0, 255, 9]));
       const getSourceClosure = () => auditInternals.getSourceClosure(sourceRoot);
-      const context = { root: dir, gateway: sourceRoot, getSourceClosure, phase: "before" };
+      const context = { root: sourceRoot, gateway: sourceRoot, getSourceClosure, phase: "before" };
       const entries = [{ path: sourceRoot, origins: ["rootDirty"] }];
       const before = await rawSnapshot(entries, context);
-      expect(before[0].kind).toBe("gitlink");
-      expect(before[0].metadata.index_mode).toBe("160000");
-      expect(before[0].metadata.index_head).toBe(indexHead);
+      expect(before[0].kind).toBe("root");
       expect(before[0].metadata.head).toBe(head);
       expect(before[0].metadata.closure).toEqual(await getSourceClosure());
       expect(before[0].metadata.records.find(({ path }) => path === dirtyFile).bytes_base64).toBe(Buffer.from([0, 255, 9]).toString("base64"));
@@ -372,7 +367,7 @@ describe("options parity case contract", () => {
       await writeFile(dirtyFile, "changed dirty bytes");
       expect(snapshotsEqual(before, await rawSnapshot(entries, { ...context, phase: "after" }))).toBe(false);
       await rm(join(sourceRoot, "Cargo.lock"));
-      await expect(rawSnapshot(entries, context)).rejects.toMatchObject({ path: sourceRoot, kind: "gitlink", cause: { code: "ENOENT" } });
+      await expect(rawSnapshot(entries, context)).rejects.toMatchObject({ path: sourceRoot, kind: "root", cause: { code: "ENOENT" } });
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
@@ -385,7 +380,7 @@ describe("options parity case contract", () => {
       await syntheticGit(dir, ["init", "-q"]);
       let primary;
       try {
-        await rawSnapshot([{ path: unexpected, origins: ["rootDirty"] }], { root: dir, gateway: join(dir, "mahoquot-proxy"), phase: "before" });
+        await rawSnapshot([{ path: unexpected, origins: ["rootDirty"] }], { root: dir, gateway: dir, phase: "before" });
       } catch (error) { primary = error; }
       expect(primary).toMatchObject({ path: unexpected, kind: "directory", phase: "before", origins: ["rootDirty"] });
       expect(primary.cause.code).not.toBe("EISDIR");

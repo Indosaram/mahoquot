@@ -41,7 +41,7 @@ import { randomUUID } from "node:crypto";
 // LAN certification. Public case dispatch remains gated until owned containment
 // and central transport-only receipt acceptance are reviewed together.
 export async function collectIsolatedDiscovery(evidencePath, context) {
-  const gateway = join(root, "mahoquot-proxy");
+  const gateway = root;
   const owner = new DiscoveryOwner(context.binary, dirname(evidencePath), gateway);
   let failure, observation;
   try {
@@ -73,7 +73,7 @@ export async function runCase(variant, evidencePath, context) {
 async function runUncertifiedCase(variant, evidencePath, context) {
   assert(["happy", "failure"].includes(variant), "invalid tui-discovery variant");
   assert(context.ports.length === 2 && context.ports.every((p) => p >= 18840 && p <= 18899), "leased test ports required");
-  const gateway = join(root, "mahoquot-proxy");
+  const gateway = root;
   const closure = await context.getSourceClosure();
   const revision = await git(gateway, "rev-parse", "HEAD");
   const binaryHash = hash(await readFile(context.binary));

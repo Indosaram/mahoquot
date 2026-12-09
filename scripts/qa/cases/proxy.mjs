@@ -196,7 +196,7 @@ export async function runCase(variant, evidencePath, context) {
   }
 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const gatewayRoot = join(root, "mahoquot-proxy");
+  const gatewayRoot = root;
   const fixtureRoot = join(evidenceBase, `${runId}.proxy-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   const authDir = join(fixtureRoot, "auth");
   await mkdir(authDir, { recursive: true });

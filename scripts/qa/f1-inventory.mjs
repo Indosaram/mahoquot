@@ -139,7 +139,7 @@ async function run() {
       "--auth-dir", authDir, "--config", configFile, "--auth-refresh", "false",
       "--usage-poll-secs", "3600", "--log-level", "info"
     ], {
-      cwd: join(R, "mahoquot-proxy"),
+      cwd: R,
       env: {
         ...process.env,
         AUTH_DIR: authDir,
@@ -204,7 +204,7 @@ async function run() {
     }
 
     // 1. COLLECT ROUTES
-    const routeGroups = JSON.parse(await readFile(join(R, "mahoquot-proxy/.omo/upstream/route-groups.json"), "utf8"));
+    const routeGroups = JSON.parse(await readFile(join(R, ".omo/upstream/route-groups.json"), "utf8"));
     const v0ManifestRoutes = [];
     for (const [group, routes] of Object.entries(routeGroups)) {
       for (const r of routes) {
@@ -222,7 +222,7 @@ async function run() {
     }
 
     // Direct routes from routes.rs
-    const routesCode = await readFile(join(R, "mahoquot-proxy/crates/gateway/src/routes.rs"), "utf8");
+    const routesCode = await readFile(join(R, "crates/gateway/src/routes.rs"), "utf8");
     const directRegex = /\.route\(\s*"([^"]+)"\s*,\s*([a-z_]+)\(/g;
     const directRoutes = [];
     for (const m of routesCode.matchAll(directRegex)) {
@@ -239,7 +239,7 @@ async function run() {
     }
 
     // v8 routes from management/v8/mod.rs
-    const v8Code = await readFile(join(R, "mahoquot-proxy/crates/gateway/src/management/v8/mod.rs"), "utf8");
+    const v8Code = await readFile(join(R, "crates/gateway/src/management/v8/mod.rs"), "utf8");
     const v8Routes = [];
     for (const m of v8Code.matchAll(directRegex)) {
       const p = m[1];
@@ -416,7 +416,7 @@ async function run() {
     // Bind the inventory to the gateway source actually probed, the same
     // closure the QA driver records in every task receipt.
     const { getSourceClosure } = await import(join(R, "scripts/qa/cliproxy-audit.mjs"));
-    const closure = await getSourceClosure(join(R, "mahoquot-proxy"));
+    const closure = await getSourceClosure(R);
     const sourceRevision = "e45abe155cf435f68e6521917828693d66381c5e+worktree";
     const sourceClosureHash = closure.sourceHash;
 

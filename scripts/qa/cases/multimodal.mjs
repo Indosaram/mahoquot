@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const GATEWAY = join(ROOT, "mahoquot-proxy");
+const GATEWAY = ROOT;
 
 class CaseError extends Error {}
 

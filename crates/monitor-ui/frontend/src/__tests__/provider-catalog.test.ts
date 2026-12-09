@@ -343,7 +343,7 @@ describe("reference registry parity", () => {
   it("offers only antigravity models the gateway registry binds", () => {
     const registryPath = path.resolve(
       here,
-      "../../../../../mahoquot-proxy/crates/registry/catalog/models-v1.json",
+      "../../../../../crates/registry/catalog/models-v1.json",
     );
     if (!existsSync(registryPath)) return;
     const registry = JSON.parse(readFileSync(registryPath, "utf8")) as {

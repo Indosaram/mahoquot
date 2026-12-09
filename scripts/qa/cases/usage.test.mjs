@@ -15,7 +15,7 @@ function sha256(bytes) {
 }
 
 async function createSyntheticEnvironment(dir) {
-  const sourceRoot = join(dir, "mahoquot-proxy");
+  const sourceRoot = dir;
   await mkdir(join(sourceRoot, "crates/gateway/src"), { recursive: true });
   let proc;
   let timer;

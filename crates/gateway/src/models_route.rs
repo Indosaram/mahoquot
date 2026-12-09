@@ -1033,7 +1033,7 @@ mod tests {
         assert!(!projected.iter().any(|entry| entry.id == foreign.as_str()));
         let catalog = serde_json::to_vec(&models_payload(&projected, 0)).unwrap();
         let selector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../scripts/qa/cases/usage.mjs");
+            .join("../../scripts/qa/cases/usage.mjs");
         let mut child = tokio::process::Command::new("bun")
             .args(["-e", "const {selectFixtureGeminiModel}=await import(process.argv[1]); const catalog=await new Response(Bun.stdin).json(); process.stdout.write(selectFixtureGeminiModel(catalog));"])
             .arg(selector)

@@ -86,7 +86,7 @@ export async function runCase(variant, evidencePath, context) {
     const config = join(fixture, "config.yaml");
     await writeFile(config, `auth-dir: ${auth}\napi-keys:\n  - fixture-caller-a\n  - fixture-caller-b\nrouting:\n  strategy: fill-first\nmodel-catalog:\n  refresh-enabled: false\n`);
     child = spawn(context.binary, ["serve", "--bind", "127.0.0.1", "--port", String(gatewayPort), "--auth-dir", auth, "--config", config,
-      "--auth-refresh", "false", "--usage-poll-secs", "3600", "--log-level", "info"], { cwd: join(root, "mahoquot-proxy"), stdio: ["ignore", "pipe", "pipe"],
+      "--auth-refresh", "false", "--usage-poll-secs", "3600", "--log-level", "info"], { cwd: root, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, MAHOQUOT_CACHE_DIR: cache, MAHOQUOT_QA_LOOPBACK_ONLY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
         HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "" } });
     closed = new Promise((resolveExit, rejectExit) => { child.once("error", rejectExit); child.once("close", (code, signal) => resolveExit({ code, signal })); });
@@ -177,7 +177,7 @@ export async function runCase(variant, evidencePath, context) {
     for (const port of context.ports) { const probe = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }); probe.stop(true); }
     const closure = await context.getSourceClosure();
     const revision = async (cwd) => { const process = Bun.spawn(["git", "rev-parse", "HEAD"], { cwd, stdout: "pipe" }); const text = await new Response(process.stdout).text(); assert.equal(await process.exited, 0); return text.trim(); };
-    const gatewayRevision = await revision(join(root, "mahoquot-proxy"));
+    const gatewayRevision = await revision(root);
     const buildReceipt = join(dirname(dirname(context.binary)), "source-revision.txt");
     const requiredIds = variant === "happy"
       ? ["tool-continuation", "usage-terminal"]
@@ -185,7 +185,7 @@ export async function runCase(variant, evidencePath, context) {
     const filteredAssertions = assertions.filter((item) => requiredIds.includes(item.id));
     const receipt = context.createReceipt({ caseName: "interactions", variant, assertions: filteredAssertions, requiredAssertionIds: requiredIds, events, wireRequests, externalDialCount: 0,
       provenance: { gateway_binary: context.binary, gateway_sha256: createHash("sha256").update(await readFile(context.binary)).digest("hex"), desktop_revision: await revision(root), gateway_revision: gatewayRevision,
-        gateway_source_sha256: closure.sourceHash, source_root: join(root, "mahoquot-proxy"), source_manifest: { files: closure.files }, build_command: context.buildCommand,
+        gateway_source_sha256: closure.sourceHash, source_root: root, source_manifest: { files: closure.files }, build_command: context.buildCommand,
         build_receipt: { path: buildReceipt, sha256: createHash("sha256").update(await readFile(buildReceipt)).digest("hex") }, binary_source_revision: gatewayRevision, dirty: true },
       teardown: { exit, listeners: 0, ownedProcesses: 0, listener_inventory: [], process_inventory: [], termination: "controlled-signal" } });
     receipt.extra_assertions = assertions.filter((item) => !requiredIds.includes(item.id));

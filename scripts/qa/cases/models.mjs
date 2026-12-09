@@ -298,7 +298,7 @@ export async function runCase(variant, evidencePath, context) {
     ].join("\n") + "\n");
 
     const rootDir = resolve(fileURLToPath(import.meta.url), "../../../..");
-    const gatewayDir = join(rootDir, "mahoquot-proxy");
+    const gatewayDir = rootDir;
 
     const binaryHash = createHash("sha256").update(await readFile(context.binary)).digest("hex");
     const gatewayArgs = [

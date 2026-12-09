@@ -130,7 +130,7 @@ class HomeServer {
 export async function runCase(variant, evidencePath, context) {
   assert(["happy", "failure"].includes(variant), "invalid home variant");
   assert(context.ports.length === 2 && context.ports.every((p) => p >= 18840 && p <= 18899), "leased test ports required");
-  const gateway = join(root, "mahoquot-proxy");
+  const gateway = root;
   const closure = await context.getSourceClosure();
   const revision = await git(gateway, "rev-parse", "HEAD");
   const binaryHash = hash(await readFile(context.binary));

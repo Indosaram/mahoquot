@@ -196,7 +196,7 @@ api-keys:
         "--log-level", "info",
       ],
       {
-        cwd: join(root, "mahoquot-proxy"),
+        cwd: root,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
@@ -435,7 +435,7 @@ api-keys:
     };
 
     const source = await context.getSourceClosure();
-    const revision = await git(join(root, "mahoquot-proxy"), "rev-parse", "HEAD");
+    const revision = await git(root, "rev-parse", "HEAD");
     const bindingPath = join(dirname(dirname(context.binary)), "source-revision.txt");
     const requiredIds = variant === "happy"
       ? ["worker-correlation", "connected-catalog"]
@@ -455,12 +455,12 @@ api-keys:
         desktop_revision: await git(root, "rev-parse", "HEAD"),
         gateway_revision: revision,
         gateway_source_sha256: source.sourceHash,
-        source_root: join(root, "mahoquot-proxy"),
+        source_root: root,
         source_manifest: { files: source.files },
         build_command: context.buildCommand,
         build_receipt: { path: bindingPath, sha256: sha(await readFile(bindingPath)) },
         binary_source_revision: revision,
-        dirty: Boolean(await git(join(root, "mahoquot-proxy"), "status", "--porcelain")),
+        dirty: Boolean(await git(root, "status", "--porcelain")),
       },
       teardown: {
         exit,

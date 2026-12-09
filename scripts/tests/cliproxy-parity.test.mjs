@@ -236,7 +236,7 @@ export async function runCase(variant, destination, context) {
 
   test("dispatchCase accepts valid byte-backed receipt with synthetic files and passes awaited validateReceipt", async () => {
     const scratchDir = await mkdtemp(join(tmpdir(), "parity-dispatch-valid-"));
-    const sourceRoot = join(scratchDir, "mahoquot-proxy");
+    const sourceRoot = scratchDir;
     await mkdir(join(sourceRoot, "crates/gateway/src"), { recursive: true });
     await mkdir(join(scratchDir, "bin"), { recursive: true });
     await mkdir(join(scratchDir, "cases"), { recursive: true });

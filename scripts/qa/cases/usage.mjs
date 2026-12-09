@@ -510,7 +510,7 @@ async function runAccountingScenario(scenario, model, port, authDir, mock, asser
 
 export async function runCase(variant, evidencePath, context) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const gatewayDir = join(root, "mahoquot-proxy");
+  const gatewayDir = root;
   const {
     binary,
     buildCommand,

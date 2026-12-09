@@ -7,7 +7,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 frontend="crates/monitor-ui/frontend"
-proxy_dir="mahoquot-proxy"
 
 step() { printf '\n=== %s ===\n' "$1"; }
 die() { printf 'verification prerequisite: %s\n' "$*" >&2; exit 1; }
@@ -29,8 +28,8 @@ done
 if [ "$mode" = --all ]; then
   [ "${MAHOQUOT_VERIFY_DISPOSABLE:-}" = 1 ] || die "full Rust suites require a reviewed disposable user/VM; set MAHOQUOT_VERIFY_DISPOSABLE=1 there (not proof of isolation)"
   command -v shasum >/dev/null || die "install shasum first"
-  [ -f "$proxy_dir/Cargo.toml" ] || die "initialize the pinned proxy submodule first"
-  [ -f "$proxy_dir/ui/index.html" ] || die "missing proxy embedded console"
+  [ -f Cargo.toml ] || die "missing workspace manifest"
+  [ -f ui/index.html ] || die "missing gateway embedded console"
   [ -f crates/monitor-ui/ui/index.html ] || die "missing desktop bundled console"
   [ "${MAHOQUOT_SKIP_GATEWAY_BUILD:-}" = 1 ] || die "pre-stage the reviewed gateway sidecar and set MAHOQUOT_SKIP_GATEWAY_BUILD=1; automatic sidecar setup can install dependencies"
   target="${CARGO_BUILD_TARGET:-$(rustc -vV | awk '/^host:/ {print $2}')}"
@@ -57,29 +56,15 @@ if [ "$mode" = --scripts ]; then
   exit 0
 fi
 
-# 1. Gateway workspace checks (when mahoquot-proxy exists)
-if [ -d "$proxy_dir" ]; then
-  step "gateway cargo fmt"
-  (cd "$proxy_dir" && cargo fmt --all -- --check)
-
-  step "gateway cargo clippy"
-  (cd "$proxy_dir" && cargo clippy --workspace --all-targets -- -D warnings)
-
-  step "gateway cargo test"
-  (cd "$proxy_dir" && cargo test --workspace --all-features)
-fi
-
-# 2. Desktop monitor-ui workspace checks
-step "desktop cargo fmt"
+# 1. Rust workspace checks (gateway and desktop crates share one workspace)
+step "cargo fmt"
 cargo fmt --all -- --check
 
-step "desktop cargo clippy"
+step "cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 
-step "desktop cargo test"
+step "cargo test"
 cargo test --workspace
-
-# 3. Frontend checks
 step "frontend typecheck"
 (cd "$frontend" && bun run typecheck)
 
@@ -116,23 +101,20 @@ step "frontend e2e"
 (cd "$frontend" && MAHOQUOT_E2E_PORT=18847 bun run test:e2e)
 
 step "embedded console drift"
-# The bundled console ships as ui/index.html in BOTH repos: this one and the
-# mahoquot-proxy checkout that release.yml stages as the gateway. The proxy copy
-# inside this repo is the submodule (that is what CI checks out as
-# `mahoquot-proxy`), so the gate must compare against it — an external sibling
-# checkout is a different working copy and says nothing about what ships.
-proxy_ui="mahoquot-proxy/ui/index.html"
-if [ -f "$proxy_ui" ]; then
+# The desktop bundle is the single embedded console source: the gateway ships
+# the same bytes through include_str! at crates/gateway/src/static_pages.rs, so
+# a copy under ui/ that differs from crates/monitor-ui/ui/index.html is stale.
+if [ -f ui/index.html ]; then
   ours=$(shasum -a 256 crates/monitor-ui/ui/index.html | awk '{print $1}')
-  theirs=$(shasum -a 256 "$proxy_ui" | awk '{print $1}')
+  theirs=$(shasum -a 256 ui/index.html | awk '{print $1}')
   if [ "$ours" != "$theirs" ]; then
-    printf 'embedded console copies drifted:\n  monitor-ui:    %s\n  mahoquot-proxy: %s\n' "$ours" "$theirs"
-    printf 're-sync with: bun --cwd %s run build && bun run sync:proxy\n' "$frontend"
+    printf 'embedded console copies drifted:\n  monitor-ui: %s\n  gateway:    %s\n' "$ours" "$theirs"
+    printf 're-sync with: (cd %s && bun run build && bun run sync:proxy)\n' "$frontend"
     exit 1
   fi
   echo "embedded console copies match"
 else
-  die "in-repo proxy console disappeared before drift comparison"
+  die "gateway embedded console disappeared before drift comparison"
 fi
 
 printf '\nsource/build/browser gates completed; native/platform/provider certification not assessed\n'

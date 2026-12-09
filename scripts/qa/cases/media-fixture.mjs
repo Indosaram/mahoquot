@@ -65,7 +65,7 @@ export async function fixture(caseName, variant, evidencePath, context, credenti
     await writeFile(join(auth, "config.yaml"), configContent);
     child = spawn(context.binary, ["serve", "--bind", "127.0.0.1", "--port", String(gatewayPort), "--auth-dir", auth,
       "--strategy", "fill-first", "--auth-refresh", "false", "--usage-poll-secs", "3600", "--log-level", "info"], {
-      cwd: join(root, "mahoquot-proxy"), stdio: ["ignore", "pipe", "pipe"],
+      cwd: root, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, AUTH_DIR: auth, MAHOQUOT_QA_LOOPBACK_ONLY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
         HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "" },
     });
@@ -101,7 +101,7 @@ export async function fixture(caseName, variant, evidencePath, context, credenti
       assert.equal(code, 0, err); return out.trim();
     };
     const source = await context.getSourceClosure();
-    const revision = await git(join(root, "mahoquot-proxy"), "rev-parse", "HEAD");
+    const revision = await git(root, "rev-parse", "HEAD");
     const bindingPath = join(dirname(dirname(context.binary)), "source-revision.txt");
     const receiptRequiredIds = context.requiredAssertionIds ?? assertions.map((item) => item.id);
     const receiptAssertions = context.requiredAssertionIds
@@ -110,9 +110,9 @@ export async function fixture(caseName, variant, evidencePath, context, credenti
     const receipt = context.createReceipt({ caseName, variant, assertions: receiptAssertions, requiredAssertionIds: receiptRequiredIds,
       events, wireRequests: wire, externalDialCount: 0, provenance: {
         gateway_binary: context.binary, gateway_sha256: sha(await readFile(context.binary)), desktop_revision: await git(root, "rev-parse", "HEAD"),
-        gateway_revision: revision, gateway_source_sha256: source.sourceHash, source_root: join(root, "mahoquot-proxy"), source_manifest: { files: source.files },
+        gateway_revision: revision, gateway_source_sha256: source.sourceHash, source_root: root, source_manifest: { files: source.files },
         build_command: context.buildCommand, build_receipt: { path: bindingPath, sha256: sha(await readFile(bindingPath)) }, binary_source_revision: revision,
-        dirty: Boolean(await git(join(root, "mahoquot-proxy"), "status", "--porcelain")),
+        dirty: Boolean(await git(root, "status", "--porcelain")),
       }, teardown: { exit, listeners: 0, ownedProcesses: 0, listener_inventory: [], process_inventory: [], termination: "controlled-signal" } });
     await mkdir(dirname(evidencePath), { recursive: true }); await writeFile(evidencePath, `${JSON.stringify(receipt, null, 2)}\n`);
     return receipt;
