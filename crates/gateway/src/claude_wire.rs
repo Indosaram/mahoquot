@@ -635,7 +635,10 @@ pub fn build_with_native_profile(
             }
         }
         Some(other) => {
-            obj.insert("system".into(), json!([billing_block, identity_block, other]));
+            obj.insert(
+                "system".into(),
+                json!([billing_block, identity_block, other]),
+            );
         }
         None => {
             obj.insert("system".into(), json!([billing_block, identity_block]));
@@ -1649,11 +1652,13 @@ mod tests {
     #[test]
     fn chained_turn_names_the_previous_response_like_claude_code() {
         let chain = TurnChain::default();
-        let body = || json!({"model":"claude-opus-5-5","messages":[
-            {"role":"user","content":"first"},
-            {"role":"assistant","content":"response"},
-            {"role":"user","content":"next"}
-        ]});
+        let body = || {
+            json!({"model":"claude-opus-5-5","messages":[
+                {"role":"user","content":"first"},
+                {"role":"assistant","content":"response"},
+                {"role":"user","content":"next"}
+            ]})
+        };
         let mut identity = Identity::new("acct", "u", Some("affinity"), "device");
         identity.chain = Some(&chain);
         let first = build(body(), &identity, None, true).unwrap();
@@ -1684,7 +1689,8 @@ mod tests {
         let billing = value["system"][0]["text"].as_str().unwrap();
         let after_cch = billing.split("cch=").nth(1).unwrap();
         assert!(
-            after_cch[5..].starts_with("; cc_is_subagent=true; cc_prev_req=req_011ABC; cc_prompt_id="),
+            after_cch[5..]
+                .starts_with("; cc_is_subagent=true; cc_prev_req=req_011ABC; cc_prompt_id="),
             "{billing}"
         );
         assert_eq!(value["diagnostics"]["previous_message_id"], "msg_01XYZ");
