@@ -8,30 +8,15 @@ use crate::account::LoadError;
 /// where this one is answered normally.
 ///
 /// The client binary formats `antigravity` / `cli` / version and
-/// `aidev_client; os_type=%s; arch=%s; cl=%d; auth_method=%s`.
+/// `aidev_client; os_type=%s; arch=%s; cl=%d; auth_method=%s`. The `cl` field is
+/// the `google_src/files/<cl>/depot` path baked into each release binary; the
+/// `cl/...` in `go version -m` is the Go toolchain's changelist, not this one.
 ///
-/// Captures of its HTTP requests pinned two points of this string: the 1.4.12
-/// client sent `cl=1010700967`, the 1.5.0 client sent `cl=1013440158`. Each
-/// captured value equals the `google_src/files/<cl>/depot` path baked into the
-/// matching binary, so that path is the source of the `cl` field. The installed
-/// 1.5.1 binary (`Language server version: 1.5.1` in its log) carried
-/// `google_src/files/1014269460`, so its UA `cl` was `1014269460` (derived from
-/// the 1.4.12/1.5.0 capture correspondence).
-///
-/// For agy CLI 1.5.20 (this workspace): `agy --version` reports 1.5.20 and
-/// `go version -m /Users/indo/.local/bin/agy` shows module/build metadata
-/// consistent with the Go toolchain (toolchain `cl` such as `1012564305` is
-/// distinct from the application depot). Static inspection of the installed
-/// binary found `google_src/files/1031873201/depot` and a `cl=%d` format string;
-/// a fully-formed `antigravity/cli/1.5.20 ...` UA string was not extracted from
-/// the binary in this session. The application `cl` below is set to `1031873201`
-/// based on that depot path evidence (**binary depot evidence; real HTTP capture
-/// of 1.5.20 not confirmed in this session**). Do not treat this as a verified
-/// wire capture; adjust only if a live 1.5.20 request capture proves otherwise.
-///
-/// The `cl/...` in `go version -m` is the Go toolchain's changelist, not the
-/// application one.
-pub const ANTIGRAVITY_USER_AGENT: &str = "antigravity/cli/1.5.20 (aidev_client; os_type=darwin; arch=arm64; cl=1031873201; auth_method=consumer)";
+/// Captured verbatim from agy CLI 1.5.28 (`agy --version` 1.5.28, depot path
+/// `google_src/files/1040625269`) pointed at a local sink with no upstream
+/// egress. 1.5.27 sent the same string with `cl=1039158183` and an otherwise
+/// identical request.
+pub const ANTIGRAVITY_USER_AGENT: &str = "antigravity/cli/1.5.28 (aidev_client; os_type=darwin; arch=arm64; cl=1040625269; auth_method=consumer)";
 
 /// Consumer (non-enterprise) credentials MUST use the `daily-` host for
 /// generation. The prod host answers 403 SUBSCRIPTION_REQUIRED for them, since

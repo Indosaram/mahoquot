@@ -182,12 +182,11 @@ async fn onboard_antigravity_project(
             .header("accept", "*/*")
             .header("content-type", "application/json")
             .header("user-agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+            // The client's onboardUser body, as captured from agy 1.5.28.
             .json(&json!({
-                "tier_id": "free-tier",
+                "tierId": "free-tier",
                 "metadata": {
-                    "ide_type": "ANTIGRAVITY",
-                    "ide_name": "antigravity",
-                    "ide_version": "2.5.5"
+                    "ideType": "ANTIGRAVITY"
                 }
             }))
             .send()
