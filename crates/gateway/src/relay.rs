@@ -1522,6 +1522,7 @@ fn resolve_target(
                 account_uuid: &account_uuid,
                 session_affinity: wire_affinity.as_deref(),
                 device_id: member.claude_device_id(),
+                chain: Some(&state.claude_turn_chain),
             },
             Some(client_headers),
             crate::claude_wire::is_subagent(client_headers),
@@ -5963,7 +5964,28 @@ async fn finish_success(
 ) -> Result<Response, String> {
     let protocol = session.protocol;
     let content_type = content_type_of(&resp);
-    // A refusal is judged upstream from the request content; keep the exact
+    // Claude Code names the previous response of a session in its next
+    // request, so the direct wire remembers which one answered this turn.
+    let chain_session = (protocol == compat::Protocol::Anthropic
+        && is_direct_claude_oauth(member, state))
+    .then(|| crate::claude_wire::wire_session_id(upstream_body))
+    .flatten();
+    let chain_request_id = chain_session
+        .as_ref()
+        .and_then(|_| resp.headers().get("request-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let record_turn = |message_id: Option<String>| {
+        if let Some(session_id) = &chain_session {
+            state.claude_turn_chain.record(
+                session_id,
+                crate::claude_wire::PreviousTurn {
+                    request_id: chain_request_id.clone(),
+                    message_id,
+                },
+            );
+        }
+    };
     // bytes sent so the flagged part can be found afterwards.
     let refusal_capture = (protocol == compat::Protocol::Anthropic)
         .then(|| state.settings.current())
@@ -6145,6 +6167,7 @@ async fn finish_success(
                 compat::refusal_stop_details(&value).as_ref(),
             ));
         }
+        record_turn(value["id"].as_str().map(str::to_string));
         member.record_ok();
         state.metrics.served.fetch_add(1, Ordering::Relaxed);
         state.router.feedback(member.id(), Outcome::Success);
@@ -6246,6 +6269,7 @@ async fn finish_success(
                 return Err(reason);
             }
         };
+        record_turn(crate::claude_wire::sse_message_id(&first));
         match &refusal_capture {
             Some(capture) => {
                 let stream = capture.tap(&first, stream);

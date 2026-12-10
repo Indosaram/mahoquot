@@ -13,9 +13,9 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 284
-date: Mon, 07 Dec 2026 14:10:45 GMT
+date: Thu, 10 Dec 2026 05:39:06 GMT
 
-{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796652645,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":15,"model-count":136,"refresh-in-flight":false}
+{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796881146,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":14,"model-count":134,"refresh-in-flight":false}
 
 ---
 
@@ -33,7 +33,7 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 34
-date: Mon, 07 Dec 2026 14:10:45 GMT
+date: Thu, 10 Dec 2026 05:39:06 GMT
 
 {"error":"missing management key"}
 
@@ -55,9 +55,9 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 327
-date: Mon, 07 Dec 2026 14:10:45 GMT
+date: Thu, 10 Dec 2026 05:39:06 GMT
 
-{"accepted":true,"coalesced":false,"state":{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796652645,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":15,"model-count":136,"refresh-in-flight":true}}
+{"accepted":true,"coalesced":false,"state":{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796881146,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":14,"model-count":134,"refresh-in-flight":true}}
 
 ---
 
@@ -77,9 +77,9 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 327
-date: Mon, 07 Dec 2026 14:10:45 GMT
+date: Thu, 10 Dec 2026 05:39:06 GMT
 
-{"accepted":false,"coalesced":true,"state":{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796652645,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":15,"model-count":136,"refresh-in-flight":true}}
+{"accepted":false,"coalesced":true,"state":{"source":"embedded_fallback","catalog-version":8,"generation":1,"generated-at":null,"loaded-at":1796881146,"stale":false,"last-refresh":{"outcome":"never","attempted-at":null,"duration-ms":null,"rejection-reason":null},"provider-count":14,"model-count":134,"refresh-in-flight":true}}
 
 ---
 
@@ -97,7 +97,7 @@ access-control-expose-headers: X-CPA-TRACE-ID, X-CPA-VERSION, X-CPA-COMMIT, X-CP
 access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
-content-length: 290
-date: Mon, 07 Dec 2026 14:10:45 GMT
+content-length: 291
+date: Thu, 10 Dec 2026 05:39:06 GMT
 
-{"source":"remote_signed","catalog-version":108,"generation":2,"generated-at":1796652644,"loaded-at":1796652645,"stale":false,"last-refresh":{"outcome":"success","attempted-at":1796652645,"duration-ms":6,"rejection-reason":null},"provider-count":1,"model-count":1,"refresh-in-flight":false}
+{"source":"remote_signed","catalog-version":108,"generation":2,"generated-at":1796881146,"loaded-at":1796881146,"stale":false,"last-refresh":{"outcome":"success","attempted-at":1796881146,"duration-ms":22,"rejection-reason":null},"provider-count":1,"model-count":1,"refresh-in-flight":false}

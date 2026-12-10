@@ -289,7 +289,7 @@ async fn send_request(
 }
 
 #[tokio::test]
-async fn test_direct_oauth_classification_and_2_1_316_profile() {
+async fn test_direct_oauth_classification_and_pinned_profile() {
     let mut fx = Fixture::new("claude-direct-profile");
     let (addr, upstream) = fx.tls_upstream().await;
     fx.oauth_direct("alpha");
@@ -316,9 +316,11 @@ async fn test_direct_oauth_classification_and_2_1_316_profile() {
         .get("user-agent")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    assert!(
-        ua.contains("2.1.316") && ua.contains("sdk-cli"),
-        "expected 2.1.316 sdk-cli UA, got: {ua}"
+    let version = mahoquot_gateway::claude_wire::PINNED_CLI_VERSION;
+    assert_eq!(
+        ua,
+        format!("claude-cli/{version} (external, sdk-cli)"),
+        "expected pinned sdk-cli UA, got: {ua}"
     );
 
     let system = body_json
@@ -340,7 +342,7 @@ async fn test_direct_oauth_classification_and_2_1_316_profile() {
         "entrypoint in: {billing_text}"
     );
     assert!(
-        billing_text.contains("cc_version=2.1.316"),
+        billing_text.contains(&format!("cc_version={version}.")),
         "version in: {billing_text}"
     );
     assert!(billing_text.contains("cch="), "cch in: {billing_text}");

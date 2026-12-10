@@ -736,6 +736,26 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    // Claude Code ships several releases a week; the wire claims whatever npm
+    // currently tags `stable`.
+    let claude_version_refresher = tokio::spawn({
+        let client = reqwest::Client::new();
+        async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+            loop {
+                interval.tick().await;
+                match mahoquot_gateway::claude_wire::refresh_cli_version(&client).await {
+                    Ok(true) => info!(
+                        version = %mahoquot_gateway::claude_wire::cli_version(),
+                        pinned_shape = mahoquot_gateway::claude_wire::PINNED_CLI_VERSION,
+                        "updated Claude Code version from the npm stable tag"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => warn!(%error, "claude code version refresh failed"),
+                }
+            }
+        }
+    });
     mahoquot_gateway::egress_supervisor::spawn_egress_supervisor(
         state.clone(),
         std::time::Duration::from_secs(10),
@@ -758,6 +778,7 @@ async fn main() -> anyhow::Result<()> {
     cline_catalog.shutdown().await;
     pre_expiry_refresh.shutdown().await;
     kiro_version_refresher.abort();
+    claude_version_refresher.abort();
     claude_budget_refresher.abort();
     claude_affinity_shutdown.notify_one();
     if tokio::time::timeout(

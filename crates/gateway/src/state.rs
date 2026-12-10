@@ -962,6 +962,9 @@ pub struct AppState {
     pub claude_direct_client: reqwest::Client,
     pub claude_invalid_client: reqwest::Client,
     pub claude_prefix_watch: crate::claude_prefix_watch::ClaudePrefixWatch,
+    /// Previous response per Claude wire session, for `cc_prev_req` and
+    /// `diagnostics.previous_message_id`.
+    pub claude_turn_chain: crate::claude_wire::TurnChain,
     pub history: crate::request_history::HistoryService,
     pub signature_ledger: Arc<crate::compat::signature_ledger::SignatureLedger>,
     pub telemetry: Arc<TelemetryStore>,
@@ -1332,6 +1335,7 @@ impl AppState {
                 "http://127.0.0.1:0",
             ))?,
             claude_prefix_watch: crate::claude_prefix_watch::ClaudePrefixWatch::default(),
+            claude_turn_chain: crate::claude_wire::TurnChain::default(),
             history,
             signature_ledger,
             telemetry,

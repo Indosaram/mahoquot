@@ -13,7 +13,7 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 content-length: 218
-date: Mon, 07 Dec 2026 14:10:44 GMT
+date: Thu, 10 Dec 2026 05:38:58 GMT
 
 {"error":{"message":"Model gpt-5.6-sol is not supported on /v1/images/generations or /v1/images/edits. Use gpt-image-1.5, gpt-image-2, or a configured openai-compatibility image model.","type":"invalid_request_error"}}
 
@@ -34,7 +34,7 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 transfer-encoding: chunked
-date: Mon, 07 Dec 2026 14:10:44 GMT
+date: Thu, 10 Dec 2026 05:38:58 GMT
 
 {"created":13,"data":[{"url":"fixture://image"}]}
 
@@ -55,6 +55,6 @@ access-control-allow-origin: *
 access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 access-control-allow-headers: Authorization, Content-Type
 transfer-encoding: chunked
-date: Mon, 07 Dec 2026 14:10:44 GMT
+date: Thu, 10 Dec 2026 05:38:58 GMT
 
 {"created":13,"data":[{"url":"fixture://image"}]}
