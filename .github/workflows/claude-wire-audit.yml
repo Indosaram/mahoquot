@@ -1,0 +1,29 @@
+name: Claude Code Wire Audit
+
+# The gateway follows the npm `stable` Claude Code version at runtime, but the
+# request shape (betas, billing fields, identities, SDK versions) stays pinned
+# to docs/reference/claude-code-wire.json. A failed run means a new stable
+# release changed that shape and claude_wire.rs must be re-audited.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/claude-wire-audit.mjs"
+      - "docs/reference/claude-code-wire.json"
+      - ".github/workflows/claude-wire-audit.yml"
+
+jobs:
+  audit:
+    name: Compare npm stable with the pinned wire snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Audit the Claude Code request shape
+        run: bun scripts/claude-wire-audit.mjs
