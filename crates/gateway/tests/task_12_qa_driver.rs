@@ -1,6 +1,5 @@
 mod common;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -973,11 +972,7 @@ async fn task_12_http_qa_scenario() {
         }
         drop(outbound_observations);
 
-        let evidence_dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.omo/evidence/model-registry");
-        std::fs::create_dir_all(&evidence_dir).expect("evidence directory");
-        std::fs::write(evidence_dir.join("task-12-model-apis.http"), &http_evidence)
-            .expect("wrote evidence to current workspace");
+        common::write_qa_evidence("task-12-model-apis.http", &http_evidence);
 
         shutdown_tx
             .send(())
