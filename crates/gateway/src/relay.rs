@@ -1917,13 +1917,15 @@ fn resolve_target(
             }
             if adapter == "anthropic" {
                 let openai_body = openai_body()?;
-                // The translator enforces the cache-breakpoint cap itself, so
-                // this branch needs no extra step.
+                // A plain Anthropic key bills an uncached prefix in full, and a
+                // translated OpenAI request carries no breakpoint of its own:
+                // without one every turn re-pays the whole conversation.
+                let mut anthropic_val = compat::claude::openai_to_anthropic(&openai_body)?;
+                compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
                 return Ok(UpstreamTarget {
                     url: crate::url::build_provider_url(member.kind(), upstream, "/v1/messages"),
                     body: Bytes::from(
-                        serde_json::to_vec(&compat::claude::openai_to_anthropic(&openai_body)?)
-                            .map_err(|error| error.to_string())?,
+                        serde_json::to_vec(&anthropic_val).map_err(|error| error.to_string())?,
                     ),
                     protocol: compat::Protocol::Anthropic,
                     headers: None,
