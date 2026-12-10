@@ -17,6 +17,24 @@ pub fn unique_temp_dir(prefix: &str) -> PathBuf {
     dir
 }
 
+/// Write a QA transcript under `$MAHOQUOT_QA_EVIDENCE_ROOT/model-registry/` when
+/// that root is set. A plain `cargo test` writes nothing, so the tracked
+/// transcripts in `.omo/evidence` change only when regenerated on purpose:
+/// `MAHOQUOT_QA_EVIDENCE_ROOT=$PWD/.omo/evidence cargo test -p mahoquot-gateway`.
+pub fn write_qa_evidence(name: &str, contents: &str) {
+    let Some(root) = std::env::var_os("MAHOQUOT_QA_EVIDENCE_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.is_absolute(),
+        "MAHOQUOT_QA_EVIDENCE_ROOT must be an absolute path"
+    );
+    let dir = root.join("model-registry");
+    std::fs::create_dir_all(&dir).expect("QA evidence directory");
+    std::fs::write(dir.join(name), contents).expect("QA evidence written");
+}
+
 /// Supply the transport peer metadata normally installed by `axum::serve` to
 /// oneshot requests that exercise the dedicated management gate.
 pub fn with_loopback_peer<B>(mut request: axum::http::Request<B>) -> axum::http::Request<B> {

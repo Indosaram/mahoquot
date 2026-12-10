@@ -1,6 +1,5 @@
 mod common;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -257,13 +256,5 @@ async fn task_11_http_qa_scenario() {
     drop(state);
     std::fs::remove_dir_all(auth_dir).expect("remove fixture directory");
 
-    let proxy_evidence_dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.omo/evidence/model-registry");
-    std::fs::create_dir_all(&proxy_evidence_dir).expect("proxy evidence dir created");
-
-    std::fs::write(
-        proxy_evidence_dir.join("task-11-routing.http"),
-        &http_evidence,
-    )
-    .expect("wrote proxy task-11-routing.http");
+    common::write_qa_evidence("task-11-routing.http", &http_evidence);
 }

@@ -1,6 +1,5 @@
 mod common;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -257,17 +256,8 @@ async fn task_10_http_qa_scenario() {
     let _ = shutdown_tx.send(());
     server_handle.await.expect("server gracefully stopped");
 
-    // Write evidence files
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let evidence_dir = repo_root.join(".omo/evidence/model-registry");
-    std::fs::create_dir_all(&evidence_dir).expect("evidence dir created");
-    std::fs::write(evidence_dir.join("task-10-settings.http"), &http_evidence)
-        .expect("wrote task-10-settings.http");
-    std::fs::write(
-        evidence_dir.join("task-10-invalid-settings-rejection.txt"),
-        &report_evidence,
-    )
-    .expect("wrote task-10-invalid-settings-rejection.txt");
+    common::write_qa_evidence("task-10-settings.http", &http_evidence);
+    common::write_qa_evidence("task-10-invalid-settings-rejection.txt", &report_evidence);
 
     // Cleanup temp dir
     let _ = std::fs::remove_dir_all(&dir);
