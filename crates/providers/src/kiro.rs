@@ -159,8 +159,10 @@ impl TarPackageJsonScanner {
                 data = &data[take..];
                 if self.remaining_entry_bytes == 0 && self.capturing {
                     self.capturing = false;
-                    if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&self.captured) {
-                        if let Some(ver) = parsed.get("version").and_then(serde_json::Value::as_str) {
+                    if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&self.captured)
+                    {
+                        if let Some(ver) = parsed.get("version").and_then(serde_json::Value::as_str)
+                        {
                             if !ver.trim().is_empty() {
                                 self.found_version = Some(ver.trim().to_string());
                                 return self.found_version.clone();
@@ -206,8 +208,7 @@ impl TarPackageJsonScanner {
             let typeflag = hdr[156];
             let is_regular = typeflag == 0 || typeflag == b'0';
             let target_file = is_regular
-                && (full_name.ends_with("@kiro/agent/package.json")
-                    || full_name == "package.json")
+                && (full_name.ends_with("@kiro/agent/package.json") || full_name == "package.json")
                 && size > 0
                 && size <= MAX_KAS_PACKAGE_JSON_BYTES;
             self.remaining_entry_bytes = size;
@@ -296,7 +297,8 @@ impl KiroKasStreamExtractor {
             let status = cand.dec.run_on_buffers(input, scratch).map_err(|_| ())?;
             input = &input[status.bytes_read..];
             if status.bytes_written > 0 {
-                cand.probe_buf.extend_from_slice(&scratch[..status.bytes_written]);
+                cand.probe_buf
+                    .extend_from_slice(&scratch[..status.bytes_written]);
                 if cand.probe_buf.len() >= 265 {
                     if probe_looks_like_tar(&cand.probe_buf) {
                         return Ok(Some(total - input.len()));
@@ -424,7 +426,10 @@ pub fn resolve_kas_package_url(manifest: &serde_json::Value, manifest_url: &str)
         .iter()
         .filter(|pkg| {
             pkg.get("fileType").and_then(serde_json::Value::as_str) == Some("tarZst")
-                && pkg.get("download").and_then(serde_json::Value::as_str).is_some()
+                && pkg
+                    .get("download")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
         })
         .min_by_key(|pkg| {
             pkg.get("size")
