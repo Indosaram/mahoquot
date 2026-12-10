@@ -2034,7 +2034,9 @@ export default function App() {
       setOnboardingOpen(true);
       return;
     }
-    const dedicated = ONBOARDING_PROVIDERS.find((provider) => provider.glyph === account.provider);
+    // Hermes / pi OAuth (google-ai-ultra) credentials live under the Antigravity tile.
+    const tileGlyph = account.provider === "google-ai-ultra" ? "antigravity" : account.provider;
+    const dedicated = ONBOARDING_PROVIDERS.find((provider) => provider.glyph === tileGlyph);
     if (!dedicated) {
       setStep(PROVIDER_STEP);
       setOnboardingOpen(true);
@@ -2045,12 +2047,20 @@ export default function App() {
     setOnboardingOpen(true);
     // beginOnboarding takes a method id, which differs from the provider glyph
     // for several providers (kiro-import, iflow-key, ...). Auto-start only when
-    // the choice is unambiguous; otherwise the methods step lets the user pick.
-    const [onlyMethod, ...otherMethods] = dedicated.methods;
-    if (!onlyMethod || otherMethods.length > 0) return;
+    // the choice is unambiguous: the tile's single method, or on a tile with
+    // several ways in, the method that created this credential (Antigravity vs
+    // Hermes / pi OAuth). Otherwise the methods step lets the user pick.
+    const method =
+      dedicated.methods.length === 1
+        ? dedicated.methods[0]
+        : dedicated.methods.find((candidate) => candidate.id === account.provider);
+    if (!method) return;
     await beginOnboarding(
-      onlyMethod.id,
-      account.provider === "antigravity" ? (account.credentialName ?? undefined) : undefined,
+      method.id,
+      // Google sign-ins re-sign the selected credential in place.
+      account.provider === "antigravity" || account.provider === "google-ai-ultra"
+        ? (account.credentialName ?? undefined)
+        : undefined,
     );
   };
 

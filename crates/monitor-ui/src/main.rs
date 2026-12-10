@@ -222,10 +222,7 @@ fn is_owned_gateway_url(base_url: &str) -> bool {
     if url.port_or_known_default() != Some(GATEWAY_PORT) {
         return false;
     }
-    match url.host_str() {
-        Some("127.0.0.1" | "localhost" | "[::1]") => true,
-        _ => false,
-    }
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
 fn target_gateway_port(base_url: &str) -> u16 {

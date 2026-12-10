@@ -451,6 +451,39 @@ fn test_embedded_catalog_resolves_closed_and_open_models() {
 /// missing value leaves the client on its own 16384 default. The Gemini 4
 /// family answers far past that, so every member must publish its ceiling.
 #[test]
+fn embedded_catalog_declares_vision_for_every_claude_model() {
+    // Claude models accept image input upstream. A catalog row that omits
+    // `vision` silently derives a text-only client entry, which is invisible
+    // until someone tries to attach an image. Guard the source data here so the
+    // failure names the row instead of the UI symptom.
+    let snapshot = embedded_registry_snapshot().expect("embedded catalog must parse");
+    let claude_ids = snapshot
+        .models()
+        .keys()
+        .map(|id| id.as_str())
+        .filter(|id| id.to_ascii_lowercase().contains("claude"))
+        .collect::<Vec<_>>();
+    assert!(
+        !claude_ids.is_empty(),
+        "embedded catalog must declare the Claude family"
+    );
+    let mut missing = Vec::new();
+    for id in claude_ids {
+        let resolved = snapshot.resolve(id).expect("catalog id must resolve");
+        if !resolved
+            .effective_capabilities
+            .contains(&ModelCapability::Vision)
+        {
+            missing.push(id.to_owned());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Claude models missing the vision capability (add \"vision\" to capabilities and to every binding): {missing:?}"
+    );
+}
+
+#[test]
 fn embedded_catalog_publishes_gemini_4_output_limits() {
     let snapshot = embedded_registry_snapshot().expect("embedded catalog must parse");
     let mut missing = Vec::new();

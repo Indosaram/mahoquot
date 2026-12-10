@@ -33,6 +33,18 @@ crates/monitor-ui/gateways/
 *.key
 *.key.password
 !*.key.pub
+# gateway fixture keys are public test material and are load-bearing for the
+# registry signature tests
+!tests/fixtures/test-ed25519.key
+!crates/registry/tests/fixtures/test-ed25519.key
+
+# gateway runtime and build artifacts
+*.env
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
 
 # local gateway runtime state and scratch output
 /accounts/

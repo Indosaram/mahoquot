@@ -1111,6 +1111,8 @@ export const DEDICATED_ONBOARDING_PROVIDER_IDS = new Set([
   "openai",
   "anthropic",
   "google-antigravity",
+  // Signed in through the Antigravity tile, so it never gets a tile of its own.
+  "google-ai-ultra",
   "google-vertex",
 ]);
 
@@ -1119,7 +1121,6 @@ export const ONBOARDING_PROVIDER_GLYPHS: readonly string[] = Object.freeze([
   "claude",
   "codex",
   "antigravity",
-  "google-ai-ultra",
   "cursor",
   "kiro",
   "kimi",

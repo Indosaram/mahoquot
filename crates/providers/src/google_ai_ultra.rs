@@ -39,6 +39,11 @@ pub const GOOGLE_AI_ULTRA_MODELS: &[&str] = &[
 pub const CLIENT_ID_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_ID";
 pub const CLIENT_SECRET_ENV: &str = "GOOGLE_AI_ULTRA_CLIENT_SECRET";
 
+/// The same pair as a file in the auth directory, for the sign-in the desktop
+/// app starts without a shell to export into. `{"client_id": ...,
+/// "client_secret": ...}`; absent or unreadable means the carried-over default.
+pub const CLIENT_FILE: &str = "google-ai-ultra-client.json";
+
 /// The same `Desktop app` client pi ships, carried over so the plan signs in
 /// without a separate registration. An installed app cannot keep a client
 /// secret (RFC 8252 8.5), so the loopback redirect, PKCE, and DPoP are what
@@ -97,32 +102,88 @@ impl GoogleAiUltraClient {
     }
 
     /// An explicit pair on the credential wins over the environment, which
-    /// wins over the carried-over default.
+    /// wins over the pair registered in `auth_dir`, which wins over the
+    /// carried-over default.
     pub fn resolve(credential_id: &str, credential_secret: &str) -> Result<Self, String> {
+        Self::resolve_in(None, credential_id, credential_secret)
+    }
+
+    /// [`Self::resolve`] with the operator's auth directory, so a sign-in that
+    /// starts from the desktop app carries a registered client the same way a
+    /// shell export would.
+    pub fn resolve_in(
+        auth_dir: Option<&std::path::Path>,
+        credential_id: &str,
+        credential_secret: &str,
+    ) -> Result<Self, String> {
+        let registered = auth_dir.map(registered_client).unwrap_or_default();
+        let env = (
+            std::env::var(CLIENT_ID_ENV).ok(),
+            std::env::var(CLIENT_SECRET_ENV).ok(),
+        );
+        Self::resolve_from(credential_id, credential_secret, env, registered)
+    }
+
+    /// The precedence itself, with every tier handed in, so the ordering is
+    /// testable without reading or mutating the process environment.
+    fn resolve_from(
+        credential_id: &str,
+        credential_secret: &str,
+        env: (Option<String>, Option<String>),
+        registered: (Option<String>, Option<String>),
+    ) -> Result<Self, String> {
         let (default_id, default_secret) = ultra_client_default();
-        let id = if !credential_id.trim().is_empty() {
-            credential_id.to_string()
-        } else {
-            std::env::var(CLIENT_ID_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(default_id)
+        let pick = |explicit: &str, from_env: Option<String>, from_file: Option<String>| {
+            if !explicit.trim().is_empty() {
+                Some(explicit.to_string())
+            } else {
+                from_env
+                    .filter(|value| !value.trim().is_empty())
+                    .or(from_file.filter(|value| !value.trim().is_empty()))
+            }
         };
-        let secret = if !credential_secret.trim().is_empty() {
-            credential_secret.to_string()
-        } else {
-            std::env::var(CLIENT_SECRET_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(default_secret)
-        };
+        let id = pick(credential_id, env.0, registered.0).unwrap_or(default_id);
+        let secret = pick(credential_secret, env.1, registered.1).unwrap_or(default_secret);
         if id.trim().is_empty() || secret.trim().is_empty() {
             return Err(format!(
-                "no Google OAuth client is available; set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV}"
+                "no Google OAuth client is available; set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV} or add {CLIENT_FILE} to the auth directory"
             ));
         }
         Ok(Self::new(id.trim().to_string(), secret.trim().to_string()))
     }
+}
+
+/// The operator's registered client, if the auth directory holds one.
+///
+/// A half-written or malformed file is a warning rather than a failure: the
+/// carried-over default still signs the plan in, and refusing to start would
+/// make one bad file look like a broken credential store.
+fn registered_client(auth_dir: &std::path::Path) -> (Option<String>, Option<String>) {
+    let path = auth_dir.join(CLIENT_FILE);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Err(error) => {
+            tracing::warn!(path = ?path, %error, "cannot read the Google AI Ultra client file");
+            return (None, None);
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(path = ?path, %error, "ignoring malformed Google AI Ultra client file");
+            return (None, None);
+        }
+    };
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    (field("client_id"), field("client_secret"))
 }
 
 /// Kept in JWK form because that is both what the credential file holds and
@@ -402,11 +463,11 @@ pub fn is_terminal_grant_error(error: &str) -> bool {
     matches!(error, "invalid_grant" | "unauthorized_client")
 }
 
-/// The looping redirect Google returns to, and the wait for its one hit.
-///
-/// A `Desktop app` client accepts any loopback port, so the listener takes an
-/// ephemeral one and the redirect URI follows it. Binding `127.0.0.1` rather
-/// than `0.0.0.0` is required: Google rejects the wildcard address.
+// The looping redirect Google returns to, and the wait for its one hit.
+//
+// A `Desktop app` client accepts any loopback port, so the listener takes an
+// ephemeral one and the redirect URI follows it. Binding `127.0.0.1` rather
+// than `0.0.0.0` is required: Google rejects the wildcard address.
 
 /// What a refresh produced, including the nonce Google handed back.
 #[derive(Debug, Clone)]
@@ -949,6 +1010,71 @@ mod tests {
     }
 
     #[test]
+    fn client_resolution_ranks_explicit_over_environment_over_the_registered_file() {
+        let from_file = (Some("file-id".to_string()), Some("file-secret".to_string()));
+        let from_env = (Some("env-id".to_string()), Some("env-secret".to_string()));
+
+        let explicit =
+            GoogleAiUltraClient::resolve_from("field-id", "field-secret", from_env.clone(), from_file.clone())
+                .unwrap();
+        assert_eq!(explicit.client_id, "field-id");
+        assert_eq!(explicit.client_secret, "field-secret");
+
+        let environment =
+            GoogleAiUltraClient::resolve_from("", "", from_env, from_file.clone()).unwrap();
+        assert_eq!(environment.client_id, "env-id");
+        assert_eq!(environment.client_secret, "env-secret");
+
+        let registered = GoogleAiUltraClient::resolve_from("", "", (None, None), from_file).unwrap();
+        assert_eq!(registered.client_id, "file-id");
+        assert_eq!(registered.client_secret, "file-secret");
+
+        // A blank tier never wins: a file written with empty strings must still
+        // fall through to the carried-over client rather than fail the sign-in.
+        let blank = GoogleAiUltraClient::resolve_from(
+            "",
+            "",
+            (Some("  ".to_string()), None),
+            (Some(String::new()), Some(String::new())),
+        )
+        .unwrap();
+        assert!(blank.client_id.ends_with(".apps.googleusercontent.com"));
+        assert!(!blank.client_secret.is_empty());
+    }
+
+    #[test]
+    fn the_registered_client_file_is_read_from_the_auth_directory() {
+        let dir = std::env::temp_dir().join(format!("ultra-client-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Absent: nothing registered, so the built-in client still answers.
+        assert_eq!(registered_client(&dir), (None, None));
+
+        // Malformed: a warning and the default, never a failed sign-in.
+        std::fs::write(dir.join(CLIENT_FILE), b"{ not json").unwrap();
+        assert_eq!(registered_client(&dir), (None, None));
+
+        std::fs::write(
+            dir.join(CLIENT_FILE),
+            serde_json::to_vec(&json!({
+                "client_id": "registered-id",
+                "client_secret": "registered-secret",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            registered_client(&dir),
+            (
+                Some("registered-id".to_string()),
+                Some("registered-secret".to_string())
+            )
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn access_expiry_defaults_to_googles_hour() {
         let response = GoogleTokenResponse::default();
         assert_eq!(response.access_expiry_unix(1_000), 1_000 + 3599);
@@ -970,10 +1096,13 @@ mod tests {
         use axum::Router;
         use std::sync::{Arc, Mutex};
 
+        /// `(status, body, dpop_nonce_header)` for one call.
+        pub type Reply = (u16, Value, Option<String>);
+
         #[derive(Clone, Default)]
         pub struct Recorder {
-            /// `(status, body, dpop_nonce_header)` per call, in order.
-            pub replies: Arc<Mutex<Vec<(u16, Value, Option<String>)>>>,
+            /// One reply per call, in order.
+            pub replies: Arc<Mutex<Vec<Reply>>>,
             pub seen_proofs: Arc<Mutex<Vec<String>>>,
             /// `Date` header to send, for the clock-skew retry.
             pub date: Arc<Mutex<Option<String>>>,

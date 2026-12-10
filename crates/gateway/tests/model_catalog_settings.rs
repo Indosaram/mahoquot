@@ -249,10 +249,8 @@ fn test_complete_provider_blackout_rejection() {
 
     // Attempting to exclude 100% of Antigravity models without an explicit override
     let blackout_result = store.mutate(|s| {
-        s.oauth_excluded_models.insert(
-            "antigravity".to_string(),
-            all_ag_models.iter().cloned().collect(),
-        );
+        s.oauth_excluded_models
+            .insert("antigravity".to_string(), all_ag_models.to_vec());
     });
 
     match blackout_result {
@@ -271,10 +269,7 @@ fn test_complete_provider_blackout_rejection() {
     let partial_result = store.mutate(|s| {
         s.oauth_excluded_models.insert(
             "antigravity".to_string(),
-            all_ag_models[..all_ag_models.len() - 1]
-                .iter()
-                .cloned()
-                .collect(),
+            all_ag_models[..all_ag_models.len() - 1].to_vec(),
         );
     });
     assert!(partial_result.is_ok(), "partial exclusion must succeed");
@@ -294,10 +289,8 @@ fn test_complete_provider_blackout_rejection() {
             allowed_blackouts: vec!["antigravity".to_string()],
             ..ModelCatalogSettings::default()
         });
-        s.oauth_excluded_models.insert(
-            "antigravity".to_string(),
-            all_ag_models.iter().cloned().collect(),
-        );
+        s.oauth_excluded_models
+            .insert("antigravity".to_string(), all_ag_models.to_vec());
     });
     assert!(
         full_with_override.is_ok(),

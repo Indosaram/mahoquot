@@ -105,16 +105,12 @@ export const ONBOARDING_PROVIDERS: readonly OnboardingProvider[] = [
         name: "Sign in with Google",
         hint: "Opens the Antigravity consent page.",
       },
-    ],
-  },
-  {
-    glyph: "google-ai-ultra",
-    name: "Google AI Ultra",
-    methods: [
       {
+        // The Hermes / pi OAuth client, served by the gateway's separate
+        // google-ai-ultra route; it never replaces Antigravity's own client.
         id: "google-ai-ultra",
-        name: "Sign in with Google",
-        hint: "Needs your own Google OAuth client in GOOGLE_AI_ULTRA_CLIENT_ID and GOOGLE_AI_ULTRA_CLIENT_SECRET.",
+        name: "Sign in with Google (Hermes / pi OAuth)",
+        hint: "Opens the Google consent page through the Hermes / pi OAuth client.",
       },
     ],
   },

@@ -104,6 +104,9 @@ fn is_credential_filename(name: &str) -> bool {
         && lowered != ACCOUNT_ORDER_FILE
         && lowered != "account-order.json"
         && lowered != "telemetry.json"
+        // The registered OAuth client for the Ultra sign-in is configuration,
+        // not an account, and must not surface in the credential list.
+        && lowered != mahoquot_providers::google_ai_ultra::CLIENT_FILE
 }
 
 fn is_credential_document(value: &Value) -> bool {

@@ -582,6 +582,11 @@ pub fn thinking_mode(model: &str, body: &Value) -> Result<Option<ThinkingMode>, 
             },
         }));
     }
+    match body.pointer("/thinking/type").and_then(Value::as_str) {
+        Some("disabled") | Some("between_tools") => return Ok(Some(ThinkingMode::None)),
+        Some("adaptive") => return Ok(Some(ThinkingMode::Auto)),
+        _ => {}
+    }
     let budget = body
         .pointer("/thinking/budget_tokens")
         .or_else(|| body.get("thinking_budget"));

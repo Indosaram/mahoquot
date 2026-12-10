@@ -1193,10 +1193,7 @@ async fn test_t3_sustained_5xx_releases_affinity_without_benching() {
 
     // Then: the streak advanced...
     assert!(
-        member
-            .fail_streak
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 3,
+        member.fail_streak.load(std::sync::atomic::Ordering::SeqCst) >= 3,
         "a sustained 5xx run must advance the streak, got {}",
         member.fail_streak.load(std::sync::atomic::Ordering::SeqCst)
     );
@@ -1380,7 +1377,9 @@ async fn test_t3_credit_rejection_fails_over_to_a_funded_key() {
 
     // And the drained key is out of rotation, with the cause recorded so the
     // pool answer can say "out of credit" rather than guessing a daily cap.
-    let drained = state.find_member("claude-a").expect("drained member exists");
+    let drained = state
+        .find_member("claude-a")
+        .expect("drained member exists");
     assert_eq!(
         drained.bench_kind_for_model(ANTHROPIC_API_MODEL, now_ms()),
         Some(BenchKind::OutOfCredit),

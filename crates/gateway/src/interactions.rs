@@ -907,6 +907,9 @@ fn devin_events(
             }
             CodexEvent::Failed { message } => return Err(message),
             CodexEvent::OutputLimitReached | CodexEvent::ContentFilterReached => None,
+            CodexEvent::UpstreamStop { reason, .. } => {
+                Some(json!({"type":"upstream_stop","reason":reason}))
+            }
             CodexEvent::KiroRedactedReasoning(_) => {
                 return Err("unexpected Devin reasoning event".into())
             }

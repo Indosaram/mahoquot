@@ -103,11 +103,13 @@ pub fn contents_not_specified() -> Value {
 }
 
 /// Wrapper `requestType` (proto field 7, TYPE_STRING) sent on the
-/// v1internal GenerateContentRequest. Local captures of the client (1.4.12 and
-/// 1.5.0; 1.5.1 and 1.5.20 not captured in this workspace) show the main agent
-/// turn sends `"agent"`, and computeRequestID uses the same field as the
-/// requestId label.
+/// v1internal GenerateContentRequest. Local captures of the client (1.4.12,
+/// 1.5.0, 1.5.27 and 1.5.28) show the main agent turn sends `"agent"`, and
+/// computeRequestID uses the same field as the requestId label.
 pub const ANTIGRAVITY_REQUEST_TYPE: &str = "agent";
+
+/// `trajectory_source` label the CLI attaches to every agent request.
+const ANTIGRAVITY_TRAJECTORY_SOURCE: &str = "CORTEX_TRAJECTORY_SOURCE_CLI";
 
 /// The client shapes these ids as random v4 UUIDs. They are derived from the
 /// session id so one conversation keeps the same cascade and trajectory.
@@ -127,9 +129,6 @@ pub struct AntigravityLabels {
     /// `model_enum` from the catalog entry for the exact variant id. `None`
     /// drops the label rather than inventing a placeholder.
     pub model_enum: Option<String>,
-    /// Zero-based index of the step this request produces, matching the
-    /// `request_id` suffix the client uses (`{trajectory}-{step}`).
-    pub step: u64,
     /// Present from the second turn of a cascade onward.
     pub last_execution_id: Option<String>,
     pub used_claude: bool,
@@ -137,10 +136,38 @@ pub struct AntigravityLabels {
     pub used_non_gemini_model: bool,
 }
 
+/// Step bookkeeping the client derives from the conversation it sends. Every
+/// content is one trajectory step: the request carries `steps` of them, the
+/// last (`steps - 1`) is the step being answered, and `model_turns` counts the
+/// model turns already taken. Captures of 1.5.27 and 1.5.28 agree on all three
+/// across a first turn, a tool round trip and a continued conversation.
+#[derive(Debug, Clone, Copy)]
+struct StepCounts {
+    steps: u64,
+    model_turns: u64,
+}
+
+fn step_counts(body: &Value) -> StepCounts {
+    let contents = body
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let model_turns = contents
+        .iter()
+        .filter(|content| content.get("role").and_then(Value::as_str) == Some("model"))
+        .count();
+    StepCounts {
+        steps: contents.len() as u64,
+        model_turns: model_turns as u64,
+    }
+}
+
 /// Inner `GenerateContentRequest` fields this build understands, in the
 /// declaration order of the upstream proto (`google.cloud.aiplatform.v1`).
-/// `labels` (field 10) is synthesized by the wrapper, and `sessionId` is
-/// appended after it; both are positioned by the writer below.
+/// `labels` (field 10) is synthesized by the wrapper and written in its
+/// declared slot, which is where the client puts it; `sessionId` follows the
+/// declared fields.
 const INNER_FIELD_ORDER: &[&str] = &[
     "model",
     "contents",
@@ -148,6 +175,7 @@ const INNER_FIELD_ORDER: &[&str] = &[
     "cachedContent",
     "tools",
     "toolConfig",
+    "labels",
     "safetySettings",
     "modelArmorConfig",
     "generationConfig",
@@ -160,43 +188,49 @@ fn proto_string<T: ToString>(value: T) -> String {
     value.to_string()
 }
 
+/// The client marshals this map with its keys sorted, so they are inserted in
+/// that order here.
 fn ordered_labels(
     cascade: &uuid::Uuid,
     trajectory: &uuid::Uuid,
     labels: &AntigravityLabels,
+    counts: StepCounts,
 ) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
     out.insert("cascade_id".into(), json!(cascade.to_string()));
-    out.insert("root_cascade_id".into(), json!(cascade.to_string()));
+    if let Some(execution) = labels.last_execution_id.as_deref() {
+        out.insert("last_execution_id".into(), json!(execution));
+    }
+    out.insert(
+        "last_step_index".into(),
+        json!(proto_string(counts.steps.saturating_sub(1))),
+    );
     // The catalog is authoritative. An unknown enum is omitted rather than
     // replaced with a placeholder, because a wrong value is worse than none.
     if let Some(model_enum) = labels.model_enum.as_deref().filter(|v| !v.is_empty()) {
         out.insert("model_enum".into(), json!(model_enum));
     }
     out.insert(
+        "request_id".into(),
+        json!(format!("{trajectory}-{}", counts.model_turns)),
+    );
+    out.insert("root_cascade_id".into(), json!(cascade.to_string()));
+    out.insert("trajectory_id".into(), json!(trajectory.to_string()));
+    out.insert(
+        "trajectory_source".into(),
+        json!(ANTIGRAVITY_TRAJECTORY_SOURCE),
+    );
+    out.insert(
         "used_claude".into(),
         json!(proto_string(labels.used_claude)),
     );
     out.insert(
-        "used_non_gemini_model".into(),
-        json!(proto_string(labels.used_non_gemini_model)),
-    );
-    // The client reports twice the turn index here, not the content count.
-    out.insert(
-        "last_step_index".into(),
-        json!(proto_string(labels.step.saturating_mul(2))),
-    );
-    if let Some(execution) = labels.last_execution_id.as_deref() {
-        out.insert("last_execution_id".into(), json!(execution));
-    }
-    out.insert(
         "used_claude_conservative".into(),
         json!(proto_string(labels.used_claude_conservative)),
     );
-    out.insert("trajectory_id".into(), json!(trajectory.to_string()));
     out.insert(
-        "request_id".into(),
-        json!(format!("{trajectory}-{}", labels.step)),
+        "used_non_gemini_model".into(),
+        json!(proto_string(labels.used_non_gemini_model)),
     );
     out
 }
@@ -210,6 +244,7 @@ fn inner_with_labels(
     cascade: &uuid::Uuid,
     trajectory: &uuid::Uuid,
     labels: &AntigravityLabels,
+    counts: StepCounts,
     session_id: Option<&str>,
 ) -> Value {
     let Some(map) = body.as_object() else {
@@ -217,14 +252,15 @@ fn inner_with_labels(
     };
     let mut out = serde_json::Map::new();
     for key in INNER_FIELD_ORDER {
-        if let Some(value) = map.get(*key) {
+        if *key == "labels" {
+            out.insert(
+                "labels".into(),
+                Value::Object(ordered_labels(cascade, trajectory, labels, counts)),
+            );
+        } else if let Some(value) = map.get(*key) {
             out.insert((*key).to_string(), value.clone());
         }
     }
-    out.insert(
-        "labels".into(),
-        Value::Object(ordered_labels(cascade, trajectory, labels)),
-    );
     if let Some(session_id) = session_id {
         out.insert("sessionId".into(), json!(session_id));
     }
@@ -238,31 +274,7 @@ fn inner_with_labels(
 }
 
 pub fn wrap_for_antigravity(model: &str, project_id: &str, body: &Value) -> Value {
-    let labels = AntigravityLabels {
-        step: completed_turns(body),
-        ..Default::default()
-    };
-    wrap_for_antigravity_with_labels(model, project_id, body, &labels)
-}
-
-/// Number of model turns already in the request. The client numbers the
-/// current request from this count: a fresh conversation is step 0, and
-/// `last_step_index` reports twice the step.
-pub fn completed_turns(body: &Value) -> u64 {
-    body.get("contents")
-        .and_then(Value::as_array)
-        .map(|contents| {
-            contents
-                .iter()
-                .filter(|content| {
-                    content
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .is_some_and(|role| role == "model")
-                })
-                .count() as u64
-        })
-        .unwrap_or(0)
+    wrap_for_antigravity_with_labels(model, project_id, body, &AntigravityLabels::default())
 }
 
 /// Fields of the `v1internal` wrapper in proto declaration order:
@@ -289,17 +301,18 @@ pub fn wrap_for_antigravity_with_labels(
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    // computeRequestID: {requestType}/{cascadeId}/{epoch ms}/{trajectoryId}/{step}
+    let counts = step_counts(body);
+    // computeRequestID: {requestType}/{cascadeId}/{epoch ms}/{trajectoryId}/{steps}
     let request_id = format!(
-        "{ANTIGRAVITY_REQUEST_TYPE}/{cascade}/{now_ms}/{trajectory}/{step}",
-        step = labels.step
+        "{ANTIGRAVITY_REQUEST_TYPE}/{cascade}/{now_ms}/{trajectory}/{steps}",
+        steps = counts.steps
     );
     let mut out = serde_json::Map::new();
     out.insert("project".into(), json!(project_id));
     out.insert("requestId".into(), json!(request_id));
     out.insert(
         "request".into(),
-        inner_with_labels(body, &cascade, &trajectory, labels, session_id),
+        inner_with_labels(body, &cascade, &trajectory, labels, counts, session_id),
     );
     out.insert("model".into(), json!(model));
     // CLIAuthProvider.GetUserAgentName: the wire value is the product name,
@@ -335,7 +348,6 @@ pub fn labels_for(
     };
     AntigravityLabels {
         model_enum: entry.and_then(|entry| entry.model_enum),
-        step: 0,
         last_execution_id: None,
         used_claude: uses_claude,
         used_claude_conservative: uses_claude,
@@ -354,8 +366,8 @@ pub fn apply_catalog_labels(
     let Some(request) = envelope.get("request").cloned() else {
         return envelope;
     };
-    let mut labels = labels_for(member, model, uses_claude);
-    labels.step = completed_turns(&request);
+    let labels = labels_for(member, model, uses_claude);
+    let counts = step_counts(&request);
     let session_id = request
         .get("sessionId")
         .and_then(Value::as_str)
@@ -372,20 +384,21 @@ pub fn apply_catalog_labels(
         &cascade,
         &trajectory,
         &labels,
+        counts,
         session_id.as_deref(),
     );
     if let Some(map) = envelope.as_object_mut() {
         map.insert("request".into(), rebuilt);
-        if let Some(request_id) = envelope_request_id(&cascade, &trajectory, labels.step) {
+        if let Some(request_id) = envelope_request_id(&cascade, &trajectory, counts.steps) {
             map.insert("requestId".into(), json!(request_id));
         }
     }
     envelope
 }
 
-fn envelope_request_id(cascade: &uuid::Uuid, trajectory: &uuid::Uuid, step: u64) -> Option<String> {
+fn envelope_request_id(cascade: &uuid::Uuid, trajectory: &uuid::Uuid, steps: u64) -> Option<String> {
     Some(format!(
-        "{ANTIGRAVITY_REQUEST_TYPE}/{cascade}/{}/{trajectory}/{step}",
+        "{ANTIGRAVITY_REQUEST_TYPE}/{cascade}/{}/{trajectory}/{steps}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
@@ -480,6 +493,10 @@ mod tests {
         assert_eq!(wrapped["request"]["labels"]["last_step_index"], "0");
         assert_eq!(wrapped["request"]["labels"]["used_claude"], "false");
         assert_eq!(
+            wrapped["request"]["labels"]["trajectory_source"],
+            "CORTEX_TRAJECTORY_SOURCE_CLI"
+        );
+        assert_eq!(
             wrapped["request"]["labels"]["request_id"],
             format!(
                 "{}-0",
@@ -509,7 +526,8 @@ mod tests {
             uuid::Uuid::parse_str(parts[3]).unwrap().get_version_num(),
             4
         );
-        assert_eq!(parts[4], "0");
+        // A first turn carries one step.
+        assert_eq!(parts[4], "1");
     }
 
     #[test]
@@ -536,50 +554,73 @@ mod tests {
         assert_eq!(first[3], second[3]);
         assert_ne!(first[1], first[3]);
         assert_ne!(first[1], other[1]);
-        // The step is the number of model turns already in the conversation,
-        // so a fresh conversation is 0 and the second user turn is 1.
-        assert_eq!(first[4], "0");
-        assert_eq!(second[4], "1");
+        // The suffix is the number of steps (contents) the request carries,
+        // as captured from the client: 1 for a first turn, 4 for this one.
+        assert_eq!(first[4], "1");
+        assert_eq!(second[4], "4");
     }
 
     #[test]
     fn labels_are_emitted_in_the_captured_key_order() {
-        let body = json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]});
+        let body = json!({
+            "contents": [
+                {"role": "user", "parts": [{"text": "hi"}]},
+                {"role": "model", "parts": [{"text": "ok"}]},
+                {"role": "user", "parts": [{"text": "again"}]},
+            ],
+            "systemInstruction": {"parts": [{"text": "s"}]},
+            "tools": [],
+            "generationConfig": {"maxOutputTokens": 1},
+            "sessionId": "4330433453664238289",
+        });
         let labels = AntigravityLabels {
             model_enum: Some("MODEL_PLACEHOLDER_M419".into()),
-            step: 1,
             last_execution_id: Some("exec-1".into()),
             used_claude: true,
             used_claude_conservative: true,
             used_non_gemini_model: true,
         };
         let wrapped = wrap_for_antigravity_with_labels("m", "p", &body, &labels);
-        let request = wrapped["request"].to_string();
-        // The captured client order, verbatim from the conversation records.
-        // `last_execution_id` is not in the base set; it is emitted beside the
-        // other step bookkeeping once a cascade has a prior execution.
-        let expected = [
-            "cascade_id",
-            "root_cascade_id",
-            "model_enum",
-            "used_claude",
-            "used_non_gemini_model",
-            "last_step_index",
-            "last_execution_id",
-            "used_claude_conservative",
-            "trajectory_id",
-            "request_id",
-        ];
-        let mut last = 0usize;
-        for key in expected {
-            let at = request
-                .find(&format!("\"{key}\""))
-                .unwrap_or_else(|| panic!("missing {key} in {request}"));
-            assert!(at > last, "{key} out of order in {request}");
-            last = at;
-        }
-        assert!(request.contains("\"last_step_index\":\"2\""), "{request}");
-        assert!(request.contains("\"request_id\":\""), "{request}");
+        // The client sorts the label keys.
+        let keys: Vec<&str> = wrapped["request"]["labels"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "cascade_id",
+                "last_execution_id",
+                "last_step_index",
+                "model_enum",
+                "request_id",
+                "root_cascade_id",
+                "trajectory_id",
+                "trajectory_source",
+                "used_claude",
+                "used_claude_conservative",
+                "used_non_gemini_model",
+            ]
+        );
+        // `labels` sits in its declared proto slot, between `tools` and
+        // `generationConfig`, with `sessionId` last.
+        let inner: Vec<&str> = wrapped["request"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            inner,
+            ["contents", "systemInstruction", "tools", "labels", "generationConfig", "sessionId"]
+        );
+        let labels = &wrapped["request"]["labels"];
+        assert_eq!(labels["last_step_index"], "2");
+        let trajectory = labels["trajectory_id"].as_str().unwrap();
+        assert_eq!(labels["request_id"], format!("{trajectory}-1"));
+        assert!(wrapped["requestId"].as_str().unwrap().ends_with("/3"));
     }
 
     #[test]
@@ -588,9 +629,9 @@ mod tests {
         // an integer makes the upstream proto parser reject the whole request
         // with `Invalid value at 'request.labels[N].value' (TYPE_STRING)`,
         // which fails every call rather than one field.
-        let body = json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]});
+        let user = json!({"role": "user", "parts": [{"text": "hi"}]});
+        let body = json!({"contents": [user.clone(), user.clone(), user.clone(), user]});
         let labels = AntigravityLabels {
-            step: 3,
             used_claude: true,
             used_non_gemini_model: false,
             used_claude_conservative: false,
@@ -609,7 +650,7 @@ mod tests {
         }
         assert_eq!(map["used_claude"], "true");
         assert_eq!(map["used_claude_conservative"], "false");
-        assert_eq!(map["last_step_index"], "6");
+        assert_eq!(map["last_step_index"], "3");
     }
 
     #[test]

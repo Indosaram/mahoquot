@@ -103,6 +103,87 @@ impl RefreshError {
             _ => false,
         }
     }
+
+    /// The IdP's structured OAuth reason (`error`, plus `error_description`)
+    /// for a status failure, e.g. `invalid_grant: Refresh token expired`.
+    ///
+    /// This tells an expired grant from a revoked one, which the bare status
+    /// cannot. It is a separate projection rather than part of `Display`
+    /// because only these two named fields are read: the rest of the body
+    /// (where an IdP or proxy may echo tokens) is never touched, and the
+    /// values themselves are sanitized and token-shaped runs masked.
+    pub fn oauth_reason(&self) -> Option<String> {
+        let RefreshError::Status { body, .. } = self else {
+            return None;
+        };
+        let value = serde_json::from_str::<Value>(body).ok()?;
+        let error = value.get("error");
+        let code = error
+            .and_then(|error| {
+                error
+                    .as_str()
+                    .or_else(|| error.get("code").and_then(Value::as_str))
+                    .or_else(|| error.get("type").and_then(Value::as_str))
+            })
+            .or_else(|| value.get("error_code").and_then(Value::as_str))
+            .map(sanitize_reason_text)
+            .filter(|code| !code.is_empty());
+        let description = value
+            .get("error_description")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                error
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+            })
+            .map(sanitize_reason_text)
+            .filter(|description| !description.is_empty());
+        match (code, description) {
+            (Some(code), Some(description)) => Some(format!("{code}: {description}")),
+            (Some(code), None) => Some(code),
+            (None, Some(description)) => Some(description),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Keeps an IdP reason string loggable: printable characters only, any
+/// token-shaped run (20+ credential characters) masked, and a length cap.
+fn sanitize_reason_text(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    const TOKEN_RUN: usize = 20;
+    let is_token_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '=' | '+' | '/');
+    let printable: Vec<char> = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < printable.len() {
+        if is_token_char(printable[i]) {
+            let start = i;
+            while i < printable.len() && is_token_char(printable[i]) {
+                i += 1;
+            }
+            if i - start >= TOKEN_RUN {
+                out.push_str("[redacted]");
+            } else {
+                out.extend(&printable[start..i]);
+            }
+        } else {
+            out.push(printable[i]);
+            i += 1;
+        }
+    }
+    let trimmed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.chars().count() > MAX_CHARS {
+        let mut capped: String = trimmed.chars().take(MAX_CHARS).collect();
+        capped.push('…');
+        capped
+    } else {
+        trimmed
+    }
 }
 
 pub async fn execute_refresh(
@@ -667,5 +748,67 @@ mod tests {
             "body leaked: {rendered}"
         );
         assert!(!format!("{error:?}").contains("SECRET"), "debug leaked");
+    }
+
+    #[test]
+    fn the_oauth_reason_names_why_a_grant_was_refused() {
+        let expired = RefreshError::Status {
+            code: 400,
+            body: r#"{"error":"invalid_grant","error_description":"Refresh token expired"}"#
+                .to_string(),
+        };
+        assert_eq!(
+            expired.oauth_reason().as_deref(),
+            Some("invalid_grant: Refresh token expired")
+        );
+
+        let nested = RefreshError::Status {
+            code: 400,
+            body: r#"{"error":{"type":"invalid_grant","message":"Refresh token revoked"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            nested.oauth_reason().as_deref(),
+            Some("invalid_grant: Refresh token revoked")
+        );
+
+        let bare = RefreshError::Status {
+            code: 400,
+            body: r#"{"error":"invalid_grant"}"#.to_string(),
+        };
+        assert_eq!(bare.oauth_reason().as_deref(), Some("invalid_grant"));
+    }
+
+    #[test]
+    fn the_oauth_reason_never_carries_the_rest_of_the_body_or_a_token() {
+        let echoing = RefreshError::Status {
+            code: 400,
+            body: concat!(
+                r#"{"error":"invalid_grant","#,
+                r#""error_description":"token sk-ant-ort01-AAAAAAAAAAAAAAAAAAAAAAAA is expired","#,
+                r#""echo":"refresh_token=SECRET-RT"}"#
+            )
+            .to_string(),
+        };
+        let reason = echoing.oauth_reason().unwrap();
+        assert!(!reason.contains("SECRET"), "{reason}");
+        assert!(!reason.contains("AAAAAAAAAAAA"), "{reason}");
+        assert!(reason.contains("[redacted]"), "{reason}");
+
+        let html = RefreshError::Status {
+            code: 400,
+            body: "<html>invalid_grant</html>".to_string(),
+        };
+        assert_eq!(html.oauth_reason(), None);
+        assert_eq!(
+            RefreshError::Io(std::io::Error::other("reset")).oauth_reason(),
+            None
+        );
+
+        let long = RefreshError::Status {
+            code: 400,
+            body: format!(r#"{{"error_description":"{}"}}"#, "word ".repeat(100)),
+        };
+        assert!(long.oauth_reason().unwrap().chars().count() <= 161);
     }
 }

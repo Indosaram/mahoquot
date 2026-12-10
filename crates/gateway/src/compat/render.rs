@@ -206,6 +206,7 @@ impl GeminiChunkRenderer {
                 Vec::new()
             }
             CodexEvent::ContentFilterReached => Vec::new(),
+            CodexEvent::UpstreamStop { .. } => Vec::new(),
             CodexEvent::OutputLimitReached => {
                 self.output_limit_reached = true;
                 Vec::new()
@@ -267,6 +268,8 @@ pub struct ChunkRenderer {
     saw_tool_call: bool,
     output_limit_reached: bool,
     content_filter_reached: bool,
+    /// The provider's own terminal stop reason, when it named one.
+    upstream_stop: Option<String>,
     terminated: bool,
     tool_slots: Vec<u64>,
 }
@@ -282,6 +285,7 @@ impl ChunkRenderer {
             saw_tool_call: false,
             output_limit_reached: false,
             content_filter_reached: false,
+            upstream_stop: None,
             terminated: false,
             tool_slots: Vec::new(),
         }
@@ -368,7 +372,18 @@ impl ChunkRenderer {
                 self.role_prelude(&mut out);
                 out.push(self.chunk(json!({"reasoning_content": text}), None));
             }
-            CodexEvent::ReasoningSignature(_) => {}
+            // Claude 5 classifiers read a prior turn without its signed thinking
+            // as reasoning dumped into text (`reasoning_extraction` refusal), so
+            // the signature must survive the client round-trip. It rides the
+            // OpenRouter-style `reasoning_details` field, which chat clients
+            // already replay verbatim on the next request.
+            CodexEvent::ReasoningSignature(signature) => {
+                self.role_prelude(&mut out);
+                out.push(self.chunk(
+                    json!({"reasoning_details": [signed_reasoning_detail(&signature)]}),
+                    None,
+                ));
+            }
             // Redaction is a state marker with no chat.completion delta shape.
             CodexEvent::ReasoningRedacted | CodexEvent::KiroRedactedReasoning(_) => {}
             CodexEvent::ToolCallBegin {
@@ -405,16 +420,15 @@ impl ChunkRenderer {
             }
             CodexEvent::OutputLimitReached => self.output_limit_reached = true,
             CodexEvent::ContentFilterReached => self.content_filter_reached = true,
+            CodexEvent::UpstreamStop { reason, .. } => self.upstream_stop = Some(reason),
             CodexEvent::Completed { usage } => {
                 self.role_prelude(&mut out);
-                let reason = if self.content_filter_reached {
-                    "content_filter"
-                } else if self.output_limit_reached {
-                    "length"
-                } else if self.saw_tool_call {
-                    "tool_calls"
-                } else {
-                    "stop"
+                let reason = match self.upstream_stop.as_deref() {
+                    Some(upstream) => super::claude::openai_finish_for_upstream(upstream),
+                    None if self.content_filter_reached => "content_filter",
+                    None if self.output_limit_reached => "length",
+                    None if self.saw_tool_call => "tool_calls",
+                    None => "stop",
                 };
                 out.push(self.chunk(json!({}), Some(reason)));
                 if self.include_usage {
@@ -452,6 +466,18 @@ impl ChunkRenderer {
     }
 }
 
+/// One `reasoning_details` entry carrying an upstream thinking signature; the
+/// text stays empty because the reasoning itself streams as `reasoning_content`.
+pub(crate) fn signed_reasoning_detail(signature: &str) -> Value {
+    json!({
+        "type": "reasoning.text",
+        "text": "",
+        "signature": signature,
+        "format": "anthropic-claude-v1",
+        "index": 0,
+    })
+}
+
 #[derive(Default)]
 struct ToolAccumulator {
     output_index: u64,
@@ -473,6 +499,8 @@ pub struct Aggregator {
     failure: Option<String>,
     output_limit_reached: bool,
     content_filter_reached: bool,
+    /// The provider's own terminal stop reason, when it named one.
+    upstream_stop: Option<String>,
     /// Set when the caller has a signature source, so the Gemini-shaped reply
     /// can put `thoughtSignature` back on the calls that arrived with one.
     replay: Option<super::signature_ledger::ReplayScope>,
@@ -493,6 +521,7 @@ impl Aggregator {
             failure: None,
             output_limit_reached: false,
             content_filter_reached: false,
+            upstream_stop: None,
             replay: None,
         }
     }
@@ -541,6 +570,7 @@ impl Aggregator {
             CodexEvent::Completed { usage } => self.usage = usage,
             CodexEvent::OutputLimitReached => self.output_limit_reached = true,
             CodexEvent::ContentFilterReached => self.content_filter_reached = true,
+            CodexEvent::UpstreamStop { reason, .. } => self.upstream_stop = Some(reason),
             CodexEvent::Failed { message } => self.failure = Some(message),
         }
     }
@@ -557,7 +587,12 @@ impl Aggregator {
             "object": "text_completion",
             "created": self.created,
             "model": self.model,
-            "choices": [{"index": 0, "text": self.text, "finish_reason": if self.content_filter_reached { "content_filter" } else if self.output_limit_reached { "length" } else { "stop" }}],
+            "choices": [{"index": 0, "text": self.text, "finish_reason": match self.upstream_stop.as_deref() {
+                Some(upstream) => super::claude::openai_finish_for_upstream(upstream),
+                None if self.content_filter_reached => "content_filter",
+                None if self.output_limit_reached => "length",
+                None => "stop",
+            }}],
         });
         if let Some(usage) = self.usage.as_ref() {
             payload["usage"] = usage_value(usage);
@@ -642,6 +677,9 @@ impl Aggregator {
         if !self.reasoning.is_empty() {
             message["reasoning_content"] = json!(self.reasoning);
         }
+        if let Some(signature) = self.reasoning_signature.as_deref() {
+            message["reasoning_details"] = json!([signed_reasoning_detail(signature)]);
+        }
         if !self.text.is_empty() {
             message["content"] = Value::String(self.text);
         }
@@ -659,14 +697,12 @@ impl Aggregator {
                     .collect(),
             );
         }
-        let finish_reason = if self.content_filter_reached {
-            "content_filter"
-        } else if self.output_limit_reached {
-            "length"
-        } else if self.tools.is_empty() {
-            "stop"
-        } else {
-            "tool_calls"
+        let finish_reason = match self.upstream_stop.as_deref() {
+            Some(upstream) => super::claude::openai_finish_for_upstream(upstream),
+            None if self.content_filter_reached => "content_filter",
+            None if self.output_limit_reached => "length",
+            None if self.tools.is_empty() => "stop",
+            None => "tool_calls",
         };
 
         let mut payload = json!({
@@ -686,6 +722,19 @@ impl Aggregator {
 #[cfg(test)]
 mod openai_stream_tests {
     use super::*;
+
+    #[test]
+    fn reasoning_signature_survives_the_chat_round_trip() {
+        let mut r = ChunkRenderer::new("claude-opus-5-5".into(), 0, false);
+        let frames = r.render(CodexEvent::ReasoningSignature("SIG".into()));
+        let text = String::from_utf8(frames.concat()).unwrap();
+        assert!(text.contains(r#""reasoning_details":[{"#), "{text}");
+        assert!(text.contains(r#""signature":"SIG""#), "{text}");
+        let mut agg = Aggregator::new("claude-opus-5-5".into(), 1);
+        agg.push(CodexEvent::ReasoningSignature("SIG".into()));
+        let message = &agg.into_completion()["choices"][0]["message"];
+        assert_eq!(message["reasoning_details"][0]["signature"], "SIG");
+    }
 
     #[test]
     fn cache_presence_render_omits_missing_but_retains_zero_and_positive() {

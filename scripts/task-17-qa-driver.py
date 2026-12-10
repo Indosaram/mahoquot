@@ -37,37 +37,29 @@ GATEWAY_PORT = 18880
 MOCK_UPSTREAM_PORT = 18881
 MOCK_CATALOG_PORT = 18882
 
-PROXY_ROOT = Path(__file__).resolve().parents[1]
-GATEWAY_BIN = PROXY_ROOT / "target" / "debug" / "mahoquot-gateway"
-BASE_CATALOG_PATH = PROXY_ROOT / "crates" / "registry" / "catalog" / "models-v1.json"
-TEST_KEY_PATH = PROXY_ROOT / "tests" / "fixtures" / "test-ed25519.key"
-TEST_PUB_PATH = PROXY_ROOT / "tests" / "fixtures" / "test-ed25519.pub"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GATEWAY_BIN = REPO_ROOT / "target" / "debug" / "mahoquot-gateway"
+BASE_CATALOG_PATH = REPO_ROOT / "crates" / "registry" / "catalog" / "models-v1.json"
+TEST_KEY_PATH = REPO_ROOT / "tests" / "fixtures" / "test-ed25519.key"
+TEST_PUB_PATH = REPO_ROOT / "tests" / "fixtures" / "test-ed25519.pub"
 
-def parse_roots():
+def parse_root():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--desktop-root", type=Path,
-                        default=Path(os.environ.get("MAHOQUOT_DESKTOP_DIR",
-                                                    PROXY_ROOT.parent / "mahoquot")))
     parser.add_argument("--dry-run", action="store_true",
                         help="Print resolved paths as JSON without executing or writing evidence")
     args = parser.parse_args()
-    desktop_root = args.desktop_root.expanduser().resolve()
-    for label, root, member, name in (
-        ("proxy", PROXY_ROOT, "crates/gateway", "mahoquot-gateway"),
-        ("desktop", desktop_root, "crates/monitor-ui", "mahoquot-monitor-ui"),
-    ):
-        try:
-            with (root / "Cargo.toml").open("rb") as manifest:
-                workspace = tomllib.load(manifest)
-            with (root / member / "Cargo.toml").open("rb") as manifest:
-                package = tomllib.load(manifest)
-            valid = (member in workspace.get("workspace", {}).get("members", [])
-                     and package.get("package", {}).get("name") == name)
-        except (OSError, ValueError) as exc:
-            parser.error(f"invalid {label} workspace at {root}: {exc}")
-        if not valid:
-            parser.error(f"invalid {label} workspace at {root}: expected {name}")
-    return args, desktop_root
+    try:
+        with (REPO_ROOT / "Cargo.toml").open("rb") as manifest:
+            workspace = tomllib.load(manifest)
+        with (REPO_ROOT / "crates/monitor-ui/Cargo.toml").open("rb") as manifest:
+            package = tomllib.load(manifest)
+        valid = ("crates/monitor-ui" in workspace.get("workspace", {}).get("members", [])
+                 and package.get("package", {}).get("name") == "mahoquot-monitor-ui")
+    except (OSError, ValueError) as exc:
+        parser.error(f"invalid workspace at {REPO_ROOT}: {exc}")
+    if not valid:
+        parser.error(f"invalid workspace at {REPO_ROOT}: expected mahoquot-monitor-ui")
+    return args
 
 
 outbound_requests = []
@@ -181,7 +173,7 @@ def sign_catalog(cat_dict, work_dir, key_id="test-ed25519-v1"):
         "--output", str(out_payload),
         "--signature", str(out_sig),
     ]
-    res = subprocess.run(cmd, cwd=PROXY_ROOT, capture_output=True, text=True)
+    res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"Failed to sign catalog: {res.stderr}")
 
@@ -216,21 +208,19 @@ def format_http_exchange(method, url, headers=None, body=None, response_text="")
     return "\n".join(lines)
 
 def main():
-    args, QUOTIO_ROOT = parse_roots()
+    args = parse_root()
     plan = {
-        "proxy_root": str(PROXY_ROOT),
-        "desktop_root": str(QUOTIO_ROOT),
+        "root": str(REPO_ROOT),
         "gateway_bin": str(GATEWAY_BIN),
         "base_catalog": str(BASE_CATALOG_PATH),
         "test_key": str(TEST_KEY_PATH),
         "test_pub": str(TEST_PUB_PATH),
-        "evidence": [str(root / ".omo/evidence/model-registry/task-17-live-surface.http")
-                     for root in (PROXY_ROOT, QUOTIO_ROOT)],
+        "evidence": [str(REPO_ROOT / ".omo/evidence/model-registry/task-17-live-surface.http")],
     }
     if args.dry_run:
         print(json.dumps(plan))
         return
-    print(f"Proxy root: {PROXY_ROOT}\nDesktop root: {QUOTIO_ROOT}")
+    print(f"Repository root: {REPO_ROOT}")
     print("=== Step 1: Check --help on compiled binary ===")
     help_res = subprocess.run([str(GATEWAY_BIN), "--help"], capture_output=True, text=True)
     assert help_res.returncode == 0, f"--help failed: {help_res.stderr}"
@@ -628,20 +618,15 @@ def main():
         # 12. Save full HTTP exchange transcript
         full_transcript = "\n\n---\n\n".join(http_transcripts) + "\n"
 
-        proxy_evidence_dir = PROXY_ROOT / ".omo" / "evidence" / "model-registry"
-        quotio_evidence_dir = QUOTIO_ROOT / ".omo" / "evidence" / "model-registry"
-        proxy_evidence_dir.mkdir(parents=True, exist_ok=True)
-        quotio_evidence_dir.mkdir(parents=True, exist_ok=True)
+        evidence_dir = REPO_ROOT / ".omo" / "evidence" / "model-registry"
+        evidence_dir.mkdir(parents=True, exist_ok=True)
 
-        proxy_http_file = proxy_evidence_dir / "task-17-live-surface.http"
-        quotio_http_file = quotio_evidence_dir / "task-17-live-surface.http"
+        http_file = evidence_dir / "task-17-live-surface.http"
 
-        with open(proxy_http_file, "w") as f:
-            f.write(full_transcript)
-        with open(quotio_http_file, "w") as f:
+        with open(http_file, "w") as f:
             f.write(full_transcript)
 
-        print(f"  Wrote HTTP transcripts to:\n    {proxy_http_file}\n    {quotio_http_file}")
+        print(f"  Wrote HTTP transcript to:\n    {http_file}")
 
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)

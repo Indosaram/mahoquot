@@ -930,6 +930,8 @@ pub struct ResponsesStreamRenderer {
     terminated: bool,
     output_limit_reached: bool,
     content_filter_reached: bool,
+    /// The provider's own terminal stop reason, when it named one.
+    upstream_stop: Option<String>,
     failure: Option<String>,
     usage: Option<Usage>,
     text_accumulator: String,
@@ -986,6 +988,7 @@ impl ResponsesStreamRenderer {
             terminated: false,
             output_limit_reached: false,
             content_filter_reached: false,
+            upstream_stop: None,
             failure: None,
             usage: None,
             text_accumulator: String::new(),
@@ -1323,6 +1326,9 @@ impl ResponsesStreamRenderer {
             }
             CodexEvent::OutputLimitReached => {
                 self.output_limit_reached = true;
+            }
+            CodexEvent::UpstreamStop { reason, .. } => {
+                self.upstream_stop = Some(reason);
             }
             CodexEvent::Completed { usage } => {
                 self.ensure_created_frame(&mut out);

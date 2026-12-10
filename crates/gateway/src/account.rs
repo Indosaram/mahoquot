@@ -1246,6 +1246,7 @@ impl ProviderAccount {
 async fn google_ai_ultra_tokens(
     client: &reqwest::Client,
     credential: &serde_json::Value,
+    auth_dir: &Path,
 ) -> Result<(mahoquot_providers::refresh::Tokens, Option<String>), RefreshError> {
     use mahoquot_providers::google_ai_ultra::{self, DpopKey, GoogleAiUltraClient, RefreshFailure};
 
@@ -1261,8 +1262,9 @@ async fn google_ai_ultra_tokens(
             "the Google AI Ultra credential has no refresh token; sign in again".to_string(),
         ));
     }
-    let oauth = GoogleAiUltraClient::resolve(field("client_id"), field("client_secret"))
-        .map_err(RefreshError::Parse)?;
+    let oauth =
+        GoogleAiUltraClient::resolve_in(Some(auth_dir), field("client_id"), field("client_secret"))
+            .map_err(RefreshError::Parse)?;
     let dpop_key: DpopKey = credential
         .get("dpop_key")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
@@ -3138,7 +3140,19 @@ impl AccountMember {
         } else if self.kind() == ProviderKind::Generic
             && self.provider_name() == mahoquot_providers::google_ai_ultra::PROVIDER
         {
-            google_ai_ultra_tokens(client, &expected).await?
+            // The sign-in and the refresh must resolve the same client, so the
+            // credential directory the operator registered it in is read here
+            // rather than only from the environment.
+            let auth_dir = settings
+                .as_ref()
+                .map(|settings| PathBuf::from(&settings.current().auth_dir))
+                .unwrap_or_else(|| {
+                    self.file_path
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .to_path_buf()
+                });
+            google_ai_ultra_tokens(client, &expected, &auth_dir).await?
         } else {
             match execute_refresh_spec(client, url, &spec).await {
                 Ok(tokens) => (tokens, None),
@@ -4679,9 +4693,13 @@ fn list_all_auth_files(auth_dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".json") && n != ACCOUNT_ORDER_FILE)
+            // The registered OAuth client lives in this directory but is not an
+            // account, so the pool must never try to load it as one.
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.ends_with(".json")
+                    && n != ACCOUNT_ORDER_FILE
+                    && n != mahoquot_providers::google_ai_ultra::CLIENT_FILE
+            })
         })
         .collect();
 

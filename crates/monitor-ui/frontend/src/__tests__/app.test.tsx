@@ -89,7 +89,10 @@ const spendBankedReset = async (label: string) => {
 };
 
 describe("operations console", () => {
-  it("reauthenticates the selected Antigravity credential instead of adding an account", async () => {
+  const reauthenticateFrom = async (
+    runtimeProvider: string,
+    file: Record<string, unknown>,
+  ): Promise<string[]> => {
     const calls: string[] = [];
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     vi.stubGlobal(
@@ -104,7 +107,7 @@ describe("operations console", () => {
               accounts: [
                 {
                   id: "verify@example.test",
-                  provider: "antigravity",
+                  provider: runtimeProvider,
                   health: { status: "auth_failed" },
                   ok: 0,
                   fails: 1,
@@ -122,20 +125,18 @@ describe("operations console", () => {
             JSON.stringify({
               files: [
                 {
-                  name: "antigravity-original.json",
                   email: "verify@example.test",
-                  type: "antigravity",
                   size: 100,
                   auth_index: "0",
-                  path: "/fixture/antigravity-original.json",
                   disabled: false,
                   unavailable: false,
                   runtime_only: false,
+                  ...file,
                 },
               ],
             }),
           );
-        if (url.includes("antigravity-auth-url"))
+        if (url.includes("-auth-url"))
           return new Response(
             JSON.stringify({
               url: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -155,12 +156,36 @@ describe("operations console", () => {
     await act(async () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: /re-authenticate/i }));
     });
+    open.mockRestore();
+    return calls;
+  };
+
+  it("reauthenticates the selected Antigravity credential instead of adding an account", async () => {
+    const calls = await reauthenticateFrom("antigravity", {
+      name: "antigravity-original.json",
+      type: "antigravity",
+      path: "/fixture/antigravity-original.json",
+    });
     expect(
       calls.some((url) =>
         url.endsWith("antigravity-auth-url?credential_name=antigravity-original.json"),
       ),
     ).toBe(true);
-    open.mockRestore();
+    expect(calls.some((url) => url.includes("google-ai-ultra-auth-url"))).toBe(false);
+  });
+
+  it("reauthenticates the selected Hermes / pi OAuth credential through its own route", async () => {
+    const calls = await reauthenticateFrom("google-ai-ultra", {
+      name: "google-ai-ultra-original.json",
+      type: "generic",
+      provider: "google-ai-ultra",
+      path: "/fixture/google-ai-ultra-original.json",
+    });
+    expect(
+      calls.some((url) =>
+        url.endsWith("google-ai-ultra-auth-url?credential_name=google-ai-ultra-original.json"),
+      ),
+    ).toBe(true);
   });
 
   it("R10 falls back when the stored provider no longer exists", async () => {

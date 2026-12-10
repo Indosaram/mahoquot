@@ -128,6 +128,7 @@ pub async fn refresh_expiring(
                             account = %member.id,
                             provider = ?member.kind(),
                             error = %error,
+                            reason = error.oauth_reason().as_deref().unwrap_or("-"),
                             "pre-expiry refresh rejected by the identity provider"
                         );
                     } else {

@@ -182,12 +182,11 @@ async fn onboard_antigravity_project(
             .header("accept", "*/*")
             .header("content-type", "application/json")
             .header("user-agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+            // The client's onboardUser body, as captured from agy 1.5.28.
             .json(&json!({
-                "tier_id": "free-tier",
+                "tierId": "free-tier",
                 "metadata": {
-                    "ide_type": "ANTIGRAVITY",
-                    "ide_name": "antigravity",
-                    "ide_version": "2.5.5"
+                    "ideType": "ANTIGRAVITY"
                 }
             }))
             .send()
@@ -3184,7 +3183,9 @@ async fn google_ai_ultra_auth_url_handler(
     State(app_state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let client = match mahoquot_providers::google_ai_ultra::GoogleAiUltraClient::resolve(
+    let auth_dir = std::path::PathBuf::from(app_state.settings.current().auth_dir.clone());
+    let client = match mahoquot_providers::google_ai_ultra::GoogleAiUltraClient::resolve_in(
+        Some(&auth_dir),
         params
             .get("client_id")
             .map(String::as_str)
@@ -3348,7 +3349,7 @@ async fn exchange_google_ai_ultra_code(
     let email = signed_in
         .id_token
         .as_deref()
-        .and_then(|token| decode_jwt_claims(token))
+        .and_then(decode_jwt_claims)
         .and_then(|claims| {
             claims
                 .get("email")
@@ -3556,6 +3557,52 @@ mod tests {
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         assert!(url.contains(".apps.googleusercontent.com"), "{url}");
         assert!(url.contains("generative-language.peruserquota"), "{url}");
+    }
+
+    #[tokio::test]
+    async fn the_google_ai_ultra_sign_in_route_honours_the_registered_client_file() {
+        use tower::ServiceExt;
+
+        // The operator registers the client in the auth directory, which is the
+        // only channel available to a sign-in the desktop app starts with no
+        // shell to export into.
+        let fixture = ReviewFixture::new();
+        std::fs::write(
+            fixture
+                .root
+                .join(mahoquot_providers::google_ai_ultra::CLIENT_FILE),
+            serde_json::to_vec(&json!({
+                "client_id": "registered-client.apps.googleusercontent.com",
+                "client_secret": "registered-secret",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let response = oauth_routes()
+            .with_state(fixture.state.clone())
+            .oneshot(
+                axum::http::Request::get("/google-ai-ultra-auth-url")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 16384)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        if let Some(state) = body["state"].as_str() {
+            SESSIONS.write().unwrap().remove(state);
+        }
+        let url = body["url"].as_str().expect("url");
+        assert!(
+            url.contains("client_id=registered-client.apps.googleusercontent.com"),
+            "the registered client must reach the consent url: {url}"
+        );
     }
 
     #[test]

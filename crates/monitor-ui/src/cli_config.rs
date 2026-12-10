@@ -1642,7 +1642,10 @@ mod tests {
             .unwrap();
         assert_eq!(result.outcome, CliAgentActionOutcome::Applied);
         let config: JsonValue = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
-        assert_eq!(config["providers"]["mahoquot"]["models"], serde_json::json!([]));
+        assert_eq!(
+            config["providers"]["mahoquot"]["models"],
+            serde_json::json!([])
+        );
     }
 
     #[test]
@@ -1688,8 +1691,12 @@ mod tests {
             }}}}),
         ] {
             let generated = generate_omo(
-                &serde_json::to_vec(&existing).unwrap(), gateway, TEST_TOKEN, &[],
-            ).unwrap();
+                &serde_json::to_vec(&existing).unwrap(),
+                gateway,
+                TEST_TOKEN,
+                &[],
+            )
+            .unwrap();
             let config: JsonValue = serde_json::from_slice(&generated).unwrap();
             assert_eq!(
                 config["providers"]["mahoquot"].get("compat"),

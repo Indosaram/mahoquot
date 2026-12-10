@@ -4320,6 +4320,49 @@ fn persist_banned_disable(state: &AppState, member: &AccountMember) {
     );
 }
 
+/// Rewrites a dash level suffix in the request body's `model` into the
+/// parenthesised suffix the translator understands, leaving every other field
+/// byte-identical.
+///
+/// Clients name level variants either way; only the parenthesised form carries
+/// the level into upstream translation, so normalising here keeps routing and
+/// thinking resolution in agreement. A name the registry already owns is left
+/// alone: `gemini-4-hydrogen-high` is a model, not a level variant.
+fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
+    };
+    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
+        return body;
+    };
+    let Some((prefix, level)) = split_dash_level(model) else {
+        return body;
+    };
+    let (Ok(full_id), Ok(base_id)) = (
+        mahoquot_registry::ModelId::new(model),
+        mahoquot_registry::ModelId::new(prefix),
+    ) else {
+        return body;
+    };
+    if pool.registry.models().contains_key(&full_id)
+        || !pool.registry.models().contains_key(&base_id)
+    {
+        return body;
+    }
+    value["model"] = serde_json::Value::String(format!("{prefix}({level})"));
+    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+}
+
+/// The model name and level behind a dash level suffix, or `None` when the name
+/// carries no level.
+fn split_dash_level(model: &str) -> Option<(&str, &'static str)> {
+    DASH_LEVELS.iter().find_map(|suffix| {
+        let base = model.strip_suffix(suffix)?;
+        let base = base.strip_suffix(')').is_none().then_some(base)?;
+        (!base.is_empty()).then(|| (base, suffix.trim_start_matches('-')))
+    })
+}
+
 fn build_plan(
     mode: RelayMode,
     req_path: &str,
@@ -4580,6 +4623,25 @@ pub fn parse_model_prefix(model: &str) -> (Option<ModelPrefix>, &str) {
     }
 }
 
+/// Thinking levels a client may append with a dash instead of the parenthesised
+/// suffix the translator understands, longest first so `-extra-low` wins over
+/// `-low`.
+const DASH_LEVELS: [&str; 5] = ["-extra-low", "-xhigh", "-medium", "-high", "-low"];
+
+/// The registered model behind a dash level suffix, or `None` when the name is
+/// not a level variant.
+///
+/// The registry wins: models that genuinely end in a level word
+/// (`gemini-4-hydrogen-high`) are already registered under that exact id and
+/// never reach here, so only real level variants are rewritten.
+fn dash_level_base<'a>(pool: &crate::state::PoolSnapshot, model: &'a str) -> Option<&'a str> {
+    DASH_LEVELS.iter().find_map(|suffix| {
+        let base = model.strip_suffix(suffix)?;
+        let id = mahoquot_registry::ModelId::new(base).ok()?;
+        pool.registry.models().contains_key(&id).then_some(base)
+    })
+}
+
 pub(crate) fn resolve_model(
     pool: &crate::state::PoolSnapshot,
     requested_model: &str,
@@ -4591,6 +4653,8 @@ pub(crate) fn resolve_model(
     }
     let resolved_model_id = if pool.registry.models().contains_key(&base_id) {
         base_model
+    } else if let Some(base) = dash_level_base(pool, base_model) {
+        base
     } else if base_model.starts_with("claude-") {
         let mut dated_models = pool.registry.models().keys().filter(|id| {
             id.as_str()
@@ -6957,6 +7021,8 @@ pub async fn handle_relay(
     let created = now_ms / 1000;
 
     let prompt_cache_key = prompt_cache_key_for(headers, body_bytes.as_ref());
+    let pool = state.pool.load_full();
+    let body_bytes = normalize_dash_level_model(body_bytes, &pool);
     let mut plan = match build_plan(mode, req_path, body_bytes, prompt_cache_key.as_deref()) {
         Ok(plan) => plan,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -9460,6 +9526,7 @@ mod routing_tests {
                     gemini_tool_names: None,
                 },
                 &Bytes::new(),
+                false,
             )
             .await;
             assert!(result.is_err());
@@ -9648,14 +9715,7 @@ mod routing_tests {
             rand::random::<u64>()
         ));
         std::fs::create_dir_all(&auth_dir).expect("create auth dir");
-        for kind in [
-            "codex",
-            "antigravity",
-            "claude",
-            "cursor",
-            "kiro",
-            "vertex",
-        ] {
+        for kind in ["codex", "antigravity", "claude", "cursor", "kiro", "vertex"] {
             std::fs::write(auth_dir.join(format!("{kind}-test.json")), credential(kind))
                 .expect("write credential");
         }
@@ -9986,6 +10046,77 @@ mod routing_tests {
 
         // Then: shorthand matching must not override the configured target.
         assert_eq!(route.canonical_model, "claude-3-7-sonnet-20250219");
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn dash_level_models_route_to_the_registered_base() {
+        let (state, auth_dir) = six_provider_state();
+        let base = resolve_route(&state.pool.load_full(), Some("claude-opus-5"), None)
+            .unwrap()
+            .unwrap();
+
+        for level in ["low", "medium", "high"] {
+            let model = format!("claude-opus-5-{level}");
+            let route = resolve_route(&state.pool.load_full(), Some(&model), None)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{model} must resolve"));
+            assert_eq!(
+                route.canonical_model, base.canonical_model,
+                "{model} must route as its base model"
+            );
+        }
+
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn a_dash_suffix_stays_part_of_a_registered_model_name() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+
+        for registered in pool.registry.models().keys() {
+            let name = registered.as_str();
+            let Some((prefix, level)) = split_dash_level(name) else {
+                continue;
+            };
+            let route = resolve_route(&pool, Some(name), None).unwrap().unwrap();
+            assert_eq!(
+                route.canonical_model, name,
+                "{name} is registered and must not be split into {prefix}({level})"
+            );
+        }
+
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
+    fn a_dash_level_becomes_the_parenthesised_thinking_suffix() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+
+        let body = Bytes::from(r#"{"model":"claude-opus-5-high","messages":[]}"#);
+        let body = normalize_dash_level_model(body, &pool);
+        let plan = build_plan(RelayMode::OpenAiCompat, "/v1/chat/completions", body, None).unwrap();
+        let translated = compat::openai_to_codex_with_cache_key(&plan.original_body, None).unwrap();
+        assert_eq!(translated.model, "claude-opus-5");
+        let sent: serde_json::Value = serde_json::from_slice(&translated.body).unwrap();
+        assert_eq!(
+            sent["reasoning"]["effort"].as_str(),
+            Some("high"),
+            "the dash level must reach upstream as a thinking level"
+        );
+
+        for registered in ["gemini-4-hydrogen-high", "claude-opus-5"] {
+            let body = Bytes::from(format!(r#"{{"model":"{registered}","messages":[]}}"#));
+            let body = normalize_dash_level_model(body, &pool);
+            assert_eq!(
+                body.as_ref(),
+                format!(r#"{{"model":"{registered}","messages":[]}}"#).as_bytes(),
+                "{registered} is a registered name and must stay intact"
+            );
+        }
+
         std::fs::remove_dir_all(auth_dir).unwrap();
     }
 

@@ -243,14 +243,7 @@ async fn spawn_mock(
     reply: Reply,
     order: Arc<Mutex<Vec<String>>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    spawn_mock_with_flag(
-        label,
-        reply,
-        order,
-        Arc::new(Mutex::new(Vec::new())),
-        false,
-    )
-    .await
+    spawn_mock_with_flag(label, reply, order, Arc::new(Mutex::new(Vec::new())), false).await
 }
 
 fn credential(slug: &str, token: &str, upstream: &str) -> String {
@@ -451,9 +444,19 @@ fn kiro_v3_all_auth_modes_map_exact_token_type_headers() {
     for (raw, mode, expected_header, expected_static) in [
         ("social", KiroAuthMode::Social, None, false),
         ("IdC", KiroAuthMode::Idc, Some("SSO_OIDC"), false),
-        ("external_idp", KiroAuthMode::ExternalIdp, Some("EXTERNAL_IDP"), true),
+        (
+            "external_idp",
+            KiroAuthMode::ExternalIdp,
+            Some("EXTERNAL_IDP"),
+            true,
+        ),
         ("api_key", KiroAuthMode::ApiKey, Some("API_KEY"), true),
-        ("machine_token", KiroAuthMode::MachineToken, Some("KIRO_MACHINE_TOKEN"), true),
+        (
+            "machine_token",
+            KiroAuthMode::MachineToken,
+            Some("KIRO_MACHINE_TOKEN"),
+            true,
+        ),
     ] {
         let doc = serde_json::json!({
             "type": "kiro",
@@ -529,10 +532,15 @@ async fn kiro_v3_manifest_refresh_updates_cli_and_kas_versions_from_tar_zst() {
     .unwrap();
     assert!(changed);
     assert_eq!(mahoquot_providers::current_kiro_cli_version(), "3.9.1");
-    assert_eq!(mahoquot_providers::current_kiro_kas_version(), "0.67.9-hotfix.2");
+    assert_eq!(
+        mahoquot_providers::current_kiro_kas_version(),
+        "0.67.9-hotfix.2"
+    );
     assert!(mahoquot_providers::kiro_cli_user_agent().contains("KiroCLI/3.9.1 KAS/0.67.9-hotfix.2"));
     assert!(!mahoquot_providers::update_kiro_cli_version("3.6.0"));
-    assert!(!mahoquot_providers::update_kiro_cli_version("not-a-version"));
+    assert!(!mahoquot_providers::update_kiro_cli_version(
+        "not-a-version"
+    ));
     assert_eq!(mahoquot_providers::current_kiro_cli_version(), "3.9.1");
 
     task.abort();
@@ -542,9 +550,14 @@ async fn kiro_v3_manifest_refresh_updates_cli_and_kas_versions_from_tar_zst() {
 async fn kiro_v3_routes_create_response_experiment_accounts_to_v1_responses() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::new(Mutex::new(Vec::new()));
-    let (upstream, mock) =
-        spawn_mock_with_flag("v3", Reply::CreateResponseSse, order.clone(), captured.clone(), true)
-            .await;
+    let (upstream, mock) = spawn_mock_with_flag(
+        "v3",
+        Reply::CreateResponseSse,
+        order.clone(),
+        captured.clone(),
+        true,
+    )
+    .await;
     let (gateway, auth_dir, _state, gateway_task) = start_gateway(&[("kiro-v3", &upstream)]).await;
 
     let (status, _, body) = ask(&gateway).await;
@@ -554,28 +567,49 @@ async fn kiro_v3_routes_create_response_experiment_accounts_to_v1_responses() {
     let reqs = captured.lock().unwrap();
     assert_eq!(reqs[0].path, "/featureConfiguration");
     assert_eq!(
-        reqs[0].headers.get("x-amzn-kiro-profile-arn").and_then(|v| v.to_str().ok()),
+        reqs[0]
+            .headers
+            .get("x-amzn-kiro-profile-arn")
+            .and_then(|v| v.to_str().ok()),
         Some(PROFILE_ARN)
     );
-    let post_req = reqs.iter().find(|r| r.path == "/v1/responses").expect("POST /v1/responses");
+    let post_req = reqs
+        .iter()
+        .find(|r| r.path == "/v1/responses")
+        .expect("POST /v1/responses");
     assert_eq!(
-        post_req.headers.get("x-amzn-kiro-origin").and_then(|v| v.to_str().ok()),
+        post_req
+            .headers
+            .get("x-amzn-kiro-origin")
+            .and_then(|v| v.to_str().ok()),
         Some("KIRO_CLI")
     );
     assert_eq!(
-        post_req.headers.get("x-amzn-kiro-profile").and_then(|v| v.to_str().ok()),
+        post_req
+            .headers
+            .get("x-amzn-kiro-profile")
+            .and_then(|v| v.to_str().ok()),
         Some(PROFILE_ARN)
     );
     assert_eq!(
-        post_req.headers.get("x-amzn-kiro-attempt").and_then(|v| v.to_str().ok()),
+        post_req
+            .headers
+            .get("x-amzn-kiro-attempt")
+            .and_then(|v| v.to_str().ok()),
         Some("1;max=3")
     );
     assert_eq!(
-        reqs[0].headers.get("tokentype").and_then(|v| v.to_str().ok()),
+        reqs[0]
+            .headers
+            .get("tokentype")
+            .and_then(|v| v.to_str().ok()),
         Some("SSO_OIDC")
     );
     assert_eq!(
-        post_req.headers.get("tokentype").and_then(|v| v.to_str().ok()),
+        post_req
+            .headers
+            .get("tokentype")
+            .and_then(|v| v.to_str().ok()),
         Some("SSO_OIDC")
     );
     assert_eq!(post_req.headers.get_all("accept").iter().count(), 1);
@@ -584,9 +618,7 @@ async fn kiro_v3_routes_create_response_experiment_accounts_to_v1_responses() {
         .get("user-agent")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ua| {
-            ua.starts_with("KiroCLI/")
-                && ua.contains("KAS/")
-                && ua.ends_with("acp-client/kiro-cli")
+            ua.starts_with("KiroCLI/") && ua.contains("KAS/") && ua.ends_with("acp-client/kiro-cli")
         }));
     assert_eq!(post_req.body["origin"], "KIRO_CLI");
     // Kiro create-response accounts reject a top-level instructions field with
@@ -634,7 +666,10 @@ async fn unknown_or_conversation_402_preserves_error_without_benching_or_rotatio
 async fn confirmed_402_reasons_bench_model_only_and_rotate_to_funded_account() {
     for (reply, expected_kind) in [
         (Reply::MonthlyLimit, BenchKind::MonthlyQuotaExhausted),
-        (Reply::CauseNestedMonthlyLimit, BenchKind::MonthlyQuotaExhausted),
+        (
+            Reply::CauseNestedMonthlyLimit,
+            BenchKind::MonthlyQuotaExhausted,
+        ),
         (Reply::OverageLimit, BenchKind::OutOfCredit),
         (Reply::CreditBalanceExhausted, BenchKind::OutOfCredit),
         (Reply::SeatUnavailable, BenchKind::QuotaExhausted),
@@ -648,7 +683,10 @@ async fn confirmed_402_reasons_bench_model_only_and_rotate_to_funded_account() {
         let (status, _, body) = ask(&gateway).await;
         assert_eq!(status, StatusCode::OK, "body: {body}");
         assert!(body.contains("kiro-rotated"), "client body: {body}");
-        assert_eq!(*order.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
 
         let now = now_ms();
         let a = state.find_member("kiro-a").expect("account a");
@@ -678,7 +716,10 @@ async fn every_kiro_account_confirmed_out_of_plan_answers_retryable_503() {
 
     let (status, headers, body) = ask(&gateway).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
-    assert_eq!(*order.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec!["a".to_string(), "b".to_string()]
+    );
 
     let retry_after = headers
         .get(reqwest::header::RETRY_AFTER)
@@ -847,7 +888,10 @@ async fn kiro_v3_responses_429_and_sse_preamble_402_bench_model_only_and_rotate(
         let (status, _, body) = ask(&gateway).await;
         assert_eq!(status, StatusCode::OK, "body: {body}");
         assert!(body.contains("kiro-rotated"), "body: {body}");
-        assert_eq!(*order.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
         let a = state.find_member("kiro-a").unwrap();
         assert!(
             matches!(a.health(), Health::Available),
@@ -912,7 +956,10 @@ async fn kiro_v3_responses_429_and_sse_preamble_402_bench_model_only_and_rotate(
         let (status, _, body) = ask(&gateway).await;
         assert_eq!(status, StatusCode::OK, "body: {body}");
         assert!(body.contains("kiro-rotated"), "body: {body}");
-        assert_eq!(*order.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
         let a = state.find_member("kiro-a").unwrap();
         assert_eq!(
             a.bench_kind_for_model(MODEL, now_ms()),
@@ -930,9 +977,14 @@ async fn kiro_v3_responses_429_and_sse_preamble_402_bench_model_only_and_rotate(
 async fn kiro_v3_responses_supports_input_file_and_stable_session_conversation_id() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::new(Mutex::new(Vec::new()));
-    let (upstream, mock) =
-        spawn_mock_with_flag("v3", Reply::CreateResponseSse, order.clone(), captured.clone(), true)
-            .await;
+    let (upstream, mock) = spawn_mock_with_flag(
+        "v3",
+        Reply::CreateResponseSse,
+        order.clone(),
+        captured.clone(),
+        true,
+    )
+    .await;
     let (gateway, auth_dir, _state, gateway_task) = start_gateway(&[("kiro-v3", &upstream)]).await;
 
     let client = reqwest::Client::new();
@@ -963,11 +1015,20 @@ async fn kiro_v3_responses_supports_input_file_and_stable_session_conversation_i
     let reqs = captured.lock().unwrap();
     let posts: Vec<&CapturedReq> = reqs.iter().filter(|r| r.path == "/v1/responses").collect();
     assert_eq!(posts.len(), 2);
-    let conv_0 = posts[0].body["metadata"]["kiro:conversation_id"].as_str().unwrap();
-    let conv_1 = posts[1].body["metadata"]["kiro:conversation_id"].as_str().unwrap();
-    assert_eq!(conv_0, conv_1, "session affinity must yield stable conversation_id");
+    let conv_0 = posts[0].body["metadata"]["kiro:conversation_id"]
+        .as_str()
+        .unwrap();
+    let conv_1 = posts[1].body["metadata"]["kiro:conversation_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        conv_0, conv_1,
+        "session affinity must yield stable conversation_id"
+    );
     let parts = posts[0].body["input"][0]["content"].as_array().unwrap();
-    assert!(parts.iter().any(|p| p["type"] == "input_file" && p["filename"] == "spec.pdf"));
+    assert!(parts
+        .iter()
+        .any(|p| p["type"] == "input_file" && p["filename"] == "spec.pdf"));
 
     gateway_task.abort();
     mock.abort();
@@ -1007,7 +1068,10 @@ async fn kiro_v3_kas_extractor_handles_split_chunks_across_64k_boundaries() {
                     .chunks(512)
                     .map(|c| Ok(Bytes::copy_from_slice(c)))
                     .collect();
-                (StatusCode::OK, axum::body::Body::from_stream(futures::stream::iter(chunks)))
+                (
+                    StatusCode::OK,
+                    axum::body::Body::from_stream(futures::stream::iter(chunks)),
+                )
             }
         }),
     );
@@ -1028,7 +1092,8 @@ async fn kiro_v3_kas_extractor_handles_split_chunks_across_64k_boundaries() {
 }
 
 #[tokio::test]
-async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_and_sse_done_events() {
+async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_and_sse_done_events()
+{
     let key = create_response_feature_key();
     let captured = Arc::new(Mutex::new(Vec::<CapturedReq>::new()));
     let cap_clone = captured.clone();
@@ -1122,8 +1187,14 @@ async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_an
     let status1 = resp1.status();
     let body1 = resp1.text().await.unwrap();
     assert_eq!(status1, StatusCode::OK, "anthropic body: {body1}");
-    assert!(body1.contains("done-only-answer"), "done-only text lost: {body1}");
-    assert!(body1.contains("sum-think"), "reasoning summary delta lost: {body1}");
+    assert!(
+        body1.contains("done-only-answer"),
+        "done-only text lost: {body1}"
+    );
+    assert!(
+        body1.contains("sum-think"),
+        "reasoning summary delta lost: {body1}"
+    );
     assert!(body1.contains("lookup"), "tool call lost: {body1}");
 
     // 2. OpenAI Responses /v1/responses with input_file + Kiro reasoning envelope + flat tool
@@ -1157,7 +1228,10 @@ async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_an
     let status2 = resp2.status();
     let body2 = resp2.text().await.unwrap();
     assert_eq!(status2, StatusCode::OK, "responses body: {body2}");
-    assert!(body2.contains("done-only-answer"), "responses done-only text lost: {body2}");
+    assert!(
+        body2.contains("done-only-answer"),
+        "responses done-only text lost: {body2}"
+    );
 
     let reqs = captured.lock().unwrap();
     let posts: Vec<&CapturedReq> = reqs.iter().filter(|r| r.path == "/v1/responses").collect();
@@ -1165,7 +1239,9 @@ async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_an
 
     // Verify /v1/messages translation
     let p1 = &posts[0].body;
-    let user0_parts = p1["input"][0]["content"].as_array().expect("user0 multipart");
+    let user0_parts = p1["input"][0]["content"]
+        .as_array()
+        .expect("user0 multipart");
     assert!(user0_parts.iter().any(|part| {
         part["type"] == "input_file"
             && part["filename"] == "guide.pdf"
@@ -1178,11 +1254,16 @@ async fn kiro_v3_anthropic_and_responses_inbound_preserve_documents_reasoning_an
                 .is_some_and(|s| s.contains("opaque-blob"))
     }));
     assert_eq!(p1["reasoning"]["type"], "adaptive");
-    assert!(p1["reasoning"].get("effort").is_none(), "invalid effort 'auto' must not be sent: {p1}");
+    assert!(
+        p1["reasoning"].get("effort").is_none(),
+        "invalid effort 'auto' must not be sent: {p1}"
+    );
 
     // Verify /v1/responses translation
     let p2 = &posts[1].body;
-    let r_user0 = p2["input"][0]["content"].as_array().expect("responses user0 multipart");
+    let r_user0 = p2["input"][0]["content"]
+        .as_array()
+        .expect("responses user0 multipart");
     assert!(r_user0.iter().any(|part| {
         part["type"] == "input_file"
             && part["filename"] == "report.pdf"
