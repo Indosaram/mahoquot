@@ -886,15 +886,16 @@ const CLAUDE_NEW_SESSION_MIN_REMAINING_PERCENT = 10;
 export const isClaudeSubscriptionAccount = (account: NormalizedAccount): boolean =>
   account.provider === "claude" && !account.plan;
 
-const isClaudeNearlySpent = (account: NormalizedAccount, nowUnix: number): boolean =>
-  [account.usage?.primary, account.usage?.secondary].some((window) => {
-    const live = typeof window?.reset_at_unix !== "number" || window.reset_at_unix > nowUnix;
-    return (
-      live &&
-      typeof window?.used_percent === "number" &&
-      100 - window.used_percent < CLAUDE_NEW_SESSION_MIN_REMAINING_PERCENT
-    );
-  });
+/** Only the 5-hour window counts; a low weekly balance is what the reset order drains first. */
+const isClaudeNearlySpent = (account: NormalizedAccount, nowUnix: number): boolean => {
+  const window = account.usage?.primary;
+  const live = typeof window?.reset_at_unix !== "number" || window.reset_at_unix > nowUnix;
+  return (
+    live &&
+    typeof window?.used_percent === "number" &&
+    100 - window.used_percent < CLAUDE_NEW_SESSION_MIN_REMAINING_PERCENT
+  );
+};
 
 const activeClaudeWeeklyResetUnix = (account: NormalizedAccount, nowUnix: number): number => {
   const reset = account.usage?.secondary?.reset_at_unix;

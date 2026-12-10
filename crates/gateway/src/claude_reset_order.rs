@@ -28,14 +28,15 @@ fn active_weekly_reset(member: &AccountMember, now_unix: i64) -> Option<i64> {
         .filter(|reset| *reset > now_unix)
 }
 
+/// Only the 5-hour window counts: a low weekly balance is exactly what the
+/// weekly-reset order exists to drain before it lapses, so it must not push the
+/// account back.
 fn is_nearly_spent(member: &AccountMember, now_unix: i64) -> bool {
-    let usage = member.usage_snapshot();
-    [usage.primary, usage.secondary].into_iter().any(|window| {
-        let live = window.reset_at_unix.is_none_or(|reset| reset > now_unix);
-        live && window
-            .used_percent
-            .is_some_and(|used| 100.0 - used < NEW_SESSION_MIN_REMAINING_PERCENT)
-    })
+    let window = member.usage_snapshot().primary;
+    let live = window.reset_at_unix.is_none_or(|reset| reset > now_unix);
+    live && window
+        .used_percent
+        .is_some_and(|used| 100.0 - used < NEW_SESSION_MIN_REMAINING_PERCENT)
 }
 
 /// Ranks Claude subscription accounts so the one whose active weekly window
@@ -93,8 +94,8 @@ impl ClaudeResetOrder {
 }
 
 /// Reorders only the slots held by Claude subscription accounts, so every other
-/// provider keeps its position in the candidate list. Nearly spent accounts go
-/// last for new sessions; sessions already bound keep their account through
+/// provider keeps its position in the candidate list. Accounts nearly out of
+/// their 5-hour window go last for new sessions; sessions already bound keep their account through
 /// router affinity.
 pub fn reorder_claude_slots(
     ordered: &mut [usize],
@@ -376,6 +377,32 @@ mod tests {
             !is_nearly_spent(member(members, "spent"), NOW),
             "usage from a window that already reset is stale"
         );
+
+        std::fs::remove_dir_all(auth_dir).ok();
+    }
+
+    #[test]
+    fn low_weekly_balance_resetting_soonest_is_drained_first() {
+        let (state, auth_dir) = state(&[
+            ("claude-a.json", "claude", "roomy"),
+            ("claude-b.json", "claude", "leftover"),
+        ]);
+        let pool = state.pool.load_full();
+        let members = &pool.members;
+        set_windows(
+            member(members, "roomy"),
+            (0.0, None),
+            (40.0, Some(NOW + 3 * 86_400)),
+        );
+        set_windows(
+            member(members, "leftover"),
+            (0.0, None),
+            (98.0, Some(NOW + 6 * 3600)),
+        );
+
+        let after = reordered(members, NOW);
+        assert!(after[0].contains("leftover"), "{after:?}");
+        assert!(after[1].contains("roomy"), "{after:?}");
 
         std::fs::remove_dir_all(auth_dir).ok();
     }
