@@ -402,12 +402,6 @@ pub fn is_terminal_grant_error(error: &str) -> bool {
     matches!(error, "invalid_grant" | "unauthorized_client")
 }
 
-/// The looping redirect Google returns to, and the wait for its one hit.
-///
-/// A `Desktop app` client accepts any loopback port, so the listener takes an
-/// ephemeral one and the redirect URI follows it. Binding `127.0.0.1` rather
-/// than `0.0.0.0` is required: Google rejects the wildcard address.
-
 /// What a refresh produced, including the nonce Google handed back.
 #[derive(Debug, Clone)]
 pub struct RefreshedTokens {
@@ -970,10 +964,13 @@ mod tests {
         use axum::Router;
         use std::sync::{Arc, Mutex};
 
+        /// `(status, body, dpop_nonce_header)` of one scripted reply.
+        pub type Reply = (u16, Value, Option<String>);
+
         #[derive(Clone, Default)]
         pub struct Recorder {
-            /// `(status, body, dpop_nonce_header)` per call, in order.
-            pub replies: Arc<Mutex<Vec<(u16, Value, Option<String>)>>>,
+            /// Scripted replies per call, in order.
+            pub replies: Arc<Mutex<Vec<Reply>>>,
             pub seen_proofs: Arc<Mutex<Vec<String>>>,
             /// `Date` header to send, for the clock-skew retry.
             pub date: Arc<Mutex<Option<String>>>,

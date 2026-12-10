@@ -3348,7 +3348,7 @@ async fn exchange_google_ai_ultra_code(
     let email = signed_in
         .id_token
         .as_deref()
-        .and_then(|token| decode_jwt_claims(token))
+        .and_then(decode_jwt_claims)
         .and_then(|claims| {
             claims
                 .get("email")

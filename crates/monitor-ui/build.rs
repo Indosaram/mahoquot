@@ -2,6 +2,8 @@ use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const GATEWAY_SIDECAR: &str = "mahoquot-gateway";
+
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo_root = manifest_dir
@@ -131,13 +133,11 @@ fn stage_bundle_sidecar(proxy_dir: Option<&Path>) {
             .expect("run sidecar setup");
         assert!(status.success(), "sidecar setup failed");
     }
-    for name in ["mahoquot-gateway"] {
-        let staged = manifest
-            .join("gateways")
-            .join(format!("{name}-{target}{suffix}"));
-        assert!(staged.is_file(), "missing sidecar: {}", staged.display());
-        println!("cargo:rerun-if-changed={}", staged.display());
-    }
+    let staged = manifest
+        .join("gateways")
+        .join(format!("{GATEWAY_SIDECAR}-{target}{suffix}"));
+    assert!(staged.is_file(), "missing sidecar: {}", staged.display());
+    println!("cargo:rerun-if-changed={}", staged.display());
 }
 
 fn sync_dev_gateway(_proxy_dir: Option<&Path>) {
@@ -153,11 +153,12 @@ fn sync_dev_gateway(_proxy_dir: Option<&Path>) {
         .ancestors()
         .nth(3)
         .expect("Cargo profile output directory");
-    for name in ["mahoquot-gateway"] {
-        let source = manifest
-            .join("gateways")
-            .join(format!("{name}-{target}{suffix}"));
-        std::fs::copy(&source, destination.join(format!("{name}{suffix}")))
-            .expect("copy sidecar beside desktop executable");
-    }
+    let source = manifest
+        .join("gateways")
+        .join(format!("{GATEWAY_SIDECAR}-{target}{suffix}"));
+    std::fs::copy(
+        &source,
+        destination.join(format!("{GATEWAY_SIDECAR}{suffix}")),
+    )
+    .expect("copy sidecar beside desktop executable");
 }
