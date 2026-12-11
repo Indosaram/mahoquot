@@ -1548,3 +1548,139 @@ async fn test_t3_drained_claude_api_key_reports_credit_exhaustion() {
     drop(state);
     std::fs::remove_dir_all(&temp_dir).unwrap();
 }
+
+/// An Anthropic key bills an uncached prefix in full, and the OpenAI-shaped
+/// request a client sends carries no breakpoint. The body that reaches the key
+/// must mark the last turn so system + tools + history are cached, and keep the
+/// client's tools as Anthropic tool definitions.
+#[tokio::test]
+async fn test_t3_claude_api_key_request_carries_a_cache_breakpoint_and_tools() {
+    let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let listener = bind_fixture_listener().await;
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        ANTHROPIC_MESSAGES_PATH,
+        post(move |body: axum::body::Bytes| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                seen_tx
+                    .send(serde_json::from_slice(&body).unwrap())
+                    .unwrap();
+                (
+                    StatusCode::OK,
+                    [("Content-Type", "application/json")],
+                    ANTHROPIC_OK_BODY,
+                )
+            }
+        }),
+    );
+    let (upstream_shutdown, upstream_stopped) = tokio::sync::oneshot::channel::<()>();
+    let upstream = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                upstream_stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    });
+
+    let temp_dir = unique_temp_dir("qgw-test-t3apicache");
+    std::fs::write(
+        temp_dir.join("generic-claude-a.json"),
+        anthropic_api_credential("claude-a", &format!("http://127.0.0.1:{port}")),
+    )
+    .unwrap();
+    let config = GatewayConfig {
+        usage_poll_secs: 120,
+        port: 0,
+        auth_dir: temp_dir.clone(),
+        config_path: temp_dir.join("config.yaml"),
+        strategy: Strategy::FillFirst,
+        max_failover: 3,
+        log_level: "info".to_string(),
+        api_keys: mahoquot_gateway::inbound::ApiKeys::default(),
+        models_env: None,
+        refresh_url: mahoquot_providers::refresh::REFRESH_TOKEN_URL.to_string(),
+        auth_refresh_enabled: false,
+        ..Default::default()
+    };
+    let state = Arc::new(AppState::new(&config).unwrap());
+    let gw_listener = bind_fixture_listener().await;
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_app = create_app(state.clone());
+    let (gw_shutdown, gw_stopped) = tokio::sync::oneshot::channel::<()>();
+    let gateway = tokio::spawn(async move {
+        axum::serve(gw_listener, gw_app)
+            .with_graceful_shutdown(async {
+                gw_stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    });
+
+    let request = serde_json::json!({
+        "model": ANTHROPIC_API_MODEL,
+        "messages": [
+            {"role": "system", "content": "You are a coding agent."},
+            {"role": "user", "content": "read the file"},
+            {"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}
+            }]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "fn main() {}"},
+            {"role": "user", "content": "now explain it"}
+        ],
+        "tools": [{"type": "function", "function": {
+            "name": "read",
+            "description": "Read a file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+        }}]
+    });
+    let res = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{gw_port}/v1/chat/completions"))
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "body: {text}");
+
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(5), seen_rx.recv())
+        .await
+        .expect("the key must receive the request")
+        .expect("upstream channel open");
+    let last_message = sent["messages"].as_array().unwrap().last().unwrap().clone();
+    let last_block = last_message["content"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        last_block["cache_control"],
+        serde_json::json!({"type": "ephemeral"}),
+        "the last turn must carry the breakpoint: {sent}"
+    );
+    // The shared translator renames tools (`read` -> `custom_read`); the
+    // definition and the replayed call must agree on the wire name.
+    assert_eq!(
+        sent["tools"][0]["name"], sent["messages"][1]["content"][0]["name"],
+        "{sent}"
+    );
+    assert_eq!(
+        sent["tools"][0]["input_schema"]["properties"]["path"]["type"], "string",
+        "{sent}"
+    );
+    assert!(
+        sent["messages"].to_string().contains("\"tool_use\"")
+            && sent["messages"].to_string().contains("\"tool_result\""),
+        "the tool round trip must reach the key as Anthropic blocks: {sent}"
+    );
+
+    gw_shutdown.send(()).unwrap();
+    upstream_shutdown.send(()).unwrap();
+    for server in [gateway, upstream] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(state);
+    std::fs::remove_dir_all(&temp_dir).unwrap();
+}

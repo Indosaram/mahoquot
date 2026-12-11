@@ -180,6 +180,9 @@ enum AnthropicPreamble {
     Served,
     /// The upstream answered HTTP 200 but its first real event is an error.
     Failed(String),
+    /// The safety classifier stopped the turn before any visible output. The
+    /// payload is the upstream `stop_details`, when it sent one.
+    Refused(Option<Value>),
 }
 
 fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
@@ -206,6 +209,9 @@ fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
             // only burns the pool and hands the client a retryable 503 it
             // will repeat forever. The renderers carry the reason downstream
             // (`refusal` / `content_filter`, `max_tokens` / `length`).
+            Some("message_delta") if value["delta"]["stop_reason"] == "refusal" => {
+                return AnthropicPreamble::Refused(refusal_stop_details(&value))
+            }
             Some("message_delta")
                 if value["delta"]["stop_reason"]
                     .as_str()
@@ -276,6 +282,30 @@ fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
 /// after thinking alone is the nondeterministic stall that failover cures.
 fn anthropic_stop_is_final(reason: &str) -> bool {
     matches!(reason, "refusal" | "max_tokens" | "pause_turn")
+}
+
+/// The `stop_details` of a refusal frame (`message_delta` streams it on the
+/// delta, a buffered message at the top level), if the upstream sent any.
+pub fn refusal_stop_details(value: &Value) -> Option<Value> {
+    [&value["delta"]["stop_details"], &value["stop_details"]]
+        .into_iter()
+        .find(|details| !details.is_null())
+        .cloned()
+}
+
+/// Prefix of a failure that asks the relay to resend the turn once on the same
+/// account with [`claude::REFUSAL_NUDGE`] appended, as Claude Code does.
+const REFUSAL_RETRY_MARKER: &str = "refusal_retry: ";
+
+/// The failure the relay retries in place after a pre-output refusal.
+pub fn refusal_retry_failure(details: Option<&Value>) -> String {
+    let details = details.map_or_else(|| "null".to_string(), Value::to_string);
+    format!("{REFUSAL_RETRY_MARKER}{details}")
+}
+
+/// The upstream `stop_details` text behind a refusal-retry failure, if any.
+pub fn refusal_retry_reason(reason: &str) -> Option<&str> {
+    reason.strip_prefix(REFUSAL_RETRY_MARKER)
 }
 
 /// Failure reason for an upstream message that finished with neither text nor
@@ -416,25 +446,36 @@ pub async fn open_kiro_responses_stream(
     }
 }
 
+/// Opens an Anthropic stream behind the preamble hold. With `retry_refusal`, a
+/// refusal that arrives before any visible output fails with
+/// [`refusal_retry_failure`] so the relay can resend it once; otherwise the
+/// refusal is served as the turn's answer.
 pub async fn open_anthropic_stream(
     resp: reqwest::Response,
     deadline: std::time::Duration,
+    retry_refusal: bool,
 ) -> Result<(Bytes, UpstreamStream), String> {
     let (first, stream) = open_stream(resp, Protocol::Anthropic).await?;
-    hold_anthropic_preamble(first, stream, deadline).await
+    hold_anthropic_preamble(first, stream, deadline, retry_refusal).await
 }
 
 async fn hold_anthropic_preamble(
     first: Bytes,
     mut stream: UpstreamStream,
     deadline: std::time::Duration,
+    retry_refusal: bool,
 ) -> Result<(Bytes, UpstreamStream), String> {
     let until = tokio::time::Instant::now() + deadline;
     let mut buf = bytes::BytesMut::from(&first[..]);
     loop {
         match classify_anthropic_preamble(&buf) {
             AnthropicPreamble::Failed(reason) => return Err(reason),
-            AnthropicPreamble::Served => return Ok((buf.freeze(), stream)),
+            AnthropicPreamble::Refused(details) if retry_refusal => {
+                return Err(refusal_retry_failure(details.as_ref()))
+            }
+            AnthropicPreamble::Served | AnthropicPreamble::Refused(_) => {
+                return Ok((buf.freeze(), stream))
+            }
             AnthropicPreamble::Pending if buf.len() >= ANTHROPIC_PREAMBLE_CAP => {
                 return Ok((buf.freeze(), stream))
             }
@@ -452,7 +493,10 @@ async fn hold_anthropic_preamble(
                         "unavailable: upstream stream ended before any text or tool calls"
                             .to_string(),
                     ),
-                    AnthropicPreamble::Served => {
+                    AnthropicPreamble::Refused(details) if retry_refusal => {
+                        Err(refusal_retry_failure(details.as_ref()))
+                    }
+                    AnthropicPreamble::Served | AnthropicPreamble::Refused(_) => {
                         let ended: UpstreamStream = Box::pin(futures::stream::empty());
                         Ok((buf.freeze(), ended))
                     }
@@ -1914,6 +1958,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&[error]),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await;
         let reason = result.err().expect("rate-limit preamble must fail over");
@@ -1930,6 +1975,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&[block, tail]),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await
         .expect("served stream");
@@ -1948,6 +1994,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&[error]),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await
         .expect("request errors reach the client verbatim");
@@ -1964,6 +2011,7 @@ mod bounded_stream_tests {
                 Bytes::from(error),
                 chunks(&[]),
                 std::time::Duration::from_secs(5),
+                false,
             )
             .await;
             assert_eq!(
@@ -1986,6 +2034,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&frames),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await
         .err()
@@ -2005,6 +2054,7 @@ mod bounded_stream_tests {
                 Bytes::from_static(MESSAGE_START.as_bytes()),
                 chunks(&[&*Box::leak(delta.clone().into_boxed_str()), stop]),
                 std::time::Duration::from_secs(5),
+                false,
             )
             .await
             .unwrap_or_else(|err| panic!("{reason} must reach the client, got {err}"));
@@ -2014,6 +2064,34 @@ mod bounded_stream_tests {
                 Bytes::from_static(stop.as_bytes())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_before_output_asks_for_one_resend() {
+        let thinking = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n";
+        let delta = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"category\":\"cyber\"}},\"usage\":{}}\n\n";
+        let reason = hold_anthropic_preamble(
+            Bytes::from_static(MESSAGE_START.as_bytes()),
+            chunks(&[thinking, delta]),
+            std::time::Duration::from_secs(5),
+            true,
+        )
+        .await
+        .err()
+        .expect("a pre-output refusal must not be served while a resend is allowed");
+        let details: Value = serde_json::from_str(refusal_retry_reason(&reason).unwrap()).unwrap();
+        assert_eq!(details, json!({"category": "cyber"}));
+
+        // Text already shown keeps the refusal on the served stream.
+        let text = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n";
+        let served = hold_anthropic_preamble(
+            Bytes::from_static(MESSAGE_START.as_bytes()),
+            chunks(&[text, delta]),
+            std::time::Duration::from_secs(5),
+            true,
+        )
+        .await;
+        assert!(served.is_ok());
     }
 
     #[test]
@@ -2047,6 +2125,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&[]),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await
         .err()
@@ -2063,6 +2142,7 @@ mod bounded_stream_tests {
             Bytes::from_static(MESSAGE_START.as_bytes()),
             chunks(&[thinking, text, tail]),
             std::time::Duration::from_secs(5),
+            false,
         )
         .await
         .expect("text after thinking is a served answer");
@@ -2120,6 +2200,7 @@ mod bounded_stream_tests {
                     first.clone(),
                     source,
                     std::time::Duration::from_secs(5),
+                    false,
                 );
                 tokio::pin!(preamble);
                 assert!(futures::poll!(&mut preamble).is_pending());
@@ -2139,8 +2220,12 @@ mod bounded_stream_tests {
         ] {
             let first = Bytes::from(format!("{MESSAGE_START}data: {content}\n\n"));
             let source: UpstreamStream = Box::pin(futures::stream::pending());
-            let preamble =
-                hold_anthropic_preamble(first.clone(), source, std::time::Duration::from_secs(5));
+            let preamble = hold_anthropic_preamble(
+                first.clone(),
+                source,
+                std::time::Duration::from_secs(5),
+                false,
+            );
             tokio::pin!(preamble);
             match futures::poll!(&mut preamble) {
                 Poll::Ready(Ok((buffered, _))) => assert_eq!(buffered, first),

@@ -934,6 +934,9 @@ pub struct AppState {
     pub refreshed: AtomicU64,
     pub max_failover: usize,
     pub model_restrictions: AtomicBool,
+    /// Per-account "upstream has no such model" record, persisted so a
+    /// restart does not re-advertise retired ids.
+    pub model_rejections: crate::model_rejections::ModelRejectionStore,
     /// Last exhaustion probe per canonical model (unix ms): when every
     /// account that can serve a model is benched on a recorded reset, one
     /// live request per interval is allowed through to re-validate the bench
@@ -959,6 +962,9 @@ pub struct AppState {
     pub claude_direct_client: reqwest::Client,
     pub claude_invalid_client: reqwest::Client,
     pub claude_prefix_watch: crate::claude_prefix_watch::ClaudePrefixWatch,
+    /// Previous response per Claude wire session, for `cc_prev_req` and
+    /// `diagnostics.previous_message_id`.
+    pub claude_turn_chain: crate::claude_wire::TurnChain,
     pub history: crate::request_history::HistoryService,
     pub signature_ledger: Arc<crate::compat::signature_ledger::SignatureLedger>,
     pub telemetry: Arc<TelemetryStore>,
@@ -1219,6 +1225,21 @@ impl AppState {
             }
         }
 
+        let model_rejections = crate::model_rejections::ModelRejectionStore::load(
+            config.config_path.with_file_name("model-rejections.json"),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        );
+        let mut restored_rejections = false;
+        for member in &members {
+            for model in model_rejections.models_for(&member.id) {
+                member.mark_model_unsupported(&model);
+                restored_rejections = true;
+            }
+        }
+
         let catalog_settings = settings.current().model_catalog.clone();
         let catalog_config = crate::registry::CatalogConfig {
             cache_path: config.catalog_cache_path.clone(),
@@ -1314,6 +1335,7 @@ impl AppState {
                 "http://127.0.0.1:0",
             ))?,
             claude_prefix_watch: crate::claude_prefix_watch::ClaudePrefixWatch::default(),
+            claude_turn_chain: crate::claude_wire::TurnChain::default(),
             history,
             signature_ledger,
             telemetry,
@@ -1350,7 +1372,8 @@ impl AppState {
             } else {
                 config.max_failover
             },
-            model_restrictions: AtomicBool::new(false),
+            model_restrictions: AtomicBool::new(restored_rejections),
+            model_rejections,
             quota_probes: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             devin_cache: Arc::new(crate::devin_catalog::DevinDiscoveryCache::new()),
             finalizer_notifiers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),

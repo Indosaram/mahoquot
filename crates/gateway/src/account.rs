@@ -2314,6 +2314,14 @@ impl AccountMember {
         }
     }
 
+    /// Re-admits the account for a model it was excluded from.
+    pub fn unmark_model_unsupported(&self, model: &str) {
+        self.unsupported_models
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|m| m != model);
+    }
+
     pub fn set_health(&self, health: Health) {
         let mut guard = self
             .health

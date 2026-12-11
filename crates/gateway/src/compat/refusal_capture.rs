@@ -60,6 +60,9 @@ impl RefusalCapture {
     pub fn tap(&self, first: &Bytes, stream: UpstreamStream) -> UpstreamStream {
         let mut carry: Vec<u8> = Vec::new();
         if self.scan(&mut carry, first) {
+            // The held head carries the whole refusal frame, so its reason can
+            // be kept; a refusal later in the stream is captured without it.
+            self.record(stop_details_in(first));
             return stream;
         }
         let capture = self.clone();
@@ -76,7 +79,7 @@ impl RefusalCapture {
     /// Captures when a buffered (non-streaming) Messages reply is a refusal.
     pub fn check_json(&self, value: &Value) {
         if value["stop_reason"] == "refusal" {
-            self.write();
+            self.record(super::refusal_stop_details(value));
         }
     }
 
@@ -86,20 +89,22 @@ impl RefusalCapture {
         carry.extend_from_slice(chunk);
         let hit = carry.windows(MARKER.len()).any(|w| w == MARKER);
         if hit {
-            self.write();
+            self.record(None);
         }
         let keep = MARKER.len().saturating_sub(1).min(carry.len());
         carry.drain(..carry.len() - keep);
         hit
     }
 
-    fn write(&self) {
+    /// Saves the request once, with the upstream `stop_details` (category and
+    /// explanation) when known. Later calls are no-ops.
+    pub fn record(&self, stop_details: Option<Value>) {
         if self.inner.written.swap(true, Ordering::Relaxed) {
             return;
         }
         let inner = self.inner.clone();
         let job = move || {
-            if let Err(err) = write_capture(&inner) {
+            if let Err(err) = write_capture(&inner, stop_details.as_ref()) {
                 tracing::warn!(error = %err, "failed to save refusal capture");
             }
         };
@@ -112,7 +117,7 @@ impl RefusalCapture {
     }
 }
 
-fn write_capture(inner: &Inner) -> std::io::Result<()> {
+fn write_capture(inner: &Inner, stop_details: Option<&Value>) -> std::io::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(&inner.dir)?;
     let now = chrono_like_stamp();
@@ -137,6 +142,7 @@ fn write_capture(inner: &Inner) -> std::io::Result<()> {
         "captured_at": now,
         "account": inner.account,
         "model": inner.model,
+        "stop_details": stop_details,
         "body_bytes": inner.body.len(),
         "request": body,
     });
@@ -149,8 +155,27 @@ fn write_capture(inner: &Inner) -> std::io::Result<()> {
     }
     let mut file = options.open(&path)?;
     file.write_all(serde_json::to_string(&record)?.as_bytes())?;
-    tracing::warn!(path = %path.display(), account = %inner.account, model = %inner.model, "saved refusal capture");
+    let stop_details = stop_details.map(Value::to_string).unwrap_or_default();
+    tracing::warn!(path = %path.display(), account = %inner.account, model = %inner.model, stop_details = %stop_details, "saved refusal capture");
     prune(&inner.dir)
+}
+
+/// The `stop_details` of the refusal frame among the complete SSE frames in
+/// `buf`, if one is there and carries them.
+fn stop_details_in(buf: &[u8]) -> Option<Value> {
+    String::from_utf8_lossy(buf)
+        .replace("\r\n", "\n")
+        .split("\n\n")
+        .filter_map(|frame| {
+            let data: String = frame
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(str::trim_start)
+                .collect();
+            serde_json::from_str::<Value>(&data).ok()
+        })
+        .find(|value| value["delta"]["stop_reason"] == "refusal")
+        .and_then(|value| super::refusal_stop_details(&value))
 }
 
 /// UTC `YYYYMMDDTHHMMSSZ`, sortable so pruning can go by name.

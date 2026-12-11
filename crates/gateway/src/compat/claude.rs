@@ -1304,6 +1304,33 @@ pub fn enforce_cache_control_limit(body: &mut Value, limit: usize) {
     }
 }
 
+/// Note Claude Code (2.1.316) adds to the conversation when it resends a turn
+/// the safety classifier stopped; kept verbatim so the resend reads as the
+/// official client's.
+pub const REFUSAL_NUDGE: &str = "Your response above was stopped by a safety classifier \u{2014} this is not a tool or API error. The rest of it was withheld, and tool calls in it that had not finished did not run. Do not produce that content again, even reworded.";
+
+/// Appends [`REFUSAL_NUDGE`] to the conversation: as a trailing text block of
+/// the last user turn (after any tool results, which must lead), or as a new
+/// user turn when the conversation ends on the assistant.
+pub fn append_refusal_nudge(body: &mut Value) {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let note = json!({"type": "text", "text": REFUSAL_NUDGE});
+    match messages.last_mut() {
+        Some(last) if last["role"] == "user" => {
+            if let Some(text) = last["content"].as_str() {
+                last["content"] = json!([{"type": "text", "text": text}]);
+            }
+            match last["content"].as_array_mut() {
+                Some(blocks) => blocks.push(note),
+                None => last["content"] = json!([note]),
+            }
+        }
+        _ => messages.push(json!({"role": "user", "content": [note]})),
+    }
+}
+
 /// Anthropic only caches a prefix up to an explicit `cache_control`
 /// breakpoint. Translated OpenAI requests carry none, so only the prefix the
 /// relay marks itself (the system prompt) gets cached and the growing

@@ -989,7 +989,8 @@ describe("Claude subscription display order", () => {
         // The 5-hour window resets first here, but the weekly window is later.
         account("late", "claude", now + 3_000, 20, null, now + 100),
         account("codex", "codex", now + 100, 0),
-        account("spent", "claude", now + 100, 95, null, now + 100),
+        account("spent", "claude", now + 100, 0, null, now + 100, 95),
+        account("leftover", "claude", now + 200, 98, null, now + 100),
         account("relay", "claude", now + 50, 0, "opus-standard"),
         account("inactive", "claude", now - 1, 0),
         // The weekly window resets first here even though the 5-hour one is late.
@@ -998,9 +999,11 @@ describe("Claude subscription display order", () => {
       now,
     );
 
+    // A low weekly balance still leads by reset; only a spent 5-hour window yields.
     expect(ordered.map(({ id }) => id)).toEqual([
-      "soon",
+      "leftover",
       "codex",
+      "soon",
       "late",
       "relay",
       "inactive",

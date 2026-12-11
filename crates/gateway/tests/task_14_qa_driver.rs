@@ -1,6 +1,5 @@
 mod common;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -444,15 +443,7 @@ async fn task_14_qa_scenario() {
     );
     drop(check_listener);
 
-    // Write evidence to both repositories
-    let proxy_repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let proxy_evidence = proxy_repo.join(".omo/evidence/model-registry");
-    std::fs::create_dir_all(&proxy_evidence).expect("proxy evidence dir created");
-    std::fs::write(
-        proxy_evidence.join("task-14-management.http"),
-        &http_evidence,
-    )
-    .expect("wrote proxy task-14-management.http");
+    common::write_qa_evidence("task-14-management.http", &http_evidence);
 
     drop(client);
     drop(state);

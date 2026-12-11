@@ -1,12 +1,153 @@
-//! Claude Code 2.1.316 wire profile for Claude OAuth accounts sent straight to
+//! Claude Code wire profile for Claude OAuth accounts sent straight to
 //! api.anthropic.com. Captures the Linux/x64 sdk-cli profile and allows optional
 //! coherent native profile preservation.
+//!
+//! The request shape (betas, body order, billing fields, headers) is pinned to
+//! the audited release [`PINNED_CLI_VERSION`]. The version string itself (user
+//! agent, `cc_version`, fingerprint) follows the npm `stable` dist-tag at
+//! runtime through [`refresh_cli_version`].
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-pub const CLI_VERSION: &str = "2.1.316";
-pub const USER_AGENT_SDK_CLI: &str = "claude-cli/2.1.316 (external, sdk-cli)";
-pub const USER_AGENT_CLI: &str = "claude-cli/2.1.316 (external, cli)";
+/// The release whose bundle the request shape below was read from.
+pub const PINNED_CLI_VERSION: &str = "2.1.332";
+/// npm registry document whose `dist-tags.stable` names the current release.
+pub const NPM_PACKAGE_URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code";
+
+static LATEST_CLI_VERSION: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn version_store() -> &'static RwLock<String> {
+    LATEST_CLI_VERSION.get_or_init(|| RwLock::new(PINNED_CLI_VERSION.to_string()))
+}
+
+/// The Claude Code version the wire currently claims.
+pub fn cli_version() -> String {
+    version_store()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Adopts `candidate` when it is a newer release than the one in use.
+pub fn update_cli_version(candidate: &str) -> bool {
+    let trimmed = candidate.trim().trim_start_matches('v');
+    let mut guard = version_store()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !mahoquot_providers::is_newer_kiro_version(trimmed, &guard) {
+        return false;
+    }
+    *guard = trimmed.to_string();
+    true
+}
+
+pub async fn refresh_cli_version_from_url(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<bool, String> {
+    let resp = client
+        .get(url)
+        .header("accept", "application/vnd.npm.install-v1+json")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let version = body["dist-tags"]["stable"]
+        .as_str()
+        .ok_or_else(|| "npm document missing dist-tags.stable".to_string())?;
+    Ok(update_cli_version(version))
+}
+
+pub async fn refresh_cli_version(client: &reqwest::Client) -> Result<bool, String> {
+    refresh_cli_version_from_url(client, NPM_PACKAGE_URL).await
+}
+
+pub fn user_agent(entrypoint: &str) -> String {
+    format!("claude-cli/{} (external, {entrypoint})", cli_version())
+}
+
+/// System prompt identities Claude Code puts right after the billing block.
+const IDENTITY_CLI: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+const IDENTITY_SDK_APPEND: &str =
+    "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.";
+const IDENTITY_SDK: &str = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+
+/// The response that answered the previous turn of a wire session. Claude Code
+/// names it in `cc_prev_req` and `diagnostics.previous_message_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousTurn {
+    pub request_id: Option<String>,
+    pub message_id: Option<String>,
+}
+
+const TURN_CHAIN_CAP: usize = 8192;
+const TURN_CHAIN_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Previous turn per wire session id, so a stateless client's next request
+/// carries the same chain fields Claude Code sends.
+#[derive(Default)]
+pub struct TurnChain {
+    inner: Mutex<HashMap<String, (PreviousTurn, Instant)>>,
+}
+
+impl TurnChain {
+    pub fn get(&self, session_id: &str) -> Option<PreviousTurn> {
+        let map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(session_id)
+            .filter(|(_, at)| at.elapsed() < TURN_CHAIN_TTL)
+            .map(|(turn, _)| turn.clone())
+    }
+
+    pub fn record(&self, session_id: &str, turn: PreviousTurn) {
+        if turn.request_id.is_none() && turn.message_id.is_none() {
+            return;
+        }
+        let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if map.len() >= TURN_CHAIN_CAP && !map.contains_key(session_id) {
+            map.retain(|_, (_, at)| at.elapsed() < TURN_CHAIN_TTL);
+            if map.len() >= TURN_CHAIN_CAP {
+                map.clear();
+            }
+        }
+        map.insert(session_id.to_string(), (turn, Instant::now()));
+    }
+}
+
+/// The wire session id of a body this module built: the last `session_id`
+/// inside `metadata.user_id`, which serializes after messages and tools.
+pub fn wire_session_id(body: &[u8]) -> Option<String> {
+    let marker = br#"\"session_id\":\""#;
+    let start = body.windows(marker.len()).rposition(|w| w == marker)? + marker.len();
+    let len = body[start..].iter().position(|&b| b == b'\\')?;
+    let id = std::str::from_utf8(&body[start..start + len]).ok()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The message id announced by the `message_start` frame in an SSE head.
+pub fn sse_message_id(head: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(head)
+        .replace("\r\n", "\n")
+        .split("\n\n")
+        .filter_map(|frame| {
+            let data: String = frame
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(str::trim_start)
+                .collect();
+            serde_json::from_str::<Value>(&data).ok()
+        })
+        .find(|value| value["type"] == "message_start")
+        .and_then(|value| value["message"]["id"].as_str().map(str::to_string))
+}
+
 const FINGERPRINT_SALT: &str = "59cf53e54c78";
 const CCH_SEED: u64 = 0x4D65_9218_E32A_3268;
 const BILLING_PREFIX: &str = "x-anthropic-billing-header:";
@@ -37,6 +178,7 @@ const LEGACY_MODELS: &[&str] = &[
 /// pinned profile and is forwarded verbatim (prompt-caching-2024-07-31 is an
 /// Agent SDK-era beta the CLI no longer sends, so it is managed and dropped).
 const MANAGED_BETAS: &[&str] = &[
+    "tool-provenance-2026-10-26",
     "token-counting-2024-11-01",
     "fast-mode-2026-02-01",
     "oauth-2025-04-20",
@@ -79,11 +221,16 @@ const BODY_ORDER: &[&str] = &[
     "metadata",
     "max_tokens",
     "thinking",
+    "temperature",
     "context_management",
+    "safeguards",
+    "cache_control",
+    "fallbacks",
     "output_config",
+    "speed",
+    "thread",
     "diagnostics",
     "stream",
-    "fallbacks",
 ];
 
 pub fn is_direct_base(upstream_override: Option<&str>) -> bool {
@@ -118,6 +265,7 @@ pub struct Identity<'a> {
     pub account_uuid: &'a str,
     pub session_affinity: Option<&'a str>,
     pub device_id: &'a str,
+    pub chain: Option<&'a TurnChain>,
 }
 
 impl<'a> Identity<'a> {
@@ -132,6 +280,7 @@ impl<'a> Identity<'a> {
             account_uuid,
             session_affinity,
             device_id,
+            chain: None,
         }
     }
 }
@@ -396,19 +545,28 @@ pub fn build_with_native_profile(
         .and_then(|n| n.user_agent.as_deref())
         .filter(|ua| ua.starts_with("claude-cli/"))
         .map(str::to_string)
-        .unwrap_or_else(|| {
-            if is_cli {
-                USER_AGENT_CLI.to_string()
-            } else {
-                USER_AGENT_SDK_CLI.to_string()
-            }
-        });
+        .unwrap_or_else(|| user_agent(if is_cli { "cli" } else { "sdk-cli" }));
 
+    let previous = id.chain.and_then(|chain| chain.get(&session_id));
+    let version = cli_version();
     let fingerprint_text = first_user_text(obj);
     let mut billing = format!(
-        "{BILLING_PREFIX} cc_version={CLI_VERSION}.{}; cc_entrypoint={entrypoint}; cch=00000; cc_prompt_id={prompt_id}; cc_turn_origin={turn_origin};",
-        fingerprint(&fingerprint_text, CLI_VERSION)
+        "{BILLING_PREFIX} cc_version={version}.{}; cc_entrypoint={entrypoint}; cch=00000;",
+        fingerprint(&fingerprint_text, &version)
     );
+    if subagent {
+        billing.push_str(" cc_is_subagent=true;");
+    }
+    if let Some(request_id) = previous
+        .as_ref()
+        .and_then(|p| p.request_id.as_deref())
+        .filter(|r| is_request_id(r))
+    {
+        billing.push_str(&format!(" cc_prev_req={request_id};"));
+    }
+    billing.push_str(&format!(
+        " cc_prompt_id={prompt_id}; cc_turn_origin={turn_origin};"
+    ));
     let first_sdk_turn = entrypoint == "sdk-cli"
         && !subagent
         && obj
@@ -430,18 +588,25 @@ pub fn build_with_native_profile(
     if first_sdk_turn {
         billing.push_str(" cc_prompt_index=0; cc_turn_index=1;");
     }
-    if subagent {
-        billing.push_str(" cc_is_subagent=true;");
-    }
     if let Some(original) = original_billing {
         billing = original;
     }
 
+    let identity = if is_cli { IDENTITY_CLI } else { IDENTITY_SDK };
     let billing_block = json!({"type": "text", "text": billing});
+    let identity_block = json!({"type": "text", "text": identity});
+    let is_identity = |b: &Value| {
+        b.get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|t| matches!(t, IDENTITY_CLI | IDENTITY_SDK_APPEND | IDENTITY_SDK))
+    };
     match obj.remove("system") {
         Some(Value::Array(blocks)) => {
-            let mut new_blocks = Vec::with_capacity(blocks.len() + 1);
+            let mut new_blocks = Vec::with_capacity(blocks.len() + 2);
             new_blocks.push(billing_block);
+            if !blocks.iter().any(is_identity) {
+                new_blocks.push(identity_block);
+            }
             for b in blocks {
                 let is_old_billing = b
                     .get("text")
@@ -455,23 +620,39 @@ pub fn build_with_native_profile(
         }
         Some(Value::String(s)) => {
             let s_trimmed = s.trim();
-            if s_trimmed.starts_with(BILLING_PREFIX) {
-                obj.insert("system".into(), json!([billing_block]));
-            } else if !s_trimmed.is_empty() {
+            if s_trimmed.starts_with(BILLING_PREFIX) || s_trimmed.is_empty() {
+                obj.insert("system".into(), json!([billing_block, identity_block]));
+            } else if matches!(s_trimmed, IDENTITY_CLI | IDENTITY_SDK_APPEND | IDENTITY_SDK) {
                 obj.insert(
                     "system".into(),
                     json!([billing_block, {"type": "text", "text": s}]),
                 );
             } else {
-                obj.insert("system".into(), json!([billing_block]));
+                obj.insert(
+                    "system".into(),
+                    json!([billing_block, identity_block, {"type": "text", "text": s}]),
+                );
             }
         }
         Some(other) => {
-            obj.insert("system".into(), json!([billing_block, other]));
+            obj.insert(
+                "system".into(),
+                json!([billing_block, identity_block, other]),
+            );
         }
         None => {
-            obj.insert("system".into(), json!([billing_block]));
+            obj.insert("system".into(), json!([billing_block, identity_block]));
         }
+    }
+    if !probe && !obj.contains_key("diagnostics") {
+        let previous_message = previous
+            .as_ref()
+            .and_then(|p| p.message_id.clone())
+            .map_or(Value::Null, Value::from);
+        obj.insert(
+            "diagnostics".into(),
+            json!({"previous_message_id": previous_message}),
+        );
     }
 
     if !probe && !subagent {
@@ -584,41 +765,37 @@ fn compute_betas(
     requested: &[String],
     has: &dyn Fn(&str) -> bool,
 ) -> String {
-    let mut betas: Vec<&str> = vec![
-        "claude-code-20250219",
-        "oauth-2025-04-20",
-        "interleaved-thinking-2025-05-14",
-        "context-management-2025-06-27",
-        "prompt-caching-scope-2026-01-05",
-        "thinking-token-count-2026-05-13",
-    ];
+    let mut betas: Vec<&str> = vec!["claude-code-20250219", "oauth-2025-04-20"];
     if has("context-1m-2025-08-07") {
         betas.push("context-1m-2025-08-07");
     }
+    betas.extend([
+        "interleaved-thinking-2025-05-14",
+        "context-management-2025-06-27",
+    ]);
+    if has("structured-outputs-2025-12-15") {
+        betas.push("structured-outputs-2025-12-15");
+    }
+    betas.push("prompt-caching-scope-2026-01-05");
+    // mid-conversation-system-2026-04-07 is generally available: Claude Code
+    // keeps it in its registry with no header and never sends it.
     let per_turn = has("per-turn-control-2026-07-01")
         || model == "claude-opus-5-5"
         || model.starts_with("claude-fable-5-1");
-    if !legacy {
-        if has("mid-conversation-system-2026-04-07") {
-            betas.push("mid-conversation-system-2026-04-07");
-        }
-        if per_turn {
-            betas.push("per-turn-control-2026-07-01");
-        }
-        if !(model == "claude-sonnet-5"
-            || (model.starts_with("claude-sonnet-5-") && !model.starts_with("claude-sonnet-5-5")))
-        {
-            betas.push("mid-conversation-tool-changes-2026-07-01");
-        }
-    } else if per_turn {
+    if per_turn {
         betas.push("per-turn-control-2026-07-01");
     }
+    let pre_tool_change_sonnet = model == "claude-sonnet-5"
+        || (model.starts_with("claude-sonnet-5-") && !model.starts_with("claude-sonnet-5-5"));
+    if !legacy && !pre_tool_change_sonnet {
+        betas.push("mid-conversation-tool-changes-2026-07-01");
+    }
+    betas.push("tool-provenance-2026-10-26");
+    betas.push("thinking-token-count-2026-05-13");
     let thinking_type = body["thinking"]["type"].as_str().unwrap_or_default();
     if !probe && !model.contains("haiku") && thinking_type != "disabled" {
         betas.push("effort-2025-11-24");
     }
-    betas.push("thinking-binding-controls-2026-08-01");
-    betas.push("cache-diagnosis-2026-04-07");
     let fallbacks = body.get("fallbacks").is_some();
     if !probe && (fallbacks || has("server-side-fallback-2026-06-01")) {
         betas.push("server-side-fallback-2026-06-01");
@@ -627,9 +804,7 @@ fn compute_betas(
     {
         betas.push("fallback-credit-2026-06-01");
     }
-    if has("structured-outputs-2025-12-15") {
-        betas.push("structured-outputs-2025-12-15");
-    }
+    betas.push("thinking-binding-controls-2026-08-01");
     let display = body["thinking"]["display"]
         .as_str()
         .unwrap_or_default()
@@ -651,6 +826,7 @@ fn compute_betas(
     if !probe && (!subagent || has("extended-cache-ttl-2025-04-11")) {
         betas.push("extended-cache-ttl-2025-04-11");
     }
+    betas.push("cache-diagnosis-2026-04-07");
     let mut out: Vec<String> = betas.into_iter().map(str::to_string).collect();
     for beta in requested {
         if !MANAGED_BETAS.contains(&beta.as_str()) && !out.contains(beta) {
@@ -658,6 +834,15 @@ fn compute_betas(
         }
     }
     out.join(",")
+}
+
+fn is_request_id(id: &str) -> bool {
+    id.strip_prefix("req_").is_some_and(|rest| {
+        (1..=36).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
 }
 
 fn canonical_model(model: &str) -> String {
@@ -1296,8 +1481,13 @@ mod tests {
         assert!(v["system"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("x-anthropic-billing-header: cc_version=2.1.316."));
-        assert_eq!(v["system"][1]["text"], "be terse");
+            .starts_with(&format!(
+                "x-anthropic-billing-header: cc_version={}.",
+                cli_version()
+            )));
+        assert_eq!(v["system"][1]["text"], IDENTITY_SDK);
+        assert_eq!(v["system"][2]["text"], "be terse");
+        assert_eq!(v["diagnostics"], json!({"previous_message_id": null}));
         assert_eq!(v["tools"][0]["name"], "Read");
         assert!(v.get("fallbacks").is_none());
         assert_eq!(v["thinking"]["display"], "omitted");
@@ -1323,7 +1513,7 @@ mod tests {
             .1;
         assert!(
             betas.starts_with(
-                "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14"
+                "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,effort-2025-11-24,thinking-binding-controls-2026-08-01,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07,"
             ),
             "{betas}"
         );
@@ -1334,7 +1524,7 @@ mod tests {
             .find(|(k, _)| k == "user-agent")
             .unwrap()
             .1;
-        assert_eq!(ua, USER_AGENT_SDK_CLI);
+        assert!(ua.starts_with("claude-cli/") && ua.ends_with(" (external, sdk-cli)"));
         let os = &wire
             .headers
             .iter()
@@ -1457,5 +1647,77 @@ mod tests {
         let billing = body["system"][0]["text"].as_str().unwrap();
         assert!(extract_billing_field(billing, "cc_turn_index=").is_none());
         assert!(extract_billing_field(billing, "cc_prompt_index=").is_none());
+    }
+
+    #[test]
+    fn chained_turn_names_the_previous_response_like_claude_code() {
+        let chain = TurnChain::default();
+        let body = || {
+            json!({"model":"claude-opus-5-5","messages":[
+                {"role":"user","content":"first"},
+                {"role":"assistant","content":"response"},
+                {"role":"user","content":"next"}
+            ]})
+        };
+        let mut identity = Identity::new("acct", "u", Some("affinity"), "device");
+        identity.chain = Some(&chain);
+        let first = build(body(), &identity, None, true).unwrap();
+        let session = wire_session_id(&first.body).unwrap();
+        assert_eq!(
+            first
+                .headers
+                .iter()
+                .find(|(k, _)| k == "x-claude-code-session-id")
+                .unwrap()
+                .1,
+            session
+        );
+        let value: Value = serde_json::from_slice(&first.body).unwrap();
+        assert!(!value["system"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cc_prev_req="));
+        chain.record(
+            &session,
+            PreviousTurn {
+                request_id: Some("req_011ABC".into()),
+                message_id: Some("msg_01XYZ".into()),
+            },
+        );
+        let second = build(body(), &identity, None, true).unwrap();
+        let value: Value = serde_json::from_slice(&second.body).unwrap();
+        let billing = value["system"][0]["text"].as_str().unwrap();
+        let after_cch = billing.split("cch=").nth(1).unwrap();
+        assert!(
+            after_cch[5..]
+                .starts_with("; cc_is_subagent=true; cc_prev_req=req_011ABC; cc_prompt_id="),
+            "{billing}"
+        );
+        assert_eq!(value["diagnostics"]["previous_message_id"], "msg_01XYZ");
+        let text = String::from_utf8(second.body).unwrap();
+        assert!(text.ends_with(r#""diagnostics":{"previous_message_id":"msg_01XYZ"}}"#));
+    }
+
+    #[test]
+    fn sse_head_yields_the_message_id() {
+        let head = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01AB\",\"type\":\"message\"}}\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n";
+        assert_eq!(sse_message_id(head).as_deref(), Some("msg_01AB"));
+        assert!(is_request_id("req_011CVx-y_z"));
+        assert!(!is_request_id("msg_011"));
+    }
+
+    #[test]
+    fn identity_block_is_not_duplicated() {
+        let body = json!({"model":"claude-opus-5-5","system":[{"type":"text","text":IDENTITY_SDK_APPEND},{"type":"text","text":"rest"}],
+            "messages":[{"role":"user","content":"hi"}]});
+        let wire = build(body, &Identity::new("a", "u", None, "d"), None, false).unwrap();
+        let value: Value = serde_json::from_slice(&wire.body).unwrap();
+        let texts: Vec<&str> = value["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts[1..], [IDENTITY_SDK_APPEND, "rest"]);
     }
 }

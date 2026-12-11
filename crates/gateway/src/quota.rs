@@ -39,7 +39,9 @@ const CLAUDE_RESET_PATH: &str = "/api/organizations";
 /// The reset offer is surface-gated: the usage endpoint answers an empty
 /// `cedar_ember` block unless the caller looks like Claude Code, and the claim
 /// verb rejects anything else outright. Both therefore carry the CLI profile.
-const CLAUDE_CLI_USER_AGENT: &str = crate::claude_wire::USER_AGENT_CLI;
+fn claude_cli_user_agent() -> String {
+    crate::claude_wire::user_agent("cli")
+}
 /// Program id the CLI sends when spending a reset grant.
 const CLAUDE_RESET_PROGRAM: &str = "cedar_ember";
 const CURSOR_USAGE_URL: &str = "https://api2.cursor.sh/auth/usage-summary";
@@ -719,7 +721,7 @@ async fn try_claude_usage(state: &AppState, member: &Arc<AccountMember>) -> Resu
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-beta", CLAUDE_OAUTH_BETA)
         .header("Accept", "application/json")
-        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("user-agent", claude_cli_user_agent())
         .header("x-app", "cli")
         .timeout(Duration::from_secs(20))
         .send()
@@ -1323,7 +1325,7 @@ async fn claude_organization_uuid(
         .get(format!("{base}{CLAUDE_PROFILE_PATH}"))
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-beta", CLAUDE_OAUTH_BETA)
-        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("user-agent", claude_cli_user_agent())
         .header("x-app", "cli")
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(20))
@@ -1368,7 +1370,7 @@ async fn claude_reset_offer(
         .get(format!("{base}{CLAUDE_USAGE_PATH}?cedar_ember=1"))
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-beta", CLAUDE_OAUTH_BETA)
-        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("user-agent", claude_cli_user_agent())
         .header("x-app", "cli")
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(20))
@@ -1448,7 +1450,7 @@ async fn try_claim_claude_reset(
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-beta", CLAUDE_OAUTH_BETA)
         .header("Content-Type", "application/json")
-        .header("user-agent", CLAUDE_CLI_USER_AGENT)
+        .header("user-agent", claude_cli_user_agent())
         .header("x-app", "cli")
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(25))

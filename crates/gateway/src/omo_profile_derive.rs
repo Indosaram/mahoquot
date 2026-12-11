@@ -78,7 +78,10 @@ pub fn derive_profile(
         derived.insert(id.as_str());
     }
 
-    // Preserve curated entries unless the registry can no longer serve them.
+    // Preserve curated entries unless the registry can no longer serve them,
+    // or no account can reach them. Without the reachability leg a curated id
+    // the pool cannot route would be resurrected on every derivation, and the
+    // servability filter would only ever affect catalog-derived entries.
     // The embedded catalog is not exhaustive: routable identifiers such as
     // `gpt-6-luna` resolve through the open-provider fallback with no catalog
     // descriptor at all, so "absent from the catalog" must never mean delete.
@@ -86,12 +89,12 @@ pub fn derive_profile(
     // excluded, or unbound with no open provider left to serve them).
     //
     // A preserved entry keeps its curated fields, except that image input the
-    // catalog promises is added. Otherwise a text-only entry written while its
-    // accounts were unservable stays text-only forever, and the client strips
-    // every image sent to a model that can see.
+    // catalog promises is added. Otherwise a curated text-only entry stays
+    // text-only forever, and the client strips every image sent to a model
+    // that can see.
     models.extend(existing.models.iter().filter_map(|model| {
         let id = model.get("id").and_then(Value::as_str)?;
-        if derived.contains(id) || tombstones.contains(id) {
+        if derived.contains(id) || tombstones.contains(id) || !servable(id) {
             return None;
         }
         let resolved = registry.resolve(id).ok()?;
@@ -229,6 +232,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["reachable"],
             "a catalog entry no account can serve must not reach the client"
+        );
+    }
+
+    #[test]
+    fn curated_entries_no_account_can_serve_are_dropped() {
+        let mut existing = OmoProfile::default();
+        for id in ["curated-reachable", "curated-orphaned"] {
+            existing
+                .models
+                .push(json!({"id": id, "name": id}).as_object().unwrap().clone());
+        }
+        let mut registry = registry(vec![model("kept", true, true)]);
+        for id in ["curated-reachable", "curated-orphaned"] {
+            registry
+                .models
+                .insert(ModelId::new(id).unwrap(), model(id, true, true));
+        }
+        let servable = |id: &str| id != "curated-orphaned";
+        let result = derive_profile(&registry, &existing, &servable).unwrap();
+        let ids: Vec<_> = result
+            .models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"curated-reachable"));
+        assert!(
+            !ids.contains(&"curated-orphaned"),
+            "a curated id the pool cannot route must not be advertised"
         );
     }
 
@@ -482,10 +513,10 @@ mod tests {
 
     #[test]
     fn preserved_text_only_entry_gains_image_input_from_vision_catalog() {
-        // The production failure: a curated text-only entry for a vision model
-        // whose accounts were unservable at derivation time must still advertise
-        // image input, while every other curated field stays as written.
-        let mut descriptor = model("claude-sonnet-5-5", true, true);
+        // Without context_limit metadata the model is not derived, so the
+        // curated text-only entry is the one that reaches the client; it must
+        // still advertise image input while every other field stays as written.
+        let mut descriptor = model("claude-sonnet-5-5", false, true);
         descriptor.capabilities.insert(ModelCapability::Vision);
         let mut curated = entry("claude-sonnet-5-5");
         curated.insert("input".into(), json!(["text"]));
@@ -493,14 +524,13 @@ mod tests {
             models: vec![curated.clone(), entry("text-only")],
             ..Default::default()
         };
-        let unservable = |_: &str| false;
-        let registry = registry(vec![descriptor, model("text-only", true, true)]);
-        let result = derive_profile(&registry, &existing, &unservable).unwrap();
+        let registry = registry(vec![descriptor, model("text-only", false, true)]);
+        let result = derive_profile(&registry, &existing, &all_servable).unwrap();
         let mut expected = curated;
         expected.insert("input".into(), json!(["text", "image"]));
         assert_eq!(result.models[0], expected);
         assert_eq!(result.models[1], existing.models[1]);
-        assert!(derive_profile(&registry, &result, &unservable).is_none());
+        assert!(derive_profile(&registry, &result, &all_servable).is_none());
     }
 
     #[test]

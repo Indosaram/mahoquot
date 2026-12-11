@@ -277,6 +277,127 @@ pub(crate) fn count_interactions_response(
     )
 }
 
+/// Upstream rejections that mean "this model does not exist", as opposed to a
+/// transient failure or a quota condition that will clear.
+fn is_unknown_model_rejection(status: StatusCode, body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    // A bare 404 can also be a wrong path on a misconfigured base URL; only a
+    // 404 that talks about the model says the model is what is missing.
+    (status == StatusCode::NOT_FOUND && lower.contains("model"))
+        || (lower.contains("not_found_error") || lower.contains("model_not_found"))
+        || (lower.contains("is unavailable") && lower.contains("model"))
+        // Zhipu answers an unknown id with its own code and a Chinese message.
+        || lower.contains("\"code\":\"1211\"")
+        || lower.contains("模型不存在")
+}
+
+/// Every name a request for this model could arrive under: as sent, without a
+/// thinking suffix, without a vendor prefix, and the id sent upstream. Routing
+/// compares the requested, canonical and upstream ids against the exclusion,
+/// so all of them are recorded.
+fn rejection_keys(requested: Option<&str>, upstream: Option<&str>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        let id = id.trim();
+        if !id.is_empty() && !keys.iter().any(|k| k == id) {
+            keys.push(id.to_string());
+        }
+    };
+    if let Some(requested) = requested {
+        push(requested);
+        let base = compat::request::parse_model_suffix(requested)
+            .map(|(base, _)| base)
+            .unwrap_or(requested);
+        push(base);
+        push(parse_model_prefix(base).1);
+    }
+    if let Some(upstream) = upstream {
+        push(upstream);
+    }
+    keys
+}
+
+/// Excludes `member` from a model its upstream says does not exist, and
+/// persists that, so the model leaves every advertised list once no account is
+/// left to serve it and stays out across restarts.
+pub(crate) fn record_unknown_model(
+    state: &AppState,
+    member: &AccountMember,
+    requested: Option<&str>,
+    upstream: Option<&str>,
+    status: StatusCode,
+    body: &[u8],
+) {
+    if !is_unknown_model_rejection(status, body) {
+        return;
+    }
+    let keys = rejection_keys(requested, upstream);
+    if keys.is_empty() {
+        return;
+    }
+    for key in &keys {
+        member.mark_model_unsupported(key);
+    }
+    state.model_restrictions.store(true, Ordering::Relaxed);
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let added = state.model_rejections.record(member.id(), &keys, now_unix);
+    if !added.is_empty() {
+        tracing::info!(
+            account = member.id(),
+            models = ?added,
+            status = status.as_u16(),
+            "upstream does not know this model; excluding the account for it"
+        );
+    }
+}
+
+/// Re-admits accounts whose model rejection has aged out, so a model the
+/// provider brought back is routed and advertised again.
+pub(crate) fn expire_model_rejections(state: &AppState, now_unix: i64) {
+    let expired = state.model_rejections.expire(now_unix);
+    if expired.is_empty() {
+        return;
+    }
+    let pool = state.pool.load();
+    for (account, model) in &expired {
+        if let Some(member) = pool.members.iter().find(|m| m.id() == account) {
+            member.unmark_model_unsupported(model);
+        }
+    }
+    tracing::info!(
+        count = expired.len(),
+        "model rejections expired; accounts re-admitted"
+    );
+}
+
+/// How long an account that failed to open a connection is benched. Long
+/// enough to stop burning a failover slot on every request, short enough that a
+/// transient network blip heals without operator action.
+const TRANSPORT_UNREACHABLE_COOLDOWN_MS: i64 = 60_000;
+
+/// Ceiling for the escalating unreachable bench. A host whose DNS record is
+/// gone never recovers on its own, so the account must stop being retried
+/// rather than cost a failover slot on every request forever.
+const TRANSPORT_UNREACHABLE_MAX_COOLDOWN_MS: i64 = 30 * 60_000;
+
+/// Unreachable bench length grows with the consecutive transport-failure run.
+/// Each failure doubles it from the base, so a one-off network blip costs a
+/// minute while a dead endpoint stops consuming failover slots. `record_ok`
+/// clears the run, so a recovered host returns to service immediately.
+fn transport_unreachable_cooldown_ms(member: &AccountMember) -> i64 {
+    let run = member.fail_streak.load(Ordering::Relaxed).max(1);
+    let factor = 1i64 << run.min(5);
+    TRANSPORT_UNREACHABLE_COOLDOWN_MS
+        .saturating_mul(factor)
+        .min(TRANSPORT_UNREACHABLE_MAX_COOLDOWN_MS)
+}
+
 struct FinalFailure {
     status: StatusCode,
     content_type: Option<String>,
@@ -1133,6 +1254,24 @@ fn body_with_model(body: &Bytes, model: &str) -> Bytes {
     Bytes::from(value.to_string())
 }
 
+/// `[1m]` on a model id is the client's request for the 1M-token context
+/// window (Claude Code's convention), not part of any provider's model name.
+/// Generic accounts may list `glm-5.3[1m]` so clients can pick that window, but
+/// the upstream only knows `glm-5.3` and answers the bracketed id with "model
+/// does not exist" (Zhipu code 1211).
+fn strip_context_window_marker(model: &str) -> &str {
+    let trimmed = model.trim_end();
+    let len = trimmed.len();
+    if len > 4
+        && trimmed.is_char_boundary(len - 4)
+        && trimmed[len - 4..].eq_ignore_ascii_case("[1m]")
+    {
+        trimmed[..len - 4].trim_end()
+    } else {
+        model
+    }
+}
+
 fn openai_body_with_model(plan: &RelayPlan, model: &str) -> Option<serde_json::Value> {
     let mut body = plan.openai_body.clone()?;
     // Internal translation markers never leave the gateway. A mid-conversation
@@ -1331,6 +1470,7 @@ fn resolve_target(
     session_affinity: Option<&str>,
     state: &AppState,
     client_headers: &HeaderMap,
+    refusal_nudge: bool,
 ) -> Result<UpstreamTarget, String> {
     // Generic accounts keep the host on base_url. upstream_override is only a
     // redirect; ignoring base_url posts xAI chat at a relative path and never
@@ -1360,6 +1500,9 @@ fn resolve_target(
                 })?;
             compat::claude::openai_to_anthropic(&openai)?
         };
+        if refusal_nudge {
+            compat::claude::append_refusal_nudge(&mut anthropic_val);
+        }
         // The wire profile only rewrites breakpoints the caller already sent;
         // a request without any would re-bill the whole conversation every
         // turn, so mark the last message as the relay paths do.
@@ -1379,6 +1522,7 @@ fn resolve_target(
                 account_uuid: &account_uuid,
                 session_affinity: wire_affinity.as_deref(),
                 device_id: member.claude_device_id(),
+                chain: Some(&state.claude_turn_chain),
             },
             Some(client_headers),
             crate::claude_wire::is_subagent(client_headers),
@@ -1614,6 +1758,7 @@ fn resolve_target(
             });
         }
         if member.kind() == crate::account::ProviderKind::Generic {
+            let upstream_model = strip_context_window_marker(upstream_model);
             let adapter = member
                 .generic_adapter()
                 .unwrap_or_else(|| "openai-chat".to_string());
@@ -1772,13 +1917,15 @@ fn resolve_target(
             }
             if adapter == "anthropic" {
                 let openai_body = openai_body()?;
-                // The translator enforces the cache-breakpoint cap itself, so
-                // this branch needs no extra step.
+                // A plain Anthropic key bills an uncached prefix in full, and a
+                // translated OpenAI request carries no breakpoint of its own:
+                // without one every turn re-pays the whole conversation.
+                let mut anthropic_val = compat::claude::openai_to_anthropic(&openai_body)?;
+                compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
                 return Ok(UpstreamTarget {
                     url: crate::url::build_provider_url(member.kind(), upstream, "/v1/messages"),
                     body: Bytes::from(
-                        serde_json::to_vec(&compat::claude::openai_to_anthropic(&openai_body)?)
-                            .map_err(|error| error.to_string())?,
+                        serde_json::to_vec(&anthropic_val).map_err(|error| error.to_string())?,
                     ),
                     protocol: compat::Protocol::Anthropic,
                     headers: None,
@@ -1929,6 +2076,9 @@ fn resolve_target(
                     })?;
                 compat::claude::openai_to_anthropic(&openai)?
             };
+            if refusal_nudge {
+                compat::claude::append_refusal_nudge(&mut anthropic_val);
+            }
 
             if member.kind() == crate::account::ProviderKind::Claude
                 && !member.is_nekos_relay()
@@ -2082,6 +2232,17 @@ impl UpstreamSendError {
     fn is_ambiguous(&self) -> bool {
         match self {
             Self::Reqwest(e) => e.is_timeout() || e.is_connect() || e.is_request(),
+            Self::DevinClient(_) => false,
+            Self::ProxyClient(_) => false,
+            Self::CursorReply(_) => false,
+        }
+    }
+
+    /// True when no HTTP exchange happened because the connection itself could
+    /// not be established (DNS failure, refused port, TLS handshake refused).
+    fn is_connect(&self) -> bool {
+        match self {
+            Self::Reqwest(e) => e.is_connect(),
             Self::DevinClient(_) => false,
             Self::ProxyClient(_) => false,
             Self::CursorReply(_) => false,
@@ -3001,6 +3162,7 @@ async fn record_cooldown(
     let claude_model_scoped = member.kind() == crate::account::ProviderKind::Claude
         && claude_model_scoped_rejection(resp.headers());
     let failure = extract_failure(resp, status_code).await;
+    record_unknown_model(state, member, model, None, failure.status, &failure.body);
     if claude_model_scoped {
         if let Some(model) = model {
             member.set_model_cooldown(model, header_until_unix_ms);
@@ -4353,6 +4515,45 @@ fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) ->
     serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
 }
 
+/// Rewrites a trailing `-thinking` into the parenthesised thinking suffix the
+/// translator understands.
+///
+/// A catalog entry such as `claude-opus-4-5-20251101-thinking` names a variant
+/// whose provider publishes only the base model, so passing the literal name
+/// upstream answers 404 for a model that is in fact available. The rewrite
+/// requires only that the base name is registered: the catalog registers these
+/// variants itself, so a guard on the long form being absent would never fire.
+/// The level carries a budget, because these providers reject `thinking.enabled`
+/// without one and the plain "on" form would fail after the name resolved.
+fn normalize_thinking_suffix_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
+    };
+    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
+        return body;
+    };
+    let Some(base) = model.strip_suffix("-thinking") else {
+        return body;
+    };
+    let (prefix, bare) = parse_model_prefix(base);
+    if bare.is_empty() {
+        return body;
+    }
+    let Ok(base_id) = mahoquot_registry::ModelId::new(bare) else {
+        return body;
+    };
+    if !pool.registry.models().contains_key(&base_id) {
+        return body;
+    }
+    let rewritten = match prefix {
+        Some(ModelPrefix::Anthropic) => format!("anthropic-{bare}(medium)"),
+        Some(ModelPrefix::Nekos) => format!("nekos-{bare}(medium)"),
+        None => format!("{bare}(medium)"),
+    };
+    value["model"] = serde_json::Value::String(rewritten);
+    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+}
+
 /// The model name and level behind a dash level suffix, or `None` when the name
 /// carries no level.
 fn split_dash_level(model: &str) -> Option<(&str, &'static str)> {
@@ -4567,9 +4768,25 @@ fn account_declares_binding_model(
         .unsupported_models
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if unsupported.iter().any(|model| {
-        model == requested_model || model == canonical_model || model == &provider.upstream_model
-    }) {
+    // An exclusion recorded for the base model covers every thinking level of
+    // it: the level is an option, not a different model upstream.
+    let base = |id: &str| -> String {
+        compat::request::parse_model_suffix(id)
+            .map(|(base, _)| base.to_string())
+            .unwrap_or_else(|_| id.to_string())
+    };
+    let candidates = [
+        requested_model.to_string(),
+        canonical_model.to_string(),
+        provider.upstream_model.clone(),
+        base(requested_model),
+        base(canonical_model),
+        base(&provider.upstream_model),
+    ];
+    if unsupported
+        .iter()
+        .any(|model| candidates.iter().any(|candidate| candidate == model))
+    {
         return false;
     }
     drop(unsupported);
@@ -5055,12 +5272,31 @@ fn prefer_claude_api_keys(ordered: &mut [usize], members: &[Arc<AccountMember>])
     }
 }
 
+/// The model name a request for `model` is routed under, after the same
+/// dash-level and `-thinking` rewrites `handle_relay` applies to the body.
+fn routed_model_name(pool: &crate::state::PoolSnapshot, model: &str) -> String {
+    let body = Bytes::from(serde_json::json!({ "model": model }).to_string());
+    let body = normalize_thinking_suffix_model(normalize_dash_level_model(body, pool), pool);
+    serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| value.get("model")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| model.to_string())
+}
+
 pub(crate) fn eligible_account_ids_for_model(
     state: &AppState,
     model: &str,
     now_ms: i64,
 ) -> Vec<String> {
     let pool = state.pool.load_full();
+    // Judge the name the relay will actually route: a dash level or a
+    // `-thinking` variant is rewritten to its base before routing, and an
+    // account excluded for the base must not keep the variant advertised.
+    // The level is an option, not part of the model an account serves.
+    let routed = routed_model_name(&pool, model);
+    let model = compat::request::parse_model_suffix(&routed)
+        .map(|(base, _)| base)
+        .unwrap_or(routed.as_str());
     let Ok(Some(route)) = resolve_route(&pool, Some(model), None) else {
         return Vec::new();
     };
@@ -5703,6 +5939,18 @@ async fn acquire_devin_first_frame(
     Ok((first_frame_bytes, stream))
 }
 
+/// Whether a buffered Messages reply carries anything the client would see: a
+/// non-empty text block or a tool call.
+fn anthropic_json_has_output(value: &serde_json::Value) -> bool {
+    value["content"].as_array().is_some_and(|blocks| {
+        blocks.iter().any(|block| match block["type"].as_str() {
+            Some("text") => block["text"].as_str().is_some_and(|t| !t.is_empty()),
+            Some("tool_use") => true,
+            _ => false,
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish_success(
     state: &Arc<AppState>,
@@ -5714,10 +5962,32 @@ async fn finish_success(
     created: i64,
     session: compat::ProtocolSession,
     upstream_body: &Bytes,
+    retry_refusal: bool,
 ) -> Result<Response, String> {
     let protocol = session.protocol;
     let content_type = content_type_of(&resp);
-    // A refusal is judged upstream from the request content; keep the exact
+    // Claude Code names the previous response of a session in its next
+    // request, so the direct wire remembers which one answered this turn.
+    let chain_session = (protocol == compat::Protocol::Anthropic
+        && is_direct_claude_oauth(member, state))
+    .then(|| crate::claude_wire::wire_session_id(upstream_body))
+    .flatten();
+    let chain_request_id = chain_session
+        .as_ref()
+        .and_then(|_| resp.headers().get("request-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let record_turn = |message_id: Option<String>| {
+        if let Some(session_id) = &chain_session {
+            state.claude_turn_chain.record(
+                session_id,
+                crate::claude_wire::PreviousTurn {
+                    request_id: chain_request_id.clone(),
+                    message_id,
+                },
+            );
+        }
+    };
     // bytes sent so the flagged part can be found afterwards.
     let refusal_capture = (protocol == compat::Protocol::Anthropic)
         .then(|| state.settings.current())
@@ -5893,6 +6163,13 @@ async fn finish_success(
         if let Some(capture) = &refusal_capture {
             capture.check_json(&value);
         }
+        if retry_refusal && value["stop_reason"] == "refusal" && !anthropic_json_has_output(&value)
+        {
+            return Err(compat::refusal_retry_failure(
+                compat::refusal_stop_details(&value).as_ref(),
+            ));
+        }
+        record_turn(value["id"].as_str().map(str::to_string));
         member.record_ok();
         state.metrics.served.fetch_add(1, Ordering::Relaxed);
         state.router.feedback(member.id(), Outcome::Success);
@@ -5975,8 +6252,26 @@ async fn finish_success(
         // The hold now spans leading thinking, which routinely outlasts the
         // generic preflight window; give it room so an empty finish is still
         // caught before the first byte is committed.
-        let (first, stream) =
-            compat::open_anthropic_stream(resp, reasoning_stream_hold(headers)).await?;
+        let (first, stream) = match compat::open_anthropic_stream(
+            resp,
+            reasoning_stream_hold(headers),
+            retry_refusal,
+        )
+        .await
+        {
+            Ok(opened) => opened,
+            Err(reason) => {
+                // The retried turn never reaches the client, so this is the
+                // only chance to keep what the classifier stopped.
+                if let (Some(capture), Some(details)) =
+                    (&refusal_capture, compat::refusal_retry_reason(&reason))
+                {
+                    capture.record(serde_json::from_str(details).ok());
+                }
+                return Err(reason);
+            }
+        };
+        record_turn(crate::claude_wire::sse_message_id(&first));
         match &refusal_capture {
             Some(capture) => {
                 let stream = capture.tap(&first, stream);
@@ -7022,7 +7317,8 @@ pub async fn handle_relay(
 
     let prompt_cache_key = prompt_cache_key_for(headers, body_bytes.as_ref());
     let pool = state.pool.load_full();
-    let body_bytes = normalize_dash_level_model(body_bytes, &pool);
+    let body_bytes =
+        normalize_thinking_suffix_model(normalize_dash_level_model(body_bytes, &pool), &pool);
     let mut plan = match build_plan(mode, req_path, body_bytes, prompt_cache_key.as_deref()) {
         Ok(plan) => plan,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -7393,6 +7689,9 @@ pub async fn handle_relay(
     // affinity instead would spend a healthy peer and change nothing.
     let mut pinned_idx: Option<usize> = None;
     let mut gemini_in_place_retries = 0usize;
+    // Set once a pre-output refusal has been resent with the refusal note, so
+    // the resend's own refusal reaches the client as the answer.
+    let mut refusal_nudged = false;
     let mut retry_round = 0usize;
     let mut round_attempts = 0usize;
     let mut round_retryable = false;
@@ -7665,6 +7964,7 @@ pub async fn handle_relay(
             affinity.as_deref(),
             state.as_ref(),
             headers,
+            refusal_nudged,
         ) {
             Ok(t) => t,
             Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -7840,6 +8140,42 @@ pub async fn handle_relay(
                         &format!("ambiguous upstream request error: {e}"),
                     );
                 }
+                // Record the transport cause: without it the request ends as a
+                // bare 502 naming no account, and the failover loop looks like
+                // it exhausted a healthy pool.
+                tracing::warn!(
+                    %e,
+                    account = member.id(),
+                    model = plan.model.as_deref().unwrap_or_default(),
+                    "upstream transport failed; trying next member"
+                );
+                // A connection that never opened (DNS gone, port closed) says
+                // the endpoint is unreachable, not that the request was bad.
+                // Without this the account keeps `Available` forever, stays in
+                // the eligible set, and answers every future request with 502.
+                if e.is_connect() {
+                    member.set_health(Health::Cooldown {
+                        until_unix_ms: now_ms + transport_unreachable_cooldown_ms(&member),
+                    });
+                }
+                // An earlier HTTP failure stays the final answer; this record
+                // only replaces the bare 502 when nothing else was received.
+                if last_failure.is_none() {
+                    last_failure = Some(FinalFailure {
+                        status: StatusCode::BAD_GATEWAY,
+                        content_type: Some("application/json".to_string()),
+                        body: Bytes::from(
+                            serde_json::json!({
+                                "type": "error",
+                                "error": {
+                                    "type": "upstream_transport_error",
+                                    "message": e.to_string(),
+                                }
+                            })
+                            .to_string(),
+                        ),
+                    });
+                }
                 failover_budget += 1;
                 continue;
             }
@@ -7914,7 +8250,16 @@ pub async fn handle_relay(
                             cursor_reply = retry_exchange.cursor_reply;
                             status_code = resp.status().as_u16();
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            // Losing this reason leaves the response as a bare
+                            // 502 with no account attributed; the transport
+                            // error is the only evidence of what went wrong.
+                            tracing::warn!(
+                                %error,
+                                account = member.id(),
+                                model = plan.model.as_deref().unwrap_or_default(),
+                                "upstream transport failed; trying next member"
+                            );
                             member.record_fail();
                             state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
                             failover_budget += 1;
@@ -7966,6 +8311,7 @@ pub async fn handle_relay(
                         .map(compat::gemini::GeminiToolNames::from_body),
                 },
                 &target_body,
+                !refusal_nudged,
             )
             .await
             {
@@ -8312,6 +8658,26 @@ pub async fn handle_relay(
                             last_failure = Some(stream_failure);
                             failover_budget += 1;
                             round_retryable = matches!(stream_status, 500 | 502 | 503 | 504);
+                            continue;
+                        }
+                    }
+                    // The safety classifier stopped the turn before it showed
+                    // anything. Claude Code resends such a turn once on the
+                    // same model with a note that the stopped content must not
+                    // be repeated; do the same here, on the same account so
+                    // its prompt cache still serves the resend.
+                    if let Some(details) = compat::refusal_retry_reason(&reason) {
+                        if !refusal_nudged {
+                            refusal_nudged = true;
+                            round_attempts = round_attempts.saturating_sub(1);
+                            attempted.retain(|idx| *idx != chosen_idx);
+                            pinned_idx = Some(chosen_idx);
+                            tracing::warn!(
+                                account = member.id(),
+                                model = ?plan.model,
+                                stop_details = details,
+                                "refused before any output; resending once with the refusal note"
+                            );
                             continue;
                         }
                     }
@@ -8757,6 +9123,36 @@ pub async fn handle_relay(
             }
         }
 
+        // "No such model" is about this account's upstream, not the request:
+        // a peer may still serve it. Exclude this account for the model and
+        // try the next one. When none can, every account was recorded in this
+        // one request, the model leaves the advertised lists, and the client
+        // gets the upstream's own answer. The account itself is healthy, so it
+        // takes no failure strike.
+        if is_unknown_model_rejection(failure.status, &failure.body) {
+            record_unknown_model(
+                &state,
+                &member,
+                plan.model.as_deref(),
+                Some(upstream_model),
+                failure.status,
+                &failure.body,
+            );
+            state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
+            state
+                .monitor
+                .record_error(member.id(), status_code, "model not served by account");
+            last_failure = Some(failure);
+            // Neither the failover budget nor the round's credential cap is
+            // spent: the answer is cheap, the account is now excluded for this
+            // model, and `attempted` ends the walk once every account has been
+            // tried, so the extra hops across all requests are bounded by the
+            // account count. Spending them stopped the walk after a few
+            // accounts and left the model advertised.
+            round_attempts = round_attempts.saturating_sub(1);
+            continue;
+        }
+
         if status_code == 403 {
             if member.kind() == crate::account::ProviderKind::Kiro {
                 maybe_refresh_kiro_version_on_gate(&failure.body);
@@ -8951,7 +9347,17 @@ pub async fn handle_relay(
             .header(header::CONTENT_TYPE, "text/event-stream")
             .body(compat::error_stream_body("all failover attempts failed"))
             .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "upstream failure").into_response()),
-        None => json_error(StatusCode::BAD_GATEWAY, "all failover attempts failed"),
+        None => {
+            // Reaching here means every attempt ended without an HTTP response,
+            // which leaves the operator with a bare 502 and no account named.
+            tracing::warn!(
+                model = plan.model.as_deref().unwrap_or_default(),
+                candidates = initial_eligible.len(),
+                attempted = attempted.len(),
+                "all failover attempts failed without an upstream response"
+            );
+            json_error(StatusCode::BAD_GATEWAY, "all failover attempts failed")
+        }
     };
     let (parts, body) = response.into_parts();
     let bytes_out = http_body::Body::size_hint(&body).exact().unwrap_or(0);
@@ -10050,6 +10456,38 @@ mod routing_tests {
     }
 
     #[test]
+    fn a_thinking_variant_is_judged_by_the_base_it_routes_to() {
+        let (state, auth_dir) = six_provider_state();
+        let pool = state.pool.load_full();
+        let thinking = pool
+            .registry
+            .models()
+            .keys()
+            .map(|id| id.as_str().to_string())
+            .find(|id| {
+                id.strip_suffix("-thinking").is_some_and(|base| {
+                    mahoquot_registry::ModelId::new(base)
+                        .is_ok_and(|base| pool.registry.models().contains_key(&base))
+                }) && !eligible_account_ids_for_model(&state, id, 0).is_empty()
+            })
+            .expect("a servable -thinking variant with a registered base");
+        let base = thinking.strip_suffix("-thinking").unwrap();
+
+        // when every account is told by its upstream that the base does not exist
+        for member in &pool.members {
+            member.mark_model_unsupported(base);
+        }
+
+        // then the variant, which routes to the base, is not advertised either
+        assert!(
+            eligible_account_ids_for_model(&state, &thinking, 0).is_empty(),
+            "{thinking} routes to {base} and must follow its exclusion"
+        );
+
+        std::fs::remove_dir_all(auth_dir).unwrap();
+    }
+
+    #[test]
     fn dash_level_models_route_to_the_registered_base() {
         let (state, auth_dir) = six_provider_state();
         let base = resolve_route(&state.pool.load_full(), Some("claude-opus-5"), None)
@@ -11123,5 +11561,19 @@ mod kiro_tools_snippet_tests {
             .expect("tools are present");
         assert!(!snippet.contains('\n'));
         assert!(snippet.contains("\\n"));
+    }
+}
+
+#[cfg(test)]
+mod context_window_marker_tests {
+    use super::strip_context_window_marker;
+
+    #[test]
+    fn strips_the_one_million_marker_from_generic_upstream_ids() {
+        assert_eq!(strip_context_window_marker("glm-5.3[1m]"), "glm-5.3");
+        assert_eq!(strip_context_window_marker("glm-5.2[1M]"), "glm-5.2");
+        assert_eq!(strip_context_window_marker("glm-5.3"), "glm-5.3");
+        assert_eq!(strip_context_window_marker("[1m]"), "[1m]");
+        assert_eq!(strip_context_window_marker("x[1m]y"), "x[1m]y");
     }
 }

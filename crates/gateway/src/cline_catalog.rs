@@ -145,6 +145,7 @@ fn merge_profile(
         .iter()
         .filter_map(|m| m.get("id")?.as_str())
         .collect();
+    let tombstones: BTreeSet<&str> = profile.remove.iter().map(String::as_str).collect();
     let mut removed = previous.clone();
     profile.models.retain(|model| {
         let Some(id) = model.get("id").and_then(Value::as_str) else {
@@ -157,8 +158,15 @@ fn merge_profile(
             true
         }
     });
-    profile.models.extend_from_slice(models);
-    profile.remove.retain(|id| !ids.contains(id.as_str()));
+    for model in models {
+        let blocked = model
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| tombstones.contains(id));
+        if !blocked {
+            profile.models.push(model.clone());
+        }
+    }
     for id in removed {
         if !ids.contains(id.as_str()) && !profile.remove.contains(&id) {
             profile.remove.push(id);
@@ -187,12 +195,45 @@ pub async fn derive_into_settings(state: &AppState) {
         tracing::info!("empty registry, skip omo profile derivation");
         return;
     }
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    crate::relay::expire_model_rejections(state, now_ms / 1000);
+    // The advertised list must equal the set the relay will actually route to,
+    // so it is filtered with the relay's own eligibility predicate: cooldowns
+    // and group benches count, and so does an account whose upstream answered
+    // that the model does not exist (a catalog entry can outlive it).
+    let candidates: BTreeSet<String> = snapshot
+        .models()
+        .keys()
+        .map(|id| id.to_string())
+        .chain(
+            state
+                .settings
+                .current()
+                .omo_profile
+                .as_ref()
+                .map(|profile| {
+                    profile
+                        .models
+                        .iter()
+                        .filter_map(|model| model.get("id").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        )
+        .collect();
+    let servable: BTreeSet<String> = candidates
+        .into_iter()
+        .filter(|id| !crate::relay::eligible_account_ids_for_model(state, id, now_ms).is_empty())
+        .collect();
     let settings = Arc::clone(&state.settings);
-    let pool = state.pool.load_full();
     let outcome = tokio::task::spawn_blocking(move || {
         settings.try_mutate(|settings| {
             let existing = settings.omo_profile.clone().unwrap_or_default();
-            let servable = |model: &str| !pool.routable_accounts_for_model(model).is_empty();
+            let servable = |model: &str| servable.contains(model);
             match crate::omo_profile_derive::derive_profile(&snapshot, &existing, &servable) {
                 Some(next) => {
                     settings.omo_profile = Some(next);
@@ -339,4 +380,35 @@ pub fn spawn(state: Arc<AppState>) -> ClineCatalogHandle {
         }
     });
     ClineCatalogHandle { stop, join }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str) -> Map<String, Value> {
+        json!({ "id": id }).as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn tombstoned_model_is_not_readmitted_by_a_catalog_refresh() {
+        let mut profile = OmoProfile {
+            models: vec![entry("keep-me")],
+            remove: vec!["cline-free/dead".to_string()],
+            ..Default::default()
+        };
+        let models = vec![entry("cline-free/dead"), entry("cline-free/alive")];
+        merge_profile(&mut profile, &models, &BTreeSet::new());
+        let ids: Vec<&str> = profile
+            .models
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !ids.contains(&"cline-free/dead"),
+            "tombstone must survive a refresh"
+        );
+        assert!(ids.contains(&"cline-free/alive"));
+        assert!(profile.remove.iter().any(|id| id == "cline-free/dead"));
+    }
 }
