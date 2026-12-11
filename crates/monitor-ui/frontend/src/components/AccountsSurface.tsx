@@ -1,4 +1,4 @@
-import { AlertTriangle, GripVertical } from "lucide-react";
+import { AlertTriangle, GripVertical, MoreHorizontal } from "lucide-react";
 import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import type { NormalizedAccount } from "../lib/accounts";
 import { extractDevinSlug } from "../lib/accounts";
@@ -658,6 +658,20 @@ export const AccountsSurface = ({
                 <span className="provider-count">{stats.total}</span>
                 <i className={stats.healthy > 0 ? "healthy" : ""} />
               </span>
+              {onProviderContextMenu && selectedProvider === item ? (
+                <button
+                  type="button"
+                  className="provider-tab-menu"
+                  aria-label={`${providerLabel(item)} options`}
+                  aria-haspopup="menu"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onProviderContextMenu(event, item);
+                  }}
+                >
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                </button>
+              ) : null}
             </label>
           );
         })}

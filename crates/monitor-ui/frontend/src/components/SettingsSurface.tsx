@@ -185,6 +185,8 @@ export interface SettingsSurfaceProps {
   readonly onRefreshModelRegistry?: () => void | Promise<void>;
   readonly agentsSlot?: ReactNode;
   readonly totpVaultSlot?: ReactNode;
+  /** Phone shell: no local gateway, login item, updater, or tunnel to manage. */
+  readonly remoteOnly?: boolean;
 }
 
 export function SettingsSurface({
@@ -267,6 +269,7 @@ export function SettingsSurface({
   onRefreshModelRegistry,
   agentsSlot,
   totpVaultSlot,
+  remoteOnly = false,
 }: SettingsSurfaceProps) {
   // Only rows the user has edited carry a draft; every other row renders the
   // server value, so server updates merge into non-dirty rows automatically.
@@ -623,30 +626,36 @@ export function SettingsSurface({
         >
           <header className="settings-section-head">
             <h2>Gateway & Connection</h2>
-            <p>Local inference proxy lifecycle, address binding, and desktop integration.</p>
+            <p>
+              {remoteOnly
+                ? "The remote gateway this app reads usage from."
+                : "Local inference proxy lifecycle, address binding, and desktop integration."}
+            </p>
           </header>
           <div className="settings-section-cards">
-            <Card className="settings-row-card gateway-process-card">
-              <div className="settings-row-copy">
-                <h3>Gateway process</h3>
-                <p>Starts automatically with Mahoquot; stop or restart the local proxy here.</p>
-              </div>
-              <div className="gateway-process-action">
-                <Badge tone={gatewayLifecycle === "running" ? "ok" : "neutral"}>
-                  {gatewayLifecycle === "running" ? "Running" : "Stopped"}
-                </Badge>
-                <Button
-                  disabled={blocks(pending, "gateway")}
-                  onClick={() => void onToggleGateway()}
-                >
-                  {pending === "gateway:lifecycle"
-                    ? "Working…"
-                    : gatewayLifecycle === "running"
-                      ? "Stop gateway"
-                      : "Start gateway"}
-                </Button>
-              </div>
-            </Card>
+            {remoteOnly ? null : (
+              <Card className="settings-row-card gateway-process-card">
+                <div className="settings-row-copy">
+                  <h3>Gateway process</h3>
+                  <p>Starts automatically with Mahoquot; stop or restart the local proxy here.</p>
+                </div>
+                <div className="gateway-process-action">
+                  <Badge tone={gatewayLifecycle === "running" ? "ok" : "neutral"}>
+                    {gatewayLifecycle === "running" ? "Running" : "Stopped"}
+                  </Badge>
+                  <Button
+                    disabled={blocks(pending, "gateway")}
+                    onClick={() => void onToggleGateway()}
+                  >
+                    {pending === "gateway:lifecycle"
+                      ? "Working…"
+                      : gatewayLifecycle === "running"
+                        ? "Stop gateway"
+                        : "Start gateway"}
+                  </Button>
+                </div>
+              </Card>
+            )}
 
             <Card className="settings-card">
               <header className="settings-card-head">
@@ -661,15 +670,24 @@ export function SettingsSurface({
               <div className="connection-fields connection-fields-grid">
                 <Field
                   label="Gateway URL"
-                  hint="Blank uses current origin (desktop default: http://127.0.0.1:18801)."
+                  hint={
+                    remoteOnly
+                      ? "Address of the gateway you run elsewhere, for example http://100.78.73.127:18801."
+                      : "Blank uses current origin (desktop default: http://127.0.0.1:18801)."
+                  }
                 >
                   <Input
                     aria-label="Gateway URL"
                     type="url"
                     inputMode="url"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                     aria-invalid={gatewayUrlError !== null && gatewayUrlError !== undefined}
                     value={baseUrl}
-                    placeholder="http://127.0.0.1:18801"
+                    placeholder={
+                      remoteOnly ? "http://100.78.73.127:18801" : "http://127.0.0.1:18801"
+                    }
                     onChange={(event) => onBaseUrlChange(event.target.value)}
                   />
                   {gatewayUrlError ? (
@@ -709,107 +727,113 @@ export function SettingsSurface({
               </div>
             </Card>
 
-            <Card className="settings-row-card">
-              <div className="settings-row-copy">
-                <h3>Desktop integration</h3>
-                <p>Launch the gateway, tray, and compact notch automatically when you log in.</p>
-              </div>
-              <label className="settings-switch-chip">
-                <input
-                  aria-label="Start Mahoquot at login"
-                  type="checkbox"
-                  checked={nativeSettings?.login_start_enabled ?? false}
-                  disabled={nativeSettingsBusy}
-                  onChange={(event) => void onLoginStartChange(event.target.checked)}
-                />
-                <span>Start at login</span>
-              </label>
-            </Card>
-
-            <Card className="settings-row-card">
-              <div className="settings-row-copy">
-                <h3>Notch position</h3>
-                <p>
-                  Where the notch docks vertically. It always hugs the right edge of the primary
-                  display.
-                </p>
-              </div>
-              <div className="settings-inline-select">
-                <select
-                  aria-label="Notch position"
-                  className="input"
-                  value={nativeSettings?.notch_position ?? "middle"}
-                  disabled={nativeSettingsBusy}
-                  onChange={(event) => {
-                    const next = event.currentTarget.value;
-                    void onNotchPositionChange(
-                      next === "top" || next === "bottom" ? next : "middle",
-                    );
-                  }}
-                >
-                  <option value="top">Top</option>
-                  <option value="middle">Middle</option>
-                  <option value="bottom">Bottom</option>
-                </select>
-              </div>
-            </Card>
-
-            <Card className="settings-card settings-compact-card">
-              <div className="settings-row-main">
-                <div className="settings-row-copy">
-                  <h3>Native notifications</h3>
-                  <p>
-                    Alert on account exhaustion, isolation, degraded history, or tunnel failure.
-                  </p>
-                </div>
-                <div className="settings-row-controls">
-                  <Badge tone={nativeSettings?.notifications === "available" ? "ok" : "warn"}>
-                    {nativeSettings?.notifications === "available"
-                      ? "Notifications ready"
-                      : nativeSettings?.notifications === "permission_denied"
-                        ? "Permission denied"
-                        : "Service unavailable"}
-                  </Badge>
-                  {nativeSettings?.notifications !== "available" ? (
-                    <Button
+            {remoteOnly ? null : (
+              <>
+                <Card className="settings-row-card">
+                  <div className="settings-row-copy">
+                    <h3>Desktop integration</h3>
+                    <p>
+                      Launch the gateway, tray, and compact notch automatically when you log in.
+                    </p>
+                  </div>
+                  <label className="settings-switch-chip">
+                    <input
+                      aria-label="Start Mahoquot at login"
+                      type="checkbox"
+                      checked={nativeSettings?.login_start_enabled ?? false}
                       disabled={nativeSettingsBusy}
-                      onClick={() => void onRequestNotificationPermission()}
-                    >
-                      {nativeSettingsBusy ? "Checking…" : "Enable notifications"}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              {nativeSettings?.action ? (
-                <p role="alert" className="settings-inline-alert">
-                  {nativeSettings.action}
-                </p>
-              ) : null}
-            </Card>
+                      onChange={(event) => void onLoginStartChange(event.target.checked)}
+                    />
+                    <span>Start at login</span>
+                  </label>
+                </Card>
 
-            <Card className="settings-row-card">
-              <div className="settings-row-copy">
-                <h3>Signed updates</h3>
-                <p>Update the desktop app and bundled gateway as one verified release unit.</p>
-              </div>
-              <div className="settings-row-controls">
-                <Badge tone={updateStatus?.available ? "warn" : "neutral"}>
-                  {updateStatus?.available
-                    ? updateStatus.version
-                    : updateStatus
-                      ? "Current"
-                      : "Verified"}
-                </Badge>
-                <Button disabled={updateBusy} onClick={onCheckUpdate}>
-                  {updateBusy && !updateStatus?.available ? "Checking…" : "Check for updates"}
-                </Button>
-                {updateStatus?.available ? (
-                  <Button disabled={updateBusy} onClick={onInstallUpdate}>
-                    {updateBusy ? "Installing…" : "Install signed update"}
-                  </Button>
-                ) : null}
-              </div>
-            </Card>
+                <Card className="settings-row-card">
+                  <div className="settings-row-copy">
+                    <h3>Notch position</h3>
+                    <p>
+                      Where the notch docks vertically. It always hugs the right edge of the primary
+                      display.
+                    </p>
+                  </div>
+                  <div className="settings-inline-select">
+                    <select
+                      aria-label="Notch position"
+                      className="input"
+                      value={nativeSettings?.notch_position ?? "middle"}
+                      disabled={nativeSettingsBusy}
+                      onChange={(event) => {
+                        const next = event.currentTarget.value;
+                        void onNotchPositionChange(
+                          next === "top" || next === "bottom" ? next : "middle",
+                        );
+                      }}
+                    >
+                      <option value="top">Top</option>
+                      <option value="middle">Middle</option>
+                      <option value="bottom">Bottom</option>
+                    </select>
+                  </div>
+                </Card>
+
+                <Card className="settings-card settings-compact-card">
+                  <div className="settings-row-main">
+                    <div className="settings-row-copy">
+                      <h3>Native notifications</h3>
+                      <p>
+                        Alert on account exhaustion, isolation, degraded history, or tunnel failure.
+                      </p>
+                    </div>
+                    <div className="settings-row-controls">
+                      <Badge tone={nativeSettings?.notifications === "available" ? "ok" : "warn"}>
+                        {nativeSettings?.notifications === "available"
+                          ? "Notifications ready"
+                          : nativeSettings?.notifications === "permission_denied"
+                            ? "Permission denied"
+                            : "Service unavailable"}
+                      </Badge>
+                      {nativeSettings?.notifications !== "available" ? (
+                        <Button
+                          disabled={nativeSettingsBusy}
+                          onClick={() => void onRequestNotificationPermission()}
+                        >
+                          {nativeSettingsBusy ? "Checking…" : "Enable notifications"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {nativeSettings?.action ? (
+                    <p role="alert" className="settings-inline-alert">
+                      {nativeSettings.action}
+                    </p>
+                  ) : null}
+                </Card>
+
+                <Card className="settings-row-card">
+                  <div className="settings-row-copy">
+                    <h3>Signed updates</h3>
+                    <p>Update the desktop app and bundled gateway as one verified release unit.</p>
+                  </div>
+                  <div className="settings-row-controls">
+                    <Badge tone={updateStatus?.available ? "warn" : "neutral"}>
+                      {updateStatus?.available
+                        ? updateStatus.version
+                        : updateStatus
+                          ? "Current"
+                          : "Verified"}
+                    </Badge>
+                    <Button disabled={updateBusy} onClick={onCheckUpdate}>
+                      {updateBusy && !updateStatus?.available ? "Checking…" : "Check for updates"}
+                    </Button>
+                    {updateStatus?.available ? (
+                      <Button disabled={updateBusy} onClick={onInstallUpdate}>
+                        {updateBusy ? "Installing…" : "Install signed update"}
+                      </Button>
+                    ) : null}
+                  </div>
+                </Card>
+              </>
+            )}
           </div>
         </section>
 
@@ -1235,14 +1259,16 @@ export function SettingsSurface({
               ) : null}
             </Card>
 
-            <TunnelCard
-              status={tunnelStatus}
-              busy={tunnelBusy}
-              onDownload={onDownloadCloudflared}
-              onEnable={onEnableTunnel}
-              onDisable={onDisableTunnel}
-              onCopyUrl={onCopyTunnelUrl}
-            />
+            {remoteOnly ? null : (
+              <TunnelCard
+                status={tunnelStatus}
+                busy={tunnelBusy}
+                onDownload={onDownloadCloudflared}
+                onEnable={onEnableTunnel}
+                onDisable={onDisableTunnel}
+                onCopyUrl={onCopyTunnelUrl}
+              />
+            )}
             {onCreateScopedKey && onPatchScopedKey && onDeleteScopedKey ? (
               <SharedKeysCard
                 scopedKeys={scopedKeys}

@@ -1,0 +1,2372 @@
+   Compiling mahoquot-gateway v0.1.0 (/Volumes/T9-Mac/project/mahoquot-wt-mobile-ux/mahoquot-proxy/crates/gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8m 33s
+     Running unittests src/lib.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/mahoquot_gateway-34f9bd16f5c94f8d)
+
+running 1019 tests
+test account::identity_tests::antigravity_provider_name_slug_is_replaced_by_filename_identity ... ok
+test account::identity_tests::pool_order_defaults_to_alphabetical_when_no_manifest ... ok
+test account::codex_refresh_claim_tests::codex_claim_write_failure_prevents_dispatch ... ok
+test account::codex_refresh_claim_tests::codex_receipt_preflight_failure_prevents_dispatch ... ok
+test account::identity_tests::retry_override_alias_and_invalid_values_follow_canonical_precedence ... ok
+test account::identity_tests::zcode_provisioned_key_never_counts_as_expired ... ok
+test account::provider_kind_contract_tests::anthropic_credential_type_maps_to_claude ... ok
+test account::codex_grant_claim_tests::codex_pending_claim_survives_restart_without_dispatch ... ok
+test account::provider_kind_contract_tests::characterization_generic_account_supports_model ... ok
+test account::provider_kind_contract_tests::characterization_kiro_and_cursor_prefixes ... ok
+test account::provider_kind_contract_tests::characterization_unsupported_model_inheritance ... ok
+test account::provider_kind_contract_tests::claude_account_does_not_claim_antigravity_bound_models ... ok
+test account::provider_kind_contract_tests::characterization_codex_negative_space_exclusion ... ok
+test account::provider_kind_contract_tests::cline_credential_is_normalized_with_surface_headers_without_inventing_models ... ok
+test account::provider_kind_contract_tests::cline_normalization_preserves_authored_values_and_skips_other_providers ... ok
+test account::provider_kind_contract_tests::codex_does_not_claim_standard_claude_models ... ok
+test account::provider_kind_contract_tests::codex_cooldown_lifts_when_fresh_poll_shows_free_quota ... ok
+test account::provider_kind_contract_tests::cursor_and_kiro_own_their_reference_models ... ok
+test account::provider_kind_contract_tests::gemini_rate_limit_leaves_third_party_models_routable ... ok
+test account::provider_kind_contract_tests::group_cooldowns_survive_a_credential_rescan ... ok
+test account::provider_kind_contract_tests::successful_refresh_lifts_the_auth_failure_bench ... ok
+test account::provider_kind_contract_tests::successful_refresh_never_overrides_an_operator_disable ... ok
+test account::provider_kind_contract_tests::provider_membership_follows_catalog_bindings_not_model_names ... ok
+test account::codex_refresh_claim_tests::codex_grant_rejection_releases_claim ... ok
+test affinity_store::tests::a_clean_store_writes_nothing ... ok
+test affinity_store::tests::fnv_digest_is_a_fixed_constant ... ok
+test account::codex_refresh_claim_tests::codex_transport_failure_after_dispatch_retains_claim ... ok
+test affinity_store::tests::touch_ignores_an_unknown_binding ... ok
+test affinity_store::tests::touch_never_steals_a_binding_from_another_account ... ok
+test affinity_store::tests::touch_refreshes_an_active_binding ... ok
+test aistudio::tests::catalog_is_worker_owned_and_unknown_until_sent ... ok
+test aistudio::tests::concurrent_requests_are_correlated_by_id ... ok
+test aistudio::tests::disconnect_completes_inflight_request_as_error ... ok
+test account::codex_refresh_claim_tests::codex_crash_after_claim_returns_outcome_unknown_without_dispatch ... ok
+test aistudio::tests::review_worker_ownership_and_replacement ... ok
+test aistudio::tests::review_worker_status_does_not_wrap ... ok
+test aistudio::tests::ulw_gw5_catalog_membership_keeps_connection_order ... ok
+test aistudio::tests::ulw_gw5_owned_relay_bodies_keep_bytes_status_and_headers ... ok
+test aistudio::tests::unmatched_response_does_not_complete_other_request ... ok
+test aistudio::tests::worker_identity_is_explicit_and_nonempty ... ok
+test capability::tests::characterization_image_and_video_rejection_text ... ok
+test account::codex_refresh_claim_tests::codex_http_error_response_releases_claim ... ok
+test capability::tests::image_error_matches_captured_upstream_text ... ok
+test account::identity_tests::retry_override_survives_credential_load_and_snapshot ... ok
+test account::codex_refresh_claim_tests::codex_takeover_recreates_the_pending_receipt ... ok
+test affinity_store::tests::bindings_survive_a_reload ... ok
+test account::identity_tests::pool_order_respects_the_account_order_manifest ... ok
+test account::codex_refresh_claim_tests::codex_abandoned_claim_reaches_an_actionable_state ... ok
+test account::codex_refresh_claim_tests::codex_takeover_has_exactly_one_winner ... ok
+test account::codex_grant_claim_tests::codex_completed_receipt_reconciles_without_dispatch ... ok
+test capability::tests::unknown_provider_carries_code_and_param ... ok
+test claude_budget::tests::month_start_handles_first_and_last_second ... ok
+test claude_budget::tests::units_weight_cache_reads_at_a_tenth ... ok
+test claude_budget::tests::a_member_at_its_limit_is_over_and_one_below_is_not ... ok
+test claude_denial::tests::a_second_denial_inside_the_window_promotes ... ok
+test claude_budget::tests::unreadable_history_fails_closed ... ok
+test claude_denial::tests::quarantine_is_idempotent ... ok
+test claude_denial::tests::recorded_bodies_land_in_the_expected_class ... ok
+test claude_denial::tests::quarantine_tracks_and_clears_accounts ... ok
+test claude_denial::tests::the_reason_names_the_signature_not_the_body ... ok
+test claude_prefix_watch::tests::a_moved_cache_breakpoint_is_not_a_break ... ok
+test claude_prefix_watch::tests::an_appended_turn_is_not_a_break ... ok
+test claude_prefix_watch::tests::sessions_are_tracked_independently ... ok
+test claude_prefix_watch::tests::a_shorter_request_breaks_where_it_ends ... ok
+test claude_prefix_watch::tests::an_edited_earlier_block_reports_its_position_and_kind ... ok
+test affinity_store::tests::entries_idle_past_the_ttl_are_dropped_on_load ... ok
+test account::codex_grant_claim_tests::codex_concurrent_grant_claim_prevents_second_dispatch ... ok
+test claude_wire::tests::build_preserves_tools_system_and_isolates_sessions ... ok
+test claude_wire::tests::build_with_headers_preserves_native_cli_profile ... ok
+test claude_wire::tests::cch_matches_the_reference_vectors ... ok
+test claude_wire::tests::fingerprint_matches_the_official_capture ... ok
+test aistudio::tests::review_pending_cancel_timeout_queue_and_capacity ... ok
+test affinity_store::tests::the_cap_drops_the_oldest_entries ... ok
+test claude_wire::tests::messages_url_preserves_custom_port ... ok
+test claude_wire::tests::only_api_anthropic_com_is_direct ... ok
+test claude_wire::tests::cch_reproduces_official_2_1_316_tool_roundtrip_bytes ... ok
+test claude_wire::tests::session_isolation_without_affinity ... ok
+test cline_usage::tests::anchor_window_opens_closed_window_only ... ok
+test claude_wire::tests::synthesized_history_does_not_invent_turn_position ... ok
+test cline_usage::tests::cap_429_is_ignored_for_past_resets ... ok
+test capability::tests::video_error_matches_captured_upstream_text ... ok
+test cline_usage::tests::cap_429_names_exact_reset_and_marks_budget_consumed ... ok
+test cline_usage::tests::elapsed_upstream_reset_rolls_over_before_estimated_deadline ... ok
+test cline_usage::tests::observe_accumulates_without_capping ... ok
+test capability::tests::unimplemented_media_models_are_not_advertised_as_routable ... ok
+test cline_usage::tests::per_model_trackers_stay_independently_budgeted ... ok
+test cline_usage::tests::seed_fills_history_without_rolling_back_live_traffic ... ok
+test cline_usage::tests::seeded_windows_emit_buckets_until_reset ... ok
+test cline_usage::tests::window_rollover_resets_usage ... ok
+test capability::tests::open_bindings_do_not_gain_non_chat_capabilities_implicitly ... ok
+test capability::tests::reference_backed_image_models_pass_surface_gate ... ok
+test compat::bounded_stream_tests::a_200_stream_that_opens_with_a_rate_limit_error_fails_over ... ok
+test compat::bounded_stream_tests::a_request_shaped_stream_error_is_passed_through_not_failed_over ... ok
+test compat::bounded_stream_tests::a_served_stream_releases_every_buffered_byte_in_order ... ok
+test compat::bounded_stream_tests::a_kiro_frame_limit_failure_stops_polling_and_drops_the_upstream ... ok
+test compat::bounded_stream_tests::a_cursor_frame_limit_failure_stops_polling_and_drops_the_upstream ... ok
+test compat::bounded_stream_tests::a_message_that_stops_after_thinking_alone_fails_over ... ok
+test compat::bounded_stream_tests::a_stream_that_ends_without_any_content_fails_over ... ok
+test compat::bounded_stream_tests::an_early_request_denial_is_not_served_as_a_success ... ok
+test compat::bounded_stream_tests::bounded_nonstream_append_allows_exactly_the_cap ... ok
+test compat::bounded_stream_tests::bounded_nonstream_append_enforces_the_cap ... ok
+test compat::bounded_stream_tests::anthropic_nonempty_text_releases_preamble ... ok
+test compat::bounded_stream_tests::responses_and_gemini_idle_tick_is_complete_comment ... ok
+test compat::bounded_stream_tests::translate_stall_budget_accounts_only_upstream_wait ... ok
+test compat::chat::tests::a_malformed_frame_fails_the_stream_instead_of_vanishing ... ok
+test compat::bounded_stream_tests::thinking_followed_by_text_is_released_whole ... ok
+test compat::chat::tests::buffered_chat_completion_carries_text_usage_and_tools ... ok
+test compat::chat_parser_tests::a_chat_session_parser_decodes_chat_frames ... ok
+test compat::chat::tests::chat_stream_tool_fragments_keep_their_identity ... ok
+test compat::chat_parser_tests::a_content_tail_without_a_trailing_delimiter_is_served ... ok
+test compat::chat_parser_tests::a_failure_reason_arriving_in_a_later_chunk_still_fails_over ... ok
+test compat::chat_parser_tests::a_malformed_function_call_preamble_fails_over ... ok
+test compat::chat_parser_tests::a_prompt_level_block_is_passed_through_not_held ... ok
+test compat::chat_parser_tests::a_text_fragment_before_a_failure_reason_still_fails_over ... ok
+test compat::chat_parser_tests::a_thinking_prelude_keeps_the_hold_until_real_text_arrives ... ok
+test compat::chat_parser_tests::a_token_limit_stop_is_passed_through_not_failed_over ... ok
+test compat::bounded_stream_tests::anthropic_empty_text_preamble_remains_retryable ... ok
+test compat::chat_parser_tests::a_tool_call_preamble_releases_the_stream_unchanged ... ok
+test compat::chat::tests::chat_stream_deltas_reach_the_responses_renderer_as_text ... ok
+test compat::chat_parser_tests::an_explicit_error_frame_is_passed_through_not_failed_over ... ok
+test compat::chat_parser_tests::only_a_degenerate_generation_carries_the_retry_marker ... ok
+test compat::chat_parser_tests::content_verdicts_are_passed_through_not_failed_over ... ok
+test compat::claude::contract_tests::anthropic_json_to_openai_preserves_thinking_as_reasoning_content ... ok
+test compat::claude::contract_tests::anthropic_usage_with_cache_creation_input_tokens_parses_into_cache_write_tokens ... ok
+test compat::claude::contract_tests::a_tiny_max_tokens_rejects_incompatible_thinking ... ok
+test compat::claude::contract_tests::byte_scan_matches_the_parsed_check ... ok
+test compat::claude::contract_tests::cache_breakpoint_lands_before_a_trailing_effort_message ... ok
+test compat::claude::contract_tests::custom_prefix_is_stripped_exactly_once ... ok
+test compat::claude::contract_tests::client_tool_args_follow_their_block_after_a_server_tool ... ok
+test compat::claude::contract_tests::consecutive_tool_results_share_one_user_turn ... ok
+test compat::claude::contract_tests::empty_stream_keeps_upstream_stop_reason_and_missing_output_tokens ... ok
+test compat::claude::contract_tests::anthropic_tool_result_images_survive_codex_request_normalization ... ok
+test compat::claude::contract_tests::diagnostics_count_content_and_reset_per_message ... ok
+test compat::claude::contract_tests::mid_conversation_effort_model_gate_matches_documented_ids ... ok
+test compat::claude::contract_tests::image_parts_translate_to_anthropic_blocks ... ok
+test compat::claude::contract_tests::mid_conversation_effort_emits_a_system_message_for_supported_models ... ok
+test compat::claude::contract_tests::mid_conversation_effort_without_a_supported_model_uses_top_level_effort ... ok
+test compat::claude::contract_tests::non_stream_web_search_result_becomes_text_not_a_tool_call ... ok
+test compat::claude::contract_tests::omitted_max_tokens_defaults_generously ... ok
+test compat::claude::contract_tests::later_system_instructions_preserve_the_cached_history_prefix ... ok
+test compat::claude::contract_tests::reasoning_effort_maps_to_the_upstream_thinking_budget ... ok
+test compat::claude::contract_tests::r24_history_names_match_definitions_without_double_prefix ... ok
+test compat::claude::contract_tests::relay_usage_reported_only_on_message_delta_is_kept ... ok
+test compat::claude::contract_tests::signature_delta_opens_a_thinking_block ... ok
+test compat::claude::contract_tests::r23_blocks_allocate_from_zero_and_never_reuse_indices ... ok
+test compat::claude::contract_tests::server_web_search_never_surfaces_as_a_client_tool_call ... ok
+test compat::claude::contract_tests::system_content_parts_are_preserved ... ok
+test compat::claude::contract_tests::thinking_delta_is_not_visible_text ... ok
+test compat::claude::contract_tests::r28_bidirectional_tool_choice_and_parallel_semantics ... ok
+test compat::claude::contract_tests::tool_prefixing_is_idempotent_and_preserves_builtins ... ok
+test compat::claude::contract_tests::unknown_efforts_are_rejected ... ok
+test compat::claude::openai_to_anthropic_tests::adaptive_catalog_numeric_suffix_retains_budget_mode ... ok
+test compat::claude::openai_to_anthropic_tests::breakpoints_within_the_limit_are_untouched ... ok
+test compat::claude::openai_to_anthropic_tests::client_breakpoints_are_left_untouched_and_thinking_is_skipped ... ok
+test compat::claude::openai_to_anthropic_tests::empty_content_is_not_sent_as_a_blank_block ... ok
+test compat::claude::openai_to_anthropic_tests::adaptive_effort_uses_canonical_levels_and_auto_omits_effort ... ok
+test compat::claude::contract_tests::stream_blocks_pair_start_and_stop_across_transitions ... ok
+test compat::claude::openai_to_anthropic_tests::explicit_text_format_is_a_noop_for_claude ... ok
+test compat::claude::openai_to_anthropic_tests::explicitly_supported_xhigh_is_not_rewritten_to_max ... ok
+test compat::claude::openai_to_anthropic_tests::excess_client_breakpoints_are_capped_at_the_provider_limit ... ok
+test compat::claude::openai_to_anthropic_tests::invalid_effort_and_insufficient_manual_output_budget_are_conflicts ... ok
+test compat::claude::openai_to_anthropic_tests::response_format_rejected_as_unsupported_conflict ... ok
+test compat::claude::openai_to_anthropic_tests::message_with_only_null_content_is_dropped_entirely ... ok
+test compat::claude::openai_to_anthropic_tests::manual_budget_preserves_numeric_input_and_respects_output_limit ... ok
+test compat::claude::openai_to_anthropic_tests::runtime_profile_not_model_name_selects_adaptive_and_range ... ok
+test compat::claude::openai_to_anthropic_tests::suffix_none_disables_thinking_even_if_body_sets_high ... ok
+test compat::claude::openai_to_anthropic_tests::test_ensure_claude_code_system_instruction ... ok
+test compat::claude::openai_to_anthropic_tests::suffix_overrides_body_reasoning_and_strips_suffix ... ok
+test compat::claude::openai_to_anthropic_tests::thinking_normalizes_temperature_to_one ... ok
+test compat::claude::openai_to_anthropic_tests::unsupported_profile_rejects_thinking_but_unknown_custom_keeps_manual_contract ... ok
+test compat::claude::openai_to_anthropic_tests::translated_requests_mark_only_the_conversation_tail_for_caching ... ok
+test compat::claude::tests::anthropic_tool_results_precede_user_followup ... ok
+test compat::claude::tests::anthropic_render_usage_excludes_known_caches ... ok
+test compat::claude::tests::anthropic_cache_usage_is_inclusive_json_and_stream ... ok
+test compat::claude::tests::anthropic_url_images_survive_chat_translation ... ok
+test compat::claude::tests::anthropic_thinking_controls_survive_codex_plan ... ok
+test compat::claude::tests::claude_honors_max_completion_tokens ... ok
+test compat::claude::tests::claude_stop_controls_cross_map ... ok
+test compat::cursor::exec_grep_tests::count_mode_sums_per_file_counts ... ok
+test compat::cursor::exec_grep_tests::files_mode_lists_paths ... ok
+test compat::cursor::exec_grep_tests::content_mode_groups_matches_by_file ... ok
+test compat::command_code::tests::command_code_oauth_uses_cli_wire ... ok
+test compat::claude::tests::claude_replays_signed_assistant_reasoning_before_tools ... ok
+test compat::cursor::exec_reply_tests::unsupported_exec_request_throws_and_closes_instead_of_hanging ... ok
+test compat::cursor::exec_shell_tests::a_split_multibyte_character_waits_for_its_continuation ... ok
+test compat::cursor::exec_shell_tests::invalid_utf8_is_drained_instead_of_held_back ... ok
+test claude_wire::tests::native_roundtrip_preserves_official_attribution ... ok
+test account::codex_refresh_claim_tests::codex_completed_receipt_reconciles_without_dispatch ... ok
+test compat::cursor::exec_shell_tests::output_is_reported_while_the_command_runs ... ok
+test account::codex_refresh_claim_tests::codex_concurrent_grant_claim_prevents_second_dispatch ... ok
+test compat::cursor::exec_shell_tests::truncation_is_announced_to_the_model ... ok
+test compat::cursor::tests::a_request_without_messages_is_a_translation_error_not_a_panic ... ok
+test compat::cursor::tests::cursor_decoder_fails_on_an_oversized_declared_frame ... ok
+test compat::cursor::tests::cursor_image_only_encodes_selected_image ... ok
+test compat::cursor::exec_write_tests::read_exec_reports_a_missing_file_as_file_not_found ... ok
+test compat::cursor::tests::cursor_reply_queue_full_surfaces_failure_instead_of_dropping ... ok
+test compat::cursor::tests::cursor_kv_set_then_get_preserves_bytes ... ok
+test compat::cursor::tests::request_is_wrapped_in_agent_client_message ... ok
+test compat::cursor::tests::root_prompts_without_conversational_text_are_rejected ... ok
+test compat::cursor::tests::server_kv_and_context_requests_receive_matching_client_replies ... ok
+test compat::cursor::tests::system_prompt_does_not_duplicate_the_current_turn ... ok
+test compat::cursor::tests::thinking_and_error_trailers_are_not_success_text ... ok
+test compat::cursor::tests::trailing_system_message_does_not_replace_user_prompt ... ok
+test compat::cursor::tests::turn_end_usage_is_preserved ... ok
+test compat::devin::tests::test_bounded_allocation_private_unit_seam ... ok
+test compat::events::bounded_accumulation_tests::push_raw_data_accepts_a_chunk_holding_many_valid_frames ... ok
+test account::codex_refresh_claim_tests::codex_takeover_persists_the_rotated_grant ... ok
+test compat::cursor::exec_write_tests::write_exec_prefers_raw_bytes_over_text ... ok
+test compat::cursor::exec_write_tests::write_exec_creates_the_file_and_echoes_it_when_asked ... ok
+test compat::events::cache_presence_tests::cache_presence_distinguishes_response_usage_values ... ok
+test compat::cursor::exec_grep_tests::grep_finds_a_pattern_through_the_resolved_tool ... ok
+test compat::exec_bridge::tests::a_non_200_response_is_not_relayed ... ok
+test compat::exec_bridge::tests::an_unreachable_sidecar_is_reported_instead_of_falling_back ... ok
+test compat::exec_bridge::tests::bare_host_defaults_to_the_sidecar_port ... ok
+test compat::exec_bridge::tests::frames_round_trip_through_the_wire_format ... ok
+test compat::gemini::signature_tests::a_parked_signature_replays_into_the_next_request ... ok
+test compat::gemini::signature_tests::a_present_cache_read_metric_is_known_and_an_absent_one_is_not ... ok
+test compat::gemini::signature_tests::a_reused_call_id_with_other_arguments_does_not_replay_a_stale_signature ... ok
+test compat::gemini::signature_tests::a_scoped_request_carries_a_stable_session_id_and_an_unscoped_one_omits_it ... ok
+test compat::gemini::signature_tests::a_signature_parked_under_one_session_never_replays_into_another ... ok
+test compat::gemini::signature_tests::an_antigravity_request_nests_the_session_id_under_request ... ok
+test compat::gemini::signature_tests::an_unparked_history_call_falls_back_to_the_bypass_sentinel ... ok
+test compat::gemini::signature_tests::an_unscoped_conversion_parks_nothing_and_replays_nothing ... ok
+test compat::gemini::signature_tests::client_visible_call_ids_stay_short_for_large_signatures ... ok
+test compat::gemini::signature_tests::decoder_carries_a_standalone_signature_part_into_the_next_call_id ... ok
+test compat::gemini::signature_tests::decoder_emits_reasoning_delta_for_thought_parts ... ok
+test compat::gemini::signature_tests::decoder_parks_the_signature_under_the_native_call_id ... ok
+test compat::gemini::signature_tests::decoder_shares_a_pending_signature_across_parallel_calls ... ok
+test compat::gemini::signature_tests::function_role_scalar_responses_wrap_into_a_struct ... ok
+test compat::gemini::signature_tests::gemini_json_to_openai_parks_the_signature_under_the_native_call_id ... ok
+test compat::gemini::signature_tests::gemini_json_to_openai_separates_reasoning_content ... ok
+test compat::gemini::signature_tests::image_data_urls_become_inline_data_parts ... ok
+test compat::gemini::signature_tests::independent_responses_keep_distinct_native_tool_call_ids ... ok
+test compat::gemini::signature_tests::malformed_tool_schema_returns_error_without_panicking ... ok
+test compat::gemini::signature_tests::plain_call_id_in_tool_response_matches_signed_assistant_call ... ok
+test compat::gemini::signature_tests::plain_call_ids_decode_without_signature ... ok
+test compat::gemini::signature_tests::repeated_openai_call_ids_are_disambiguated_chronologically ... ok
+test compat::gemini::signature_tests::request_history_attaches_signature_from_tool_call_id ... ok
+test compat::gemini::signature_tests::request_history_stays_signature_free_for_plain_ids ... ok
+test compat::gemini::signature_tests::safety_settings_are_included_with_block_none ... ok
+test compat::gemini::signature_tests::scalar_tool_responses_wrap_into_a_struct ... ok
+test compat::gemini::signature_tests::signed_history_calls_keep_their_thought_signature ... ok
+test compat::gemini::signature_tests::split_stop_and_trailing_usage_retains_usage_at_eof ... ok
+test compat::gemini::signature_tests::synthetic_call_ids_stay_unique_when_upstream_omits_them ... ok
+test compat::gemini::signature_tests::thinking_config_generated_for_high_flash_models ... ok
+test compat::gemini::signature_tests::thinking_config_respects_reasoning_effort ... ok
+test compat::gemini::signature_tests::thought_signature_round_trips_through_call_ids ... ok
+test compat::gemini::signature_tests::tool_choice_mode_maps_correctly ... ok
+test compat::gemini::signature_tests::tool_responses_resolve_the_function_name_from_tool_call_id ... ok
+test compat::gemini::signature_tests::tool_responses_without_a_known_call_id_fail_explicitly ... ok
+test compat::gemini::signature_tests::trailing_model_turn_is_stripped_to_avoid_upstream_rejection ... ok
+test compat::gemini::signature_tests::truncated_stream_without_finish_reason_fails_at_eof ... ok
+test compat::gemini::signature_tests::unsigned_history_pairs_use_bypass_signature_and_are_preserved ... ok
+test compat::gemini::signature_tests::unsigned_tool_call_with_text_is_preserved_with_bypass_signature ... ok
+test compat::gemini::tests::gemini_buffered_usage_includes_thoughts_and_cache ... ok
+test compat::gemini::tests::gemini_explicit_budget_beats_model_default ... ok
+test compat::gemini::tests::gemini_finish_reason_safety_is_not_success ... ok
+test compat::gemini::tests::gemini_input_audio_is_rejected ... ok
+test compat::gemini::tests::gemini_local_ref_schema_is_resolved ... ok
+test compat::gemini::tests::gemini_response_format_on_generic_and_antigravity ... ok
+test compat::bounded_stream_tests::an_sse_limit_failure_stops_polling_and_drops_the_upstream ... ok
+test compat::gemini::tests::gemini_stop_sequences_are_forwarded ... ok
+test compat::gemini::tests::non_tool_fields_are_untouched_by_the_sanitizer ... ok
+test compat::gemini::tests::gemini_tool_name_codec_roundtrips ... ok
+test compat::gemini::tests::tool_parameters_fold_oneof_into_anyof ... ok
+test compat::gemini::tests::tool_parameters_strip_gemini_rejected_keywords_recursively ... ok
+test compat::kimi::tests::collector_does_not_publish_when_stream_is_truncated ... ok
+test compat::gemini::tests::tool_parameters_gain_items_for_every_array_node ... ok
+test compat::kimi::tests::cyclic_schema_is_rejected_when_local_ref_recurses ... ok
+test compat::kimi::tests::collector_keeps_signature_and_tool_input_when_chunks_split_every_byte ... ok
+test compat::kimi::tests::direct_formats_preserve_fields_when_preparing_model ... ok
+test compat::kimi::tests::operational_error_keeps_replay_when_upstream_is_unavailable ... ok
+test compat::kimi::tests::rejected_replay_is_cleared_when_upstream_returns_validation_error ... ok
+test compat::kimi::tests::replay_expires_when_injected_clock_reaches_ttl ... ok
+test compat::kimi::tests::replay_is_isolated_when_any_scope_component_changes ... ok
+test compat::kimi::tests::replay_rejects_mismatched_content_when_tool_arguments_changed ... ok
+test compat::kimi::tests::replay_restores_signed_blocks_when_matching_tool_history_returns ... ok
+test compat::kimi::tests::responses_outputs_are_contiguous_when_parallel_calls_have_intervening_messages ... ok
+test compat::kimi::tests::schema_and_temperature_are_normalized_when_chat_has_local_refs ... ok
+test compat::kimi::tests::oversized_content_is_not_cached_when_block_bound_is_exceeded ... ok
+test compat::kimi::tests::tool_link_is_inferred_when_one_pending_call_exists ... ok
+test compat::kimi::tests::stale_failure_cannot_clear_when_newer_completion_changed_generation ... ok
+test compat::kiro::tests::clean_aws_eof_completes_without_stop_reason_at_every_split ... ok
+test compat::kiro::tests::decodes_streamed_tool_call_into_codex_events ... ok
+test compat::kiro::tests::error_payload_emits_failed_event_and_prevents_completed ... ok
+test compat::kiro::tests::kiro_context_usage_after_stop_reason_still_records_usage ... ok
+test compat::kiro::tests::kiro_context_usage_fills_tokens_when_upstream_sends_no_token_usage ... ok
+test compat::kiro::tests::kiro_context_usage_is_capped_at_a_full_window ... ok
+test compat::kiro::tests::kiro_decoder_fails_on_an_oversized_declared_frame ... ok
+test compat::cursor::tests::exec_write_rejects_dotdot_escape ... ok
+test compat::kiro::tests::kiro_metadata_usage_survives_stop_and_eof ... ok
+test compat::kiro::tests::kiro_prior_tool_result_survives_new_user ... ok
+test compat::exec_bridge::tests::a_live_sidecar_answers_with_frames ... ok
+test compat::kiro::tests::kiro_token_usage_wins_over_context_usage ... ok
+test compat::kiro::tests::kiro_without_any_usage_signal_reports_none ... ok
+test compat::kiro::tests::kiro_zero_context_usage_is_ignored ... ok
+test compat::kiro::tests::multibyte_split_across_chunks_survives_reassembly ... ok
+test compat::kiro::tests::kiro_redacted_reasoning_roundtrips ... ok
+test compat::kiro::tests::profile_reasoning_and_object_tool_input_follow_reference_wire ... ok
+test compat::kiro::tests::normal_message_and_partial_aws_frames_are_not_errors ... ok
+test compat::kiro::tests::replays_tool_results_images_and_reasoning_on_kiro_wire ... ok
+test compat::kiro::tests::truncated_aws_frame_fails_instead_of_completing ... ok
+test compat::meta::tests::failed_event_never_becomes_successful_completion ... ok
+test compat::meta::tests::known_foreign_envelopes_are_removed_without_changing_muse_ciphertext ... ok
+test compat::meta::tests::invalid_ciphertext_drops_orphan_id_unless_stored ... ok
+test compat::meta::tests::terminal_output_recovers_indexed_reasoning_without_cross_request_state ... ok
+test compat::meta::tests::opaque_reasoning_round_trip_preserves_ciphertext_and_order ... ok
+test compat::mimo::tests::a_body_without_messages_is_untouched ... ok
+test compat::mimo::tests::an_existing_system_message_carrying_the_marker_is_left_alone ... ok
+test compat::mimo::tests::the_marker_is_prepended_once_and_never_duplicated ... ok
+test compat::mimo::tests::the_session_affinity_id_is_stable_for_the_process ... ok
+test compat::render::gemini_stream_tests::created_event_overrides_response_id ... ok
+test compat::render::gemini_stream_tests::non_streaming_gemini_carries_tool_calls_and_a_matching_finish_reason ... ok
+test compat::render::gemini_stream_tests::reasoning_signature_is_emitted_as_thought_signature_part ... ok
+test compat::render::gemini_stream_tests::terminal_frame_sets_stop_and_stream_has_no_done_sentinel ... ok
+test compat::render::gemini_stream_tests::text_deltas_stream_immediately_and_usage_rides_the_terminal_frame ... ok
+test compat::render::open_frame_tests::open_emits_role_chunk_once ... ok
+test compat::render::gemini_stream_tests::tool_calls_stream_as_function_call_parts_with_restored_arguments ... ok
+test compat::render::open_frame_tests::tick_keeps_a_chat_stream_alive_without_terminating_it ... ok
+test compat::render::open_frame_tests::tick_stops_once_the_stream_is_terminated ... ok
+test compat::render::openai_stream_tests::cache_presence_render_omits_missing_but_retains_zero_and_positive ... ok
+test compat::render::openai_stream_tests::reasoning_deltas_forward_as_reasoning_content ... ok
+test compat::render::tests::codex_incomplete_preserves_chat_reason_and_usage ... ok
+test compat::request::prompt_cache_key_tests::blank_prompt_cache_key_is_omitted ... ok
+test compat::render::tests::codex_done_only_arguments_survive_chat_rendering ... ok
+test compat::request::prompt_cache_key_tests::drops_unsupported_sampling_knobs ... ok
+test compat::request::prompt_cache_key_tests::extract_model_strips_suffix ... ok
+test compat::request::prompt_cache_key_tests::effort_marker_becomes_a_configuration_update_item ... ok
+test compat::request::prompt_cache_key_tests::inbound_responses_text_format_preserved ... ok
+test compat::request::prompt_cache_key_tests::injects_stable_prompt_cache_key_when_provided ... ok
+test compat::request::prompt_cache_key_tests::invalid_negative_budget_suffix_rejected ... ok
+test compat::request::prompt_cache_key_tests::malformed_suffix_syntax_rejected ... ok
+test compat::request::prompt_cache_key_tests::maps_json_schema_response_format ... ok
+test compat::request::prompt_cache_key_tests::maps_inbound_responses_reasoning_effort ... ok
+test compat::request::prompt_cache_key_tests::maps_reasoning_effort_to_codex_reasoning_effort ... ok
+test compat::request::prompt_cache_key_tests::messages_have_explicit_type_message ... ok
+test compat::request::prompt_cache_key_tests::non_object_reasoning_rejected ... ok
+test compat::request::prompt_cache_key_tests::non_object_response_format_rejected ... ok
+test compat::request::prompt_cache_key_tests::non_string_reasoning_effort_rejected ... ok
+test compat::request::prompt_cache_key_tests::non_string_reasoning_object_effort_rejected ... ok
+test compat::request::prompt_cache_key_tests::numeric_suffix_converts_to_discrete_level ... ok
+test compat::request::prompt_cache_key_tests::omits_prompt_cache_key_without_identity ... ok
+test compat::request::prompt_cache_key_tests::reasoning_without_effort_defaults_to_medium ... ok
+test compat::request::prompt_cache_key_tests::omitted_reasoning_defaults_to_canonical_medium ... ok
+test compat::request::prompt_cache_key_tests::response_format_json_schema_missing_schema_object_rejected ... ok
+test compat::request::prompt_cache_key_tests::response_format_json_object_mapped ... ok
+test compat::request::prompt_cache_key_tests::response_format_missing_type_rejected ... ok
+test compat::request::prompt_cache_key_tests::response_format_text_mapped ... ok
+test compat::request::prompt_cache_key_tests::response_format_unsupported_type_rejected ... ok
+test compat::request::prompt_cache_key_tests::suffix_medium_applies_without_body_param ... ok
+test compat::request::prompt_cache_key_tests::suffix_none_overrides_high_body_reasoning_effort ... ok
+test compat::request::prompt_cache_key_tests::suffix_overrides_body_reasoning_effort ... ok
+test compat::request::prompt_cache_key_tests::unsupported_thinking_level_rejected ... ok
+test compat::request::prompt_cache_key_tests::unsupported_model_folds_the_update_into_the_request_effort ... ok
+test compat::request::tests::codex_explicit_reasoning_summary_is_retained ... ok
+test compat::request::tests::codex_long_call_ids_keep_injective_pairing ... ok
+test compat::responses::effort_cache_tests::configuration_update_becomes_an_effort_marker ... ok
+test compat::responses::tests::responses_claude_controls_survive_translation ... ok
+test compat::responses::tests::compact_requests_summary_and_rejects_tool_only_reply ... ok
+test compat::responses::tests::responses_tool_output_array_retains_image_order ... ok
+test compat::signature_ledger::tests::a_byte_budget_evicts_least_recently_used_entries_first ... ok
+test compat::signature_ledger::tests::a_bounded_snapshot_keeps_the_most_recently_used_entries ... ok
+test compat::signature_ledger::tests::a_different_tool_name_or_missing_call_never_replays ... ok
+test compat::signature_ledger::tests::a_corrupt_snapshot_starts_empty_instead_of_failing ... ok
+test compat::signature_ledger::tests::an_active_read_survives_capacity_pressure_that_evicts_a_cold_entry ... ok
+test compat::signature_ledger::tests::an_expired_entry_is_dropped_and_excluded_from_the_snapshot ... ok
+test compat::signature_ledger::tests::a_restored_snapshot_replays_after_a_restart ... ok
+test compat::signature_ledger::tests::an_in_memory_ledger_never_writes_a_snapshot_file ... ok
+test compat::signature_ledger::tests::equivalent_json_arguments_hit_and_different_values_miss ... ok
+test compat::signature_ledger::tests::eviction_keeps_the_order_index_and_byte_total_consistent ... ok
+test compat::signature_ledger::tests::restore_rebuilds_recency_so_the_coldest_restored_entry_evicts_first ... ok
+test compat::signature_ledger::tests::scopes_do_not_share_entries_across_models_or_sessions ... ok
+test compat::signature_ledger::tests::stats_count_replay_hits_misses_and_unsigned_replays ... ok
+test compat::signature_ledger::tests::synthetic_ids_never_repeat ... ok
+test compat::signature_ledger::tests::shutdown_flushes_the_pending_snapshot ... ok
+test compat::xai::tests::encrypted_content_when_invalid_is_removed_without_dropping_summary ... ok
+test compat::xai::tests::replay_when_any_scope_component_differs_does_not_leak ... ok
+test compat::xai::tests::replay_when_assistant_history_is_ambiguous_is_not_inserted ... ok
+test compat::xai::tests::replay_when_expired_or_websocket_continuation_is_not_inserted ... ok
+test compat::xai::tests::replay_when_same_scope_is_normalized_and_deduplicated ... ok
+test compat::xai::tests::schema_when_exact_codex_app_or_invalid_union_is_repaired ... ok
+test compat::zcode::tests::cache_control_marks_last_message_block_only ... ok
+test compat::zcode::tests::coerces_unrecognized_caller_system_entries_to_text ... ok
+test compat::zcode::tests::drops_claude_code_identity_but_keeps_caller_content ... ok
+test compat::zcode::tests::metadata_user_id_preserves_other_fields ... ok
+test compat::zcode::tests::official_blocks_carry_cache_control ... ok
+test compat::zcode::tests::prepends_official_blocks_and_merges_powered_by ... ok
+test compat::zcode::tests::unknown_model_ids_pass_through ... ok
+test config::tests::bind_addr_defaults_to_loopback ... ok
+test config::tests::bind_addr_env_wins_over_cli ... ok
+test config::tests::explicit_cli_bind_addr_wins_over_default ... ok
+test config::tests::unauthenticated_non_loopback_bind_requires_warning ... ok
+test cp_routes::tests::empty_body_parses_as_an_empty_object ... ok
+test cp_routes::tests::missing_multipart_field_is_none ... ok
+test cp_routes::tests::multipart_model_is_extracted_from_the_part_body ... ok
+test devin_catalog::tests::devin_cache_insert_replaces_older_revisions_and_skips_inactive_slugs ... ok
+test compat::kiro::tests::aws_error_frames_fail_at_every_chunk_boundary_after_text ... ok
+test compat::exec_bridge::tests::a_live_sidecar_greps_real_files ... ok
+test discovery::tests::final_destruction_wakes_and_joins_owned_responder ... ok
+test devin_catalog::tests::devin_cache_keys_are_pool_account_ids ... ok
+test discovery::tests::mdns_compressed_rdata_resolves_packet_offsets ... ok
+test discovery::tests::mdns_rejects_invalid_compression_and_rdata_bounds ... ok
+test discovery::tests::responder_completion_errors_are_not_success ... ok
+test discovery::tests::test_discovery_manager_lifecycle ... ok
+test discovery::tests::test_filter_interfaces_explicit_include_overrides_docker ... ok
+test discovery::tests::test_filter_interfaces_physical_only ... ok
+test discovery::tests::test_format_instance_name_default_and_custom ... ok
+test discovery::tests::responder_panic_is_joined_and_timeout_retains_owner ... ok
+test discovery::tests::test_mdns_goodbye_packet ... ok
+test discovery::tests::test_mdns_packet_encode_decode_roundtrip ... ok
+test discovery::tests::test_sanitize_subtype ... ok
+test discovery::tests::test_txt_record_generation_within_limits ... ok
+test discovery::tests::test_validate_service_type ... ok
+test egress_supervisor::tests::test_check_tcp_port_live ... ok
+test egress_supervisor::tests::test_is_supervision_needed_detection ... ok
+test home::tests::test_ambiguous_dispatch_fencing ... ok
+test home::tests::test_concurrency_release_flusher ... ok
+test home::tests::test_encode_resp_array ... ok
+test home::tests::test_home_client_active_global ... ok
+test home::tests::test_loopback_resp_interaction ... ok
+test home::tests::test_normalize_fingerprint ... ok
+test home::tests::test_normalize_home_port ... ok
+test home::tests::test_parse_jwt_claims_missing_fields ... ok
+test home::tests::test_parse_jwt_claims_valid ... ok
+test home::tests::test_pinning_verifier_requires_ca_chain_verifier ... ok
+test home::tests::test_read_resp_bulk_error ... ok
+test home::tests::test_read_resp_bulk_nil ... ok
+test home::tests::test_read_resp_bulk_positive ... ok
+test home::tests::tls_name_respects_configuration ... ok
+test discovery::tests::unicode_instance_name_suffix_and_byte_budget ... ok
+test interactions::tests::absent_cache_usage_when_completed_remains_absent ... ok
+test interactions::tests::antigravity_when_stop_precedes_usage_preserves_signed_continuation ... ok
+test interactions::tests::continuation_when_all_scope_dimensions_and_pending_ids_match ... ok
+test interactions::tests::cache_when_capacity_and_expiry_boundaries_are_reached ... ok
+test compat::events::bounded_accumulation_tests::push_raw_data_reports_a_line_beyond_the_cap ... ok
+test discovery::tests::isolated_transport_roundtrip_and_strict_removal ... ok
+test interactions::tests::incomplete_and_ambiguous_streams_when_observed_never_publish_continuation ... ok
+test interactions::tests::non_tool_previous_when_completed_restores_history_without_pending_ids ... ok
+test interactions::tests::request_target_when_model_agent_or_invalid_types ... ok
+test interactions::tests::ulw_gw5_continuation_aliases_and_reads_share_one_snapshot ... ok
+test interactions::tests::ulw_gw5_devin_argument_deltas_append_without_replacing_the_prefix ... ok
+test interactions::tests::ulw_gw5_expiry_deadline_can_be_conservative_after_replacement ... ok
+test interactions::tests::ulw_gw5_namespace_preserves_session_and_prefix_digests ... ok
+test loopback_guard::tests::test_client_allows_literal_loopback_http_200_positive ... ok
+test loopback_guard::tests::test_client_rejects_initial_non_loopback_ip_without_reaching_the_dummy_port ... ok
+test loopback_guard::tests::test_client_rejects_redirect_to_external_invalid ... ok
+test loopback_guard::tests::test_dns_resolver_rejects_non_literal_hosts ... ok
+test loopback_guard::tests::test_is_literal_loopback_host_accepts_valid_loopback_ips ... ok
+test loopback_guard::tests::test_is_literal_loopback_host_rejects_domains_and_non_loopback_ips ... ok
+test loopback_guard::tests::test_is_literal_loopback_url ... ok
+test management::apikeys::tests::each_key_list_targets_a_distinct_field ... ok
+test management::apikeys::tests::every_upstream_apikey_path_is_registered ... ok
+test claude_reset_order::tests::nearly_spent_account_yields_new_sessions_to_the_next_reset ... ok
+test cline_usage::tests::restore_relabels_a_cap_that_was_benched_for_credits ... ok
+test claude_reset_order::tests::ranking_is_reused_until_the_thirty_minute_check ... ok
+test management::core::tests::get_config_never_exposes_the_management_secret ... ok
+test management::core::tests::redaction_keeps_the_rest_of_the_document ... ok
+test management::core::tests::served_yaml_blanks_the_management_secret_and_keeps_comments ... ok
+test management::core::tests::served_yaml_never_leaks_the_secret_whatever_the_layout ... ok
+test management::core::tests::served_yaml_redaction_does_not_touch_a_lookalike_key_elsewhere ... ok
+test management::creds::reserved_file_tests::catalog_ids_are_read_from_the_provider_payload ... ok
+test management::creds::reserved_file_tests::catalog_parsing_drops_unusable_entries ... ok
+test management::creds::reserved_file_tests::catalog_parsing_yields_nothing_for_malformed_payloads ... ok
+test claude_reset_order::tests::five_hour_reset_does_not_decide_the_weekly_order ... ok
+test management::creds::reserved_file_tests::reserved_data_files_are_not_listed_as_credentials ... ok
+test cline_usage::tests::a_cap_on_any_model_still_benches_after_restore ... ok
+test management::creds::tests::account_order_manifest_is_not_a_credential ... ok
+test management::creds::tests::claude_relay_documents_skip_the_oauth_quartet_but_stay_pinned ... ok
+test management::creds::tests::a_credential_listing_reports_type_and_email_from_the_file ... ok
+test management::creds::tests::codex_import_keys_on_account_id ... ok
+test management::creds::tests::explicit_account_order_precedes_unlisted_files ... ok
+test management::creds::tests::provider_imports_accept_reference_credential_shapes ... ok
+test management::creds::tests::provider_imports_reject_credentials_the_loader_cannot_use ... ok
+test management::creds::tests::zcode_accepts_a_pasted_provisioned_key_without_oauth_fields ... ok
+test claude_reset_order::tests::soonest_weekly_reset_leads_and_other_providers_keep_their_slots ... ok
+test claude_reset_order::tests::a_reset_before_the_thirty_minute_check_demotes_the_account_at_once ... ok
+test management::gate::review_tests::review_preflight_skips_denied_verifiers_and_rechecks_bans ... ok
+test management::gate::review_tests::review_verifier_capacity_is_reclaimed ... ok
+test management::history::cache_presence_tests::cache_presence_api_does_not_fabricate_known_zero ... ok
+test management::lists::tests::edit_overwrites_by_index ... ok
+test management::lists::tests::edit_replaces_a_match_and_appends_when_absent ... ok
+test management::lists::tests::edit_without_usable_fields_reports_missing_fields ... ok
+test management::lists::tests::remove_by_index_and_by_value ... ok
+test management::lists::tests::remove_without_either_query_is_refused ... ok
+test management::lists::tests::replace_refuses_an_empty_items_wrapper ... ok
+test management::lists::tests::replace_accepts_a_bare_array_and_the_items_wrapper ... ok
+test management::oauth::tests::anthropic_auth_url_carries_full_pkce_and_scopes ... ok
+test management::oauth::tests::antigravity_auth_url_carries_pkce_client_id_and_scopes ... ok
+test management::oauth::tests::cancel_session_aborts_and_awaits_the_listener ... ok
+test management::oauth::tests::command_code_auth_url_carries_studio_url_and_callback ... ok
+test management::oauth::tests::cursor_auth_url_carries_pkce_and_uuid ... ok
+test management::oauth::tests::each_login_attempt_gets_a_distinct_state ... ok
+test management::oauth::tests::enforce_session_cap_evicts_oldest_by_created_at ... ok
+test management::oauth::tests::every_provider_upstream_advertises_has_a_route ... ok
+test compat::signature_ledger::tests::the_persistence_worker_coalesces_a_burst_into_one_write ... ok
+test management::creds::tests::writing_a_credential_leaves_no_temp_file ... ok
+test management::oauth::tests::pkce_generation_produces_valid_challenge ... ok
+test management::oauth::tests::reauth_preserves_operator_disabled ... ok
+test management::oauth::tests::removed_session_cannot_commit_a_credential ... ok
+test compat::cursor::exec_shell_tests::a_flooding_command_completes_with_bounded_output ... ok
+test interactions::tests::devin_image_user_input_preserves_base64_bytes ... ok
+test interactions::tests::devin_function_result_continuation_pairs_pending_call ... ok
+test interactions::tests::devin_only_text_user_input_reaches_wire_and_completes ... ok
+test management::apikeys::tests::provider_reload_failure_reports_saved_settings_and_recovers ... ok
+test management::creds::reserved_file_tests::discover_provider_models_requires_base_url ... ok
+test management::oauth::tests::sha256_matches_the_standard_abc_vector ... ok
+test management::oauth::tests::sweep_expired_returns_the_listeners_of_expired_sessions ... ok
+test management::apikeys::tests::typed_provider_retry_write_reaches_live_credential ... ok
+test management::oauth::tests::xai_defaults_use_the_published_oauth2_endpoints ... ok
+test management::observability::tests::file_backed_log_routes_are_refused_while_file_logging_is_off ... ok
+test management::oauth::tests::listener_task_exits_on_its_own_ttl_deadline ... ok
+test management::observability::tests::log_routes_are_available_once_file_logging_is_on ... ok
+test management::observability::tests::log_tail_serves_recent_lines_in_order_and_stays_bounded ... ok
+test management::observability::tests::pushing_without_subscribers_still_retains_the_line ... ok
+test management::observability::tests::listing_reports_real_files_and_skips_directories ... ok
+test compat::kiro::tests::kiro_decoder_fails_when_the_json_buffer_exceeds_the_cap ... ok
+test compat::events::bounded_accumulation_tests::push_raw_data_reports_a_frame_beyond_the_cap ... ok
+test management::observability::tests::the_tail_broadcasts_lines_to_live_subscribers ... ok
+test management::oauth::tests::review_antigravity_custom_chain_requires_daily_before_exchange ... ok
+test management::plugins::tests::every_upstream_plugin_path_is_registered ... ok
+test management::quotas::tests::empty_provider_registry_is_an_explicit_list ... ok
+test management::quotas::tests::unknown_quota_remains_null_not_zero ... ok
+test management::creds::reserved_file_tests::discovery_uses_new_default_client_after_proxy_publication ... ok
+test management::oauth::tests::review_failed_exchange_does_not_finish_listener ... ok
+test management::scalars::tests::a_provider_map_accepts_both_upstream_body_shapes ... ok
+test management::oauth::tests::oauth_write_takes_composition_lock ... ok
+test management::scalars::tests::an_invalid_strategy_is_refused_with_its_own_message ... ok
+test management::oauth::tests::review_command_code_commit_requires_current_claim ... ok
+test management::scalars::tests::codex_fast_mode_scalar_round_trips ... ok
+test management::scalars::tests::deleting_a_provider_list_requires_the_provider_query ... ok
+test management::scalars::tests::every_upstream_scalar_path_is_registered ... ok
+test management::scalars::tests::parse_routing_strategy_maps_aliases_and_rejects_invalid ... ok
+test management::scalars::tests::proxy_url_scalar_validates_and_refuses_invalid ... ok
+test management::scalars::tests::routing_strategy_answers_under_its_own_key ... ok
+test management::scalars::tests::codex_fast_mode_persists_under_its_config_key_and_defaults_off ... ok
+test management::scalars::tests::routing_strategy_normalizes_every_upstream_spelling ... ok
+test management::scalars::tests::weighted_round_robin_is_refused_because_no_selector_implements_it ... ok
+test management::settings::tests::an_empty_document_yields_defaults ... ok
+test management::settings::tests::codex_credit_allowlist_persists_and_defaults_off ... ok
+test management::settings::tests::omo_profile_round_trips_beside_unmodelled_keys ... ok
+test management::observability::tests::the_active_log_rotates_into_a_numbered_segment_at_the_segment_size ... ok
+test management::oauth::tests::review_command_code_claim_rejects_overlap_and_replay ... ok
+test management::settings::tests::unknown_upstream_keys_survive_a_round_trip ... ok
+test management::settings::tests::upstream_yaml_key_names_are_kebab_case ... ok
+test management::settings::tests::persist_leaves_no_temp_file_behind ... ok
+test management::store::telemetry::tests::telemetry_not_found_is_deterministic ... ok
+test management::settings::tests::persist_then_load_round_trips ... ok
+test management::store::tests::a_failed_persist_leaves_the_live_document_unchanged ... ok
+test management::store::tests::a_present_file_wins_over_the_env_fallback ... ok
+test management::plugins::review_plugins_tests::review_plugins_config_failure_blocks_transition_and_rolls_back ... ok
+test management::store::tests::an_unparsable_file_is_an_error_not_a_silent_fallback ... ok
+test management::store::tests::refused_proxy_edit_preserves_exact_disk_bytes_and_snapshot ... ok
+test management::oauth::tests::review_session_commit_survives_authoritative_store_reconstruction ... ok
+test management::store::tests::test_warmup_account_custom_implicitly_enabled ... ok
+test management::store::tests::mutate_persists_and_publishes ... ok
+test management::store::tests::test_warmup_custom_required_values_deserialization ... ok
+test management::store::tests::test_warmup_defaults_automatic_off ... ok
+test management::observability::tests::reading_logs_returns_segments_oldest_first_so_the_tail_is_newest ... ok
+test management::observability::tests::rotation_drops_the_oldest_segments_to_hold_the_total_cap ... ok
+test management::store::tests::reload_picks_up_an_external_edit ... ok
+test management::store::tests::the_env_fallback_is_used_when_no_file_exists ... ok
+test management::store::tests::test_warmup_malformed_bounds_rejected ... ok
+test management::store::v8::tests::api_call_redacts_the_substituted_credential_from_echoed_responses ... ok
+test management::store::v8::tests::latest_release_requires_a_real_remote_version ... ok
+test management::store::v8::tests::v8_route_manifest_contains_all_core_endpoints ... ok
+test management::store::v8_config::tests::alias_map_shapes_the_reader_accepts_also_validate ... ok
+test management::store::v8_config::tests::all_historical_aliases_project_and_update_canonical_leaves ... ok
+test management::store::v8_config::tests::delete_prunes_only_removed_ancestors_and_rejects_indexes ... ok
+test management::store::v8_config::tests::explicit_null_does_not_reactivate_legacy_true ... ok
+test management::store::v8_config::tests::home_revisions_cannot_be_mutated_or_removed ... ok
+test management::store::v8_config::tests::invalid_typed_values_are_rejected_before_persistence ... ok
+test management::store::tests::test_warmup_settings_mutate_persistence_and_reload ... ok
+test management::store::v8_config::tests::migrated_leaf_carries_inline_comment_and_keeps_unrelated_style ... ok
+test management::store::v8_config::tests::management_secret_omission_preserves_but_explicit_edits_apply ... ok
+test management::store::v8_config::tests::migration_is_idempotent_and_keeps_unrelated_nodes ... ok
+test management::store::v8_config::tests::mixed_structs_migrate_missing_leaves_without_overwriting_present_values ... ok
+test management::store::v8_config::tests::patch_merges_maps_and_replaces_lists_retaining_null ... ok
+test management::store::v8_config::tests::private_ip_alias_inverts_and_present_canonical_false_wins ... ok
+test management::store::v8_config::tests::present_zero_false_and_empty_win_over_legacy ... ok
+test management::store::v8_config::tests::provider_groups_expand_null_overrides_from_group ... ok
+test management::store::v8_config::tests::scalar_save_keeps_exact_comment_position_quotes_and_crlf ... ok
+test management::store::v8_config::tests::strict_schema_rejects_unknown_fields_and_invalid_provider_shapes ... ok
+test management::store::v8_config::tests::turn_json_roundtrip_preserves_secrets_by_urls_not_position ... ok
+test management::store::tests::test_warmup_concurrent_mutate_unrelated_scopes_retained ... ok
+test management::store::v8_config::tests::unknown_legacy_nodes_are_archived_once_without_losing_comments ... ok
+test media::tests::duplicate_model_fields_are_rejected ... ok
+test media::tests::ulw_gw5_video_bind_prunes_at_the_earliest_expiry ... ok
+test media::tests::video_binding_cross_caller_isolation ... ok
+test media::tests::video_binding_lifecycle_and_account_pinning ... ok
+test media::tests::video_status_normalizes_aliases ... ok
+test media::tests::video_upstream_path_mapping ... ok
+test media::tests::xai_speech_uses_official_native_transport ... ok
+test media::tests::malformed_multipart_is_rejected_before_upstream_dispatch ... ok
+test media::tests::multipart_parser_preserves_binary_spool_and_model_after_file ... ok
+test models_route::tests::characterization_device_oauth_defaults ... ok
+test models_route::tests::characterization_duplicate_owner_ordering_first_wins ... ok
+test models_route::tests::characterization_v1_and_v1beta_models_schemas ... ok
+test models_route::tests::characterization_aliases_and_exclusions_roundtrip ... ok
+test models_route::tests::env_override_scopes_codex_only ... ok
+test models_route::tests::entries_track_loaded_providers ... ok
+test models_route::tests::payload_dedupes_ids_across_owners ... ok
+test models_route::tests::prefixed_expansion_follows_catalog_bindings_not_model_names ... ok
+test models_route::tests::test_expand_prefixed_models_for_anthropic_and_nekos ... ok
+test models_route::tests::test_has_stale_devin_members_evaluation ... ok
+test models_route::tests::test_project_model_entries_all_advertised_resolve_to_binding ... ok
+test models_route::tests::test_project_model_entries_cooldown_and_unsupported_feedback_do_not_churn ... ok
+test models_route::tests::test_project_model_entries_fixture_model_and_absent_accounts ... ok
+test models_route::tests::test_project_model_entries_respects_manual_disabled ... ok
+test models_route::tests::test_project_model_entries_stable_owner_from_metadata ... ok
+test models_route::tests::test_projection_requires_loaded_winning_binding ... ok
+test models_route::tests::test_task_12_single_model_detail_and_slash_ids ... ok
+test monitor::tests::monitor_record_ttft_drops_a_removed_account ... ok
+test monitor::tests::monitor_retain_accounts_prunes_ttft_and_last_errors_under_one_guard ... ok
+test management::store::tests::try_mutate_refusal_changes_neither_memory_nor_file ... ok
+test monitor::tests::monitor_standalone_default_records_before_activation ... ok
+test omo_profile_derive::tests::changed_profile_increments_revision_and_updates_timestamp ... ok
+test omo_profile_derive::tests::an_all_unservable_profile_is_not_wiped ... ok
+test management::oauth::tests::token_exchange_uses_published_default_proxy_and_explicit_direct_client ... ok
+test omo_profile_derive::tests::curated_entry_that_is_also_tombstoned_is_dropped ... ok
+test omo_profile_derive::tests::curated_model_absent_from_catalog_is_preserved ... ok
+test omo_profile_derive::tests::compat_and_remove_are_unchanged ... ok
+test omo_profile_derive::tests::empty_registry_does_not_wipe_profile ... ok
+test omo_profile_derive::tests::curated_model_without_open_provider_is_dropped ... ok
+test omo_profile_derive::tests::curated_model_refused_by_registry_is_dropped ... ok
+test omo_profile_derive::tests::existing_model_without_metadata_is_preserved_verbatim ... ok
+test omo_profile_derive::tests::existing_unresolvable_or_ineligible_models_are_dropped_but_never_all ... ok
+test omo_profile_derive::tests::fields_use_descriptor_metadata_and_capabilities ... ok
+test omo_profile_derive::tests::new_model_without_metadata_is_excluded ... ok
+test omo_profile_derive::tests::only_eligible_metadata_models_are_included ... ok
+test omo_profile_derive::tests::tombstoned_model_is_never_reintroduced ... ok
+test omo_profile_derive::tests::unknown_and_unsupported_thinking_are_not_reasoning ... ok
+test omo_profile_derive::tests::second_derivation_and_reordering_do_not_change_revision ... ok
+test plugins::hooks::review_plugins_tests::ulw_gw5_immutable_fanouts_keep_identical_wire_input ... ok
+test plugins::hooks::review_plugins_tests::review_plugins_mixed_schema_stream_views_are_independent ... ok
+test plugins::loader::review_plugins_tests::review_plugins_quiesce_timeout_retains_client_and_closes_admission ... ok
+test plugins::loader::review_plugins_tests::review_plugins_active_call_prevents_shutdown ... ok
+test plugins::loader::review_plugins_tests::review_plugins_rejected_quiesce_preserves_callable_client ... ok
+test plugins::loader::review_plugins_tests::ulw_gw5_host_context_does_not_retain_its_plugin_owner ... ok
+test models_route::tests::characterization_provider_presence_exposure_all_providers ... ok
+test plugins::store::tests::test_parse_registry_valid ... ok
+test pre_expiry_refresh::tests::a_dead_grant_is_left_for_re_authentication ... ok
+test pre_expiry_refresh::tests::a_rejected_grant_keeps_the_working_access_token_routable ... ok
+test pre_expiry_refresh::tests::a_short_lived_token_cannot_be_rotated_every_scan ... ok
+test pre_expiry_refresh::tests::an_operator_disabled_account_is_not_rotated ... ok
+test pre_expiry_refresh::tests::lead_leaves_usable_life_after_rotation ... ok
+test pre_expiry_refresh::tests::only_a_rejected_grant_benches_the_account ... ok
+test pre_expiry_refresh::tests::scan_interval_cannot_cross_the_whole_lead ... ok
+test proxy_policy::tests::base_proxy_is_direct_when_a_provider_opted_in ... ok
+test proxy_policy::tests::base_proxy_is_global_when_every_provider_policy_is_disabled ... ok
+test proxy_policy::tests::base_proxy_is_global_when_no_provider_opted_in ... ok
+test management::registry::tests::repeated_stale_discovery_requests_do_not_spawn_a_task_per_request ... ok
+test plugins::store::tests::test_execute_home_sync_report ... ok
+test plugins::store::tests::test_install_artifact_direct_sha256_match_and_mismatch ... ok
+test proxy_policy::tests::policy_disabled_returns_none ... ok
+test management::scalars::tests::app_state_initializes_strategy_from_settings ... ok
+test proxy_policy::tests::policy_custom_url_override ... ok
+test proxy_policy::tests::policy_enabled_sticky_ttl_buckets ... ok
+test proxy_policy::tests::policy_enabled_sticky_ttl_zero ... ok
+test proxy_policy::tests::policy_non_sticky_uses_any_only ... ok
+test proxy_policy::tests::sanitize_session_id_hashes_long_strings ... ok
+test proxy_policy::tests::session_phase_offset_is_stable_and_bounded ... ok
+test proxy_policy::tests::test_base_proxy_url_direct ... ok
+test proxy_policy::tests::test_direct_or_none_directive ... ok
+test proxy_policy::tests::test_session_proxy_url_direct_directive ... ok
+test proxy_policy::tests::test_validate_proxy_url_candidate ... ok
+test proxy_policy::tests::test_proxy_snapshot_single_generation_and_validation ... ok
+test proxy_policy::tests::xai_token_endpoint_bypasses_the_egress_proxy ... ok
+test quota::tests::codex_usage_429_is_rate_limited ... ok
+test quota::tests::coding_plan_quota_url_follows_the_account_origin ... ok
+test quota::tests::model_quota_reset_restores_only_the_due_model ... ok
+test quota::tests::redeem_ids_are_v4_shaped_and_unique ... ok
+test quota::tests::rejected_usage_keeps_the_provider_reason ... ok
+test quota::tests::relay_usage_bases_fall_back_to_the_host_that_serves_usage_self ... ok
+test quota::tests::relay_usage_polling_filters_on_the_target_api_not_the_key ... ok
+test proxy_policy::tests::the_outbound_client_offers_http2_in_alpn ... ok
+test management::store::routes::tests::mounted_v8_config_uses_the_existing_dedicated_management_gate ... ok
+test quota::tests::upstream_snippets_cut_on_char_boundaries ... ok
+test quota::tests::usage_poll_backoff_gates_by_unix_time ... ok
+test quota::tests::usage_poll_backoff_rejects_a_late_write_for_a_removed_account ... ok
+test quota::tests::usage_poller_shutdown_aborts_a_worker_that_never_yields ... ok
+test management::scalars::tests::write_scalar_updates_router_strategy ... ok
+test quota::tests::xai_credential_rejection_is_retried_as_a_refresh_not_a_permanent_block ... ok
+test realtime::tests::a_well_formed_offer_passes_validation ... ok
+test realtime::tests::capability_message_matches_captured_upstream_text ... ok
+test realtime::tests::client_secret_carries_prefixed_token_and_nested_session ... ok
+test management::oauth::tests::review_callback_listeners_reject_invalid_then_complete_locally ... ok
+test realtime::tests::legacy_session_nests_the_secret_instead_of_the_session ... ok
+test management::registry::tests::explicit_and_background_devin_discovery_follow_proxy_publication_and_failclosed ... ok
+test realtime::tests::sdp_is_rejected_before_session ... ok
+test realtime::tests::session_is_rejected_once_sdp_is_present ... ok
+test realtime::tests::minted_secret_expires_at_exact_monotonic_deadline ... ok
+test realtime::tests::store_binds_issuer_and_clamps_lifetime ... ok
+test registry::manager::refresh_poll_tests::a_clock_that_moved_backwards_does_not_panic ... ok
+test registry::manager::refresh_poll_tests::a_never_refreshed_catalog_is_due_immediately ... ok
+test registry::manager::refresh_poll_tests::a_recent_refresh_holds_until_the_interval_elapses ... ok
+test registry::manager::refresh_poll_tests::absent_catalog_settings_still_refresh_on_the_default_interval ... ok
+test registry::manager::refresh_poll_tests::the_booted_manager_reports_the_first_refresh_as_due ... ok
+test relay::cline_deadline_tests::a_402_without_a_reset_benches_for_the_credit_backoff ... ok
+test registry::manager::refresh_poll_tests::catalog_proxy_refresh_reads_replacement_snapshot_on_wire ... ok
+test relay::cline_deadline_tests::a_stale_daily_reset_does_not_extend_a_402_backoff ... ok
+test relay::cline_deadline_tests::an_upstream_daily_limit_still_reports_its_own_reset ... ok
+test relay::cline_deadline_tests::clamped_reading_never_walks_a_known_deadline_forward ... ok
+test relay::cline_deadline_tests::expired_deadline_reanchors_from_now ... ok
+test relay::cline_deadline_tests::precise_reading_still_reanchors ... ok
+test relay::codex_fast_mode_tests::fast_mode_ignores_a_body_that_is_not_a_json_object ... ok
+test relay::codex_fast_mode_tests::fast_mode_leaves_other_codex_surfaces_byte_identical ... ok
+test relay::codex_fast_mode_tests::fast_mode_overwrites_a_client_supplied_tier ... ok
+test relay::codex_fast_mode_tests::fast_mode_sets_priority_without_losing_the_translated_document ... ok
+test relay::content_type_append_tests::member_content_type_is_not_duplicated ... ok
+test relay::content_type_append_tests::missing_content_type_defaults_to_json ... ok
+test relay::in_place_retry_tests::a_degenerate_generation_retries_on_the_same_account ... ok
+test relay::in_place_retry_tests::any_other_failure_keeps_the_normal_failover ... ok
+test relay::in_place_retry_tests::the_in_place_budget_is_exhausted_at_the_limit ... ok
+test relay::limit_exhaustion_tests::cline_cap_error_parsing_empty_model_rejected ... ok
+test relay::limit_exhaustion_tests::cline_cap_error_parsing_safe_from_overflow ... ok
+test relay::limit_exhaustion_tests::cline_daily_free_limit_body_is_limit_exhaustion ... ok
+test relay::limit_exhaustion_tests::extra_round_statuses_are_exact ... ok
+test relay::limit_exhaustion_tests::insufficient_credits_bodies_are_detected ... ok
+test relay::limit_exhaustion_tests::kiro_content_length_threshold_is_a_payload_error ... ok
+test relay::limit_exhaustion_tests::other_429_bodies_are_not_limit_exhaustion ... ok
+test relay::limit_exhaustion_tests::payload_errors_do_not_match_unrelated_bodies ... ok
+test relay::limit_exhaustion_tests::retry_interval_zero_allows_ready_candidates_but_not_cooldown_wait ... ok
+test relay::limit_exhaustion_tests::zcode_plan_quota_body_is_limit_exhaustion ... ok
+test relay::native_responses_tests::double_observation_corrupts_a_split_terminal_frame ... ok
+test relay::native_responses_tests::native_codex_responses_drops_envelope_fields_the_backend_rejects ... ok
+test relay::native_responses_tests::native_codex_responses_hoists_system_text_into_instructions ... ok
+test relay::native_responses_tests::native_codex_responses_leaves_non_object_bodies_untouched ... ok
+test relay::native_responses_tests::native_codex_responses_preserves_calls_and_reasoning_items ... ok
+test relay::native_responses_tests::native_codex_responses_wraps_a_bare_string_input ... ok
+test quota::tests::usage_poller_shutdown_stops_the_worker ... ok
+test quota::tests::quota_consumer_does_not_dial_direct_after_proxy_build_failure ... ok
+test quota::tests::retain_poll_backoff_gates_later_writes_through_the_state_field ... ok
+test relay::native_responses_tests::raw_sse_terminal_frames_control_eof_and_preserve_bytes ... ok
+test relay::native_responses_tests::raw_sse_wire_matches_the_downstream_dialect ... ok
+test quota::tests::retain_poll_backoff_drops_removed_accounts ... ok
+test relay::native_responses_tests::raw_stream_observes_the_preflight_chunk_exactly_once ... ok
+test relay::native_responses_tests::terminal_marker_split_across_chunks_is_still_seen ... ok
+test relay::native_responses_tests::terminal_scan_ignores_null_finish_reason_and_detects_real_ones ... ok
+test relay::native_responses_tests::terminal_scan_requires_complete_bounded_frames ... ok
+test realtime::tests::http_minted_secret_expires_through_full_router ... ok
+test relay::routing_tests::antigravity_nonstream_preserves_signed_generated_ids ... ok
+test relay::routing_tests::body_affinity_key_extracts_expected_fields ... ok
+test relay::routing_tests::body_prefix_affinity_is_decided_by_the_stable_head_alone ... ok
+test relay::routing_tests::body_prefix_affinity_skips_bodies_below_the_cacheable_threshold ... ok
+test management::oauth::tests::antigravity_login_waits_for_project_before_persist ... ok
+test relay::cline_deadline_tests::a_cap_benches_the_requested_model_not_just_upstreams_name ... ok
+test relay::routing_tests::an_unrecorded_bench_keeps_the_conservative_wording ... ok
+test relay::routing_tests::a_timed_quota_bench_keeps_the_daily_wording ... ok
+test relay::routing_tests::a_transient_rate_limit_is_not_reported_as_a_daily_exhaustion ... ok
+test relay::routing_tests::anthropic_and_nekos_prefix_routes_exclusively_to_official_vs_relay_accounts ... ok
+test relay::routing_tests::a_credit_blocked_pool_reports_a_credit_block_not_a_daily_reset ... ok
+test relay::routing_tests::buffered_upstream_limits_cover_chunked_errors_and_zcode ... ok
+test proxy_policy::tests::sticky_rotation_is_phase_spread_across_accounts ... ok
+test relay::routing_tests::hierarchy_affinity_principal_isolated_for_master_and_scoped_callers ... ok
+test relay::routing_tests::kimi_replay_appends_text_and_thinking_with_non_string_fallback ... ok
+test relay::routing_tests::kimi_replay_rejects_oversized_block_index ... ok
+test management::store::tests::readers_observe_a_consistent_document_across_concurrent_mutations ... ok
+test models_route::tests::google_owned_foreign_model_is_projected_out_before_usage_selection ... ok
+test relay::routing_tests::prompt_cache_key_derives_from_session_header ... ok
+test relay::routing_tests::prompt_cache_key_falls_back_to_first_user_message ... ok
+test plan_captcha::sidecar_handshake_tests::handshake_terminates ... ok
+test relay::routing_tests::generic_account_models_become_exact_discovered_bindings ... ok
+test relay::routing_tests::eligible_indices_preserves_pool_members_list_order_across_providers ... ok
+test relay::routing_tests::eligibility_applies_unsupported_health_scheduler_and_api_key_binding ... ok
+test relay::sse_frame_scanner_tests::a_permission_error_event_is_reported_once ... ok
+test relay::sse_frame_scanner_tests::crlf_frames_are_recognized ... ok
+test relay::routing_tests::fill_first_selects_across_different_providers_in_pool_order ... ok
+test relay::sse_frame_scanner_tests::frames_split_across_chunks_are_joined ... ok
+test relay::sse_frame_scanner_tests::ordinary_frames_are_ignored ... ok
+test relay::usage_capture_tests::claude_responses_are_scanned_for_subscription_quota_headers ... ok
+test relay::usage_capture_tests::cooldown_deadline_clamps_hostile_retry_after ... ok
+test relay::usage_capture_tests::cooldown_retry_after_http_date_precedes_reset ... ok
+test relay::routing_tests::default_routing_never_selects_an_account_that_rejects_the_requested_model ... ok
+test relay::sse_frame_scanner_tests::scanning_stops_after_the_limit ... ok
+test relay::routing_tests::buffered_json_adapters_reject_oversized_success ... ok
+test relay::routing_tests::one_account_on_a_timed_quota_stops_the_pool_claiming_credit ... ok
+test relay::routing_tests::explicit_alias_wins_over_a_longer_catalog_model_name ... ok
+test relay::routing_tests::prefixed_requests_cannot_bypass_model_exclusions ... ok
+test relay::routing_tests::resolved_routes_preserve_virtual_ids_and_provider_upstream_ids ... ok
+test request_history::extended_tests::cline_cap_migration_creates_table_on_old_database ... ok
+test management::store::tests::v8_failed_persist_publishes_no_projection ... ok
+test relay::routing_tests::the_reset_estimate_ignores_accounts_that_cannot_serve_the_model ... ok
+test management::inventory_qa::inventory_fixture_uses_actual_config_handlers ... ok
+test request_history::extended_tests::open_failure_is_an_explicit_degraded_state ... ok
+test request_history::extended_tests::cline_cap_events_round_trip_and_future_filter ... ok
+test request_history::extended_tests::explain_query_plan_uses_composite_filter_indexes ... ok
+test request_history::extended_tests::estimated_cost_is_snapshotted_then_explicitly_recomputed ... ok
+test request_history::extended_tests::unreported_flag_survives_serialization_as_false_not_missing ... ok
+test relay::routing_tests::unrelated_model_prefix_does_not_select_a_catalog_variant ... ok
+test request_history::tests::cache_presence_migration_keeps_legacy_zero_ambiguous ... ok
+test request_history::extended_tests::history_totals_and_event_serde_cache_write_tokens ... ok
+test request_history::tests::corrupt_database_opens_in_explicit_degraded_state ... ok
+test request_history::extended_tests::metadata_imports_and_key_identifier_are_non_secret_and_idempotent ... ok
+test request_history::extended_tests::prune_expires_cline_caps ... ok
+test request_history::extended_tests::unreported_tokens_are_distinguishable_from_a_genuine_zero ... ok
+test request_history::tests::invalid_bucket_is_typed_error ... ok
+test resp::tests::cancelled_subscription_releases_hub_subscriber ... ok
+test resp::tests::fragmented_command_survives_publication ... ok
+test resp::tests::management_auth_preflights_shared_verifier_capacity_and_policy ... ok
+test resp::tests::partial_command_read_expires ... ok
+test request_history::extended_tests::busy_timeout_is_bounded ... ok
+test resp::tests::test_error_channel_broadcasts_and_discards_without_subscribers ... ok
+test resp::tests::rejects_oversized_headers_before_payload ... ok
+test resp::tests::test_hub_queue_enqueue_pop_and_broadcast ... ok
+test routes::permit_body_tests::permit_is_released_at_eof_while_body_remains_alive ... ok
+test resp::tests::test_resp_serialization_and_parsing ... ok
+test routes::permit_body_tests::permit_is_released_when_body_reports_end_stream ... ok
+test runtime_state::closed_contribution_tests::registry_publication_captures_registry_and_created_time_in_one_pool_snapshot ... ok
+test scheduler::algorithm::tests::active_window_precedes_idle_window ... ok
+test scheduler::algorithm::tests::all_exhausted_is_fail_open ... ok
+test scheduler::algorithm::tests::deterministic_key_breaks_ties ... ok
+test scheduler::algorithm::tests::exhausted_candidate_is_held_for_ten_minutes ... ok
+test scheduler::algorithm::tests::exhaustion_uses_three_five_percent_hysteresis ... ok
+test scheduler::algorithm::tests::manual_disabled_is_never_candidate ... ok
+test scheduler::algorithm::tests::manual_priority_is_immediate ... ok
+test scheduler::algorithm::tests::selects_soonest_active_reset ... ok
+test scheduler::algorithm::tests::switch_requires_fifteen_minute_margin ... ok
+test runtime_state::closed_contribution_tests::a_closed_provider_declaration_skips_unclaimed_models_instead_of_failing ... ok
+test scheduler::persistence_tests::delayed_generation_cannot_overwrite_newer_state ... ok
+test scheduler::reservation_tests::duplicate_account_binding_is_rejected ... ok
+test scheduler::reservation_tests::reserving_an_account_outside_the_activated_pool_is_rejected ... ok
+test scheduler::reservation_tests::retain_accounts_keeps_live_accounts_and_other_instances ... ok
+test scheduler::reservation_tests::retain_accounts_releases_removed_accounts ... ok
+test scheduler::reservation_tests::runtime_reservations_exclude_even_during_fail_open ... ok
+test server::tests::test_canonical_resp_prefixes ... ok
+test server::tests::test_disabled_defaults ... ok
+test scheduler::persistence_tests::ulw_gw5_order_keeps_first_candidate_ranking_for_duplicate_ids ... ok
+test request_history::extended_tests::concurrent_prune_and_read_complete_on_the_worker ... ok
+test server::tests::test_http2_preface_classification ... ok
+test server::tests::test_idle_sniff_expiration_with_paused_clock ... ok
+test server::tests::test_invalid_types ... ok
+test server::tests::test_lossless_sniffing ... ok
+test server::tests::test_malformed_pem ... ok
+test request_history::tests::duplicate_event_id_is_idempotent ... ok
+test request_history::extended_tests::size_pruning_reclaims_duplicate_caps_and_preserves_live_reset ... ok
+test server::tests::test_required_cert_fields ... ok
+test request_history::tests::ingest_recovers_after_an_initial_database_open_failure ... ok
+test request_history::tests::cache_presence_roundtrips_and_counts_partial_totals ... ok
+test request_history::tests::fixture_roundtrip_all_dimensions ... ok
+test server::tests::test_mismatched_cert_key ... ok
+test server::tests::test_valid_alpn ... ok
+test server::tests::test_disabling_tls ... ok
+test server::tests::test_failed_reload_preservation ... ok
+test relay::routing_tests::counted_stream_records_cancel_error_and_eof_once ... ok
+test relay::routing_tests::unknown_model_uses_codex_only_when_a_codex_account_is_loaded ... ok
+test request_history::extended_tests::migrations_open_empty_current_and_previous_version_databases ... ok
+test request_history::extended_tests::retention_and_size_pruning_are_chunked ... ok
+test request_history::extended_tests::group_query_errors_instead_of_truncating_above_the_limit ... ok
+test request_history::extended_tests::group_query_returns_all_groups_at_the_limit ... ok
+
+running 1 test
+test state::integration_tests::atomic_proxy_snapshot_updates_runtime_and_clients_together ... ok
+test state::integration_tests::proxy_clients_keep_only_the_latest_url_per_devin_member ... ok
+test state::integration_tests::inference_gate_is_exhausted_at_ceiling_and_recovers_on_drop ... ok
+test state::integration_tests::proxy_clients_keep_distinct_members_separate ... ok
+test state::task2_proxy_consumers::environment_proxy_child ... ok
+test state::integration_tests::per_credential_override_wins_over_provider_and_global_policy ... ok
+test compat::cursor::exec_shell_tests::a_hung_command_is_killed_at_the_deadline_without_external_timeout ... ok
+test static_pages::tests::callback_page_closes_itself ... ok
+test state::integration_tests::proxy_clients_keep_only_the_latest_url_per_member ... ok
+test static_pages::tests::root_advertises_the_three_documented_endpoints ... ok
+test state::stats_tests::a_non_cline_generic_account_reports_routability_for_its_declared_models ... ok
+test telemetry::tests::retention_drops_buckets_older_than_thirty_days ... ok
+test telemetry::tests::snapshot_window_bounds_history_by_age ... ok
+test telemetry::tests::token_usage_accumulates_without_incrementing_requests ... ok
+test tui::tests::logs_schema_distinguishes_empty_from_invalid ... ok
+test state::stats_tests::an_account_with_no_active_quota_block_stays_available ... ok
+test tui::tests::terminal_setup_failure_is_returned ... ok
+test tui::tests::test_tui_tab_cycling ... ok
+test tui::tests::test_pty_navigation_and_rendering ... ok
+test tui::tests::test_tui_unauthenticated_login_flow ... ok
+test url::tests::an_override_still_wins_for_every_provider ... ok
+test url::tests::each_provider_resolves_to_its_own_upstream_not_codex ... ok
+test url::tests::generic_account_uses_base_url_when_the_override_is_absent ... ok
+test url::tests::generic_provider_paths_dedupe_v1_and_preserve_full_endpoints ... ok
+test url::tests::test_antigravity_url_construction ... ok
+test tui::tests::tui_multibyte_log_boundary ... ok
+test url::tests::test_url_construction ... ok
+test url::tests::vertex_location_selects_regional_host ... ok
+test usage::coding_plan_quota_tests::an_unmeasured_monitor_payload_is_not_a_snapshot ... ok
+test usage::coding_plan_quota_tests::claude_claim_verdicts_are_read_from_the_body_not_the_status_code ... ok
+test usage::cache_presence_tests::cache_presence_distinguishes_missing_zero_and_positive_wire_values ... ok
+test usage::coding_plan_quota_tests::claude_grant_ids_are_validated_before_the_claim_is_sent ... ok
+test usage::coding_plan_quota_tests::claude_reset_credits_drop_spent_paused_and_lapsed_grants ... ok
+test usage::coding_plan_quota_tests::claude_reset_grant_selection_prefers_the_named_next_grant ... ok
+test usage::coding_plan_quota_tests::claude_reset_grant_selection_refuses_an_ineligible_offer ... ok
+test usage::coding_plan_quota_tests::claude_reset_offer_absent_never_becomes_zero ... ok
+test usage::coding_plan_quota_tests::claude_reset_offer_ineligible_is_unknown_not_zero ... ok
+test usage::coding_plan_quota_tests::claude_reset_offer_becomes_banked_credits_with_labels ... ok
+test usage::coding_plan_quota_tests::monitor_payload_reports_five_hour_usage_and_keeps_tools_second ... ok
+test usage::coding_plan_quota_tests::weekly_credit_window_is_labeled_and_remaining_derives_used_percent ... ok
+test usage::tests::antigravity_flat_windows_take_worst_bucket ... ok
+test usage::tests::account_usage_without_credit_detail_stays_empty ... ok
+test usage::tests::antigravity_summary_maps_remaining_fraction_to_used_percent ... ok
+test usage::tests::antigravity_summary_parses_reset_time ... ok
+test usage::tests::antigravity_summary_tolerates_empty_payload ... ok
+test usage::tests::capture_keeps_head_and_tail_within_capacity ... ok
+test state::integration_tests::devin_refresh_claim_is_single_flight_and_released_on_drop ... ok
+test usage::tests::capture_windows_preserve_usage_across_large_streams ... ok
+test usage::tests::claude_api_key_headers_report_no_subscription_window ... ok
+test usage::tests::claude_exhaustion_detects_spent_session_window ... ok
+test usage::tests::claude_subscription_headers_become_session_and_weekly_windows ... ok
+test usage::tests::clinepass_rejects_failed_or_malformed_payloads ... ok
+test usage::tests::codex_exhaustion_checks_model_specific_bucket ... ok
+test usage::tests::clinepass_usage_limits_normalize_to_three_windows ... ok
+test usage::tests::codex_exhaustion_detects_future_reset_over_100_percent ... ok
+test usage::tests::codex_exhaustion_handles_burst_and_overage ... ok
+test usage::tests::cost_deltas_stay_none_when_the_relay_reports_no_value ... ok
+test usage::tests::conversation_ids_never_become_model_availability ... ok
+test usage::tests::counter_resets_do_not_underflow_and_restart_the_baseline ... ok
+test usage::tests::disabled_suffix_detection_is_narrow ... ok
+test usage::tests::disabled_variants_never_become_model_availability ... ok
+test usage::tests::empty_headers_are_unknown_not_zero ... ok
+test usage::tests::extract_combines_claude_message_start_and_delta ... ok
+test usage::tests::extract_keeps_claude_cache_reads_when_delta_usage_has_no_details_object ... ok
+test usage::tests::extract_prefers_the_last_usage_frame_in_sse_tail ... ok
+test usage::tests::extract_preserves_cached_and_reasoning_token_breakdowns ... ok
+test usage::tests::extract_reads_buffered_responses_usage_preserving_reasoning ... ok
+test usage::tests::extract_reads_claude_cache_creation_input_tokens_as_cache_write_tokens ... ok
+test usage::tests::extract_reads_gemini_usage_metadata ... ok
+test usage::tests::extract_reads_openai_usage_from_tail_json ... ok
+test usage::tests::extract_reads_responses_api_cached_tokens_from_buffered_json ... ok
+test usage::tests::extract_reads_responses_api_usage_from_sse_completed_frame ... ok
+test usage::tests::extract_reads_total_only_usage ... ok
+test usage::tests::extract_returns_none_without_usage ... ok
+test usage::tests::extract_sums_openai_tokens_without_total ... ok
+test usage::tests::capture_bounds_allocation_and_preserves_windows_for_mixed_chunks ... ok
+test usage::tests::inferx_balance_rejects_malformed_payloads ... ok
+test usage::tests::header_parser_preserves_multiple_named_limits_without_flattening_identity ... ok
+test usage::tests::inferx_balance_reports_an_empty_wallet_as_zero_not_unknown ... ok
+test usage::tests::inferx_balance_reports_spendable_credits ... ok
+test usage::tests::keeps_named_model_windows_separate_from_account_windows ... ok
+test usage::tests::extract_reads_responses_api_usage_without_cache_details_across_head_tail_rollover ... ok
+test usage::tests::maps_live_wham_usage_windows ... ok
+test usage::tests::missing_model_availability_is_not_fabricated_as_unavailable ... ok
+test usage::tests::missing_rate_limit_yields_empty_windows ... ok
+test usage::tests::orders_windows_by_length_regardless_of_field_order ... ok
+test usage::tests::parses_live_pro_wham_payload_with_chatpass_and_model_availability ... ok
+test usage::tests::parses_overage_limit_from_wham_and_headers ... ok
+test usage::tests::parses_plan_and_credits_from_live_headers ... ok
+test usage::tests::parses_string_credit_balance_and_reset_credits ... ok
+test usage::tests::parses_wham_code_review_and_additional_rate_limits ... ok
+test usage::tests::partial_headers_do_not_overwrite_poll_only_fields ... ok
+test usage::tests::primary_is_always_the_short_window_across_providers ... ok
+test usage::tests::relay_limits_tolerate_missing_or_unknown_windows ... ok
+test usage::tests::reset_ages_relative_value_when_no_timestamp ... ok
+test usage::tests::reset_credits_drop_lapsed_entries_but_keep_unknown_expiry ... ok
+test static_pages::tests::management_page_is_the_shared_monitor_ui ... ok
+test usage::tests::reset_credits_drop_spent_entries_and_sort_by_expiry ... ok
+test usage::tests::reset_is_unknown_without_any_signal ... ok
+test usage::tests::reset_prefers_absolute_timestamp_over_stale_relative ... ok
+test usage::tests::rfc3339_parser_rejects_non_utc_and_malformed ... ok
+test state::integration_tests::credential_proxy_precedence_actual_wire_including_devin ... ok
+test usage::tests::spend_control_reached_is_not_masked_by_credits_overage_false ... ok
+test usage::tests::session_window_carries_its_own_reset_time ... ok
+test usage::tests::the_relay_usage_payload_maps_to_cumulative_totals ... ok
+test usage::tests::the_relay_limits_array_becomes_quota_windows ... ok
+test telemetry::tests::persisted_buckets_survive_store_recreation ... ok
+test telemetry::tests::flush_worker_survives_a_flush_error ... ok
+test state::stats_tests::an_account_benched_for_one_quota_group_reports_cooldown ... ok
+test usage::tests::the_sample_store_round_trips_across_restart ... ok
+test telemetry::tests::flush_worker_shutdown_waits_for_a_blocked_flush_to_finish ... ok
+test usage::tests::window_deltas_cover_hourly_daily_and_weekly_spans_with_cost ... ok
+test v1beta::tests::a_bare_model_path_has_no_action ... ok
+test v1beta::tests::action_splits_on_the_verb_colon ... ok
+test v1beta::tests::collection_nests_under_models_and_keeps_methods ... ok
+test v1beta::tests::envelope_carries_the_antigravity_client_identity_fields ... ok
+test v1beta::tests::every_label_value_is_a_json_string ... ok
+test v1beta::tests::image_models_advertise_image_output ... ok
+test v1beta::tests::labels_are_emitted_in_the_captured_key_order ... ok
+test v1beta::tests::parse_action_strips_models_prefix ... ok
+test v1beta::tests::request_id_keeps_conversation_ids_stable_per_session ... ok
+test v1beta::tests::single_model_drops_generation_methods ... ok
+test v1beta::tests::unknown_model_enum_is_dropped_not_invented ... ok
+test v1beta::tests::wrapper_fields_follow_proto_declaration_order ... ok
+test warmup::tests::antigravity_warmup_caps_output_to_one_token ... ok
+test warmup::tests::antigravity_window_priming_group_isolation ... ok
+test warmup::tests::claude_warmup_sends_one_token_haiku_to_subscription_accounts_only ... ok
+test usage::tests::usage_sample_store_retain_accounts_keeps_live_ids ... ok
+test usage::tests::usage_sample_store_retain_accounts_on_empty_store_is_noop ... ok
+test warmup::tests::codex_display_requires_evidence_of_a_started_five_hour_window ... ok
+test warmup::tests::codex_warmup_omits_parameters_the_upstream_rejects ... ok
+test warmup::tests::every_provider_has_a_warmup_path ... ok
+test warmup::tests::probe_counts_expire_and_follow_membership ... ok
+test warmup::tests::warmup_done_only_is_not_success ... ok
+test warmup::tests::warmup_finish_flight_keeps_a_newer_generation ... ok
+test usage::tests::usage_push_accepts_before_activation_and_drops_a_removed_account ... ok
+test warmup::tests::warmup_provider_protocols ... ok
+test usage::tests::legacy_sample_failed_migration_retries_without_appending ... ok
+test warmup::tests::warmup_record_probe_skips_a_removed_account ... ok
+test usage::tests::the_usage_state_store_round_trips_and_expires_stale_snapshots ... ok
+test usage::tests::usage_sample_store_retain_accounts_drops_removed_ids_and_rewrites_log ... ok
+test usage::tests::legacy_sample_append_survives_restart ... ok
+test warmup::tests::warmup_standalone_runner_records_before_activation ... ok
+test warmup::tests::warmup_valid_completion_and_late_error ... ok
+test wsrelay::aistudio_worker::tests::cancellation_removes_only_matching_request ... ok
+test wsrelay::aistudio_worker::tests::concurrent_requests_correlate_out_of_order_and_catalog_is_dynamic ... ok
+test wsrelay::aistudio_worker::tests::unmatched_frame_is_rejected_without_affecting_other_requests ... ok
+test wsrelay::aistudio_worker::tests::disconnect_fails_pending_and_clears_catalog ... ok
+test wsrelay::tests::auth_when_runtime_enabled_rejects_missing_and_invalid_keys ... ok
+test state::task2_proxy_consumers::environment_proxy_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1018 filtered out; finished in 0.13s
+
+test state::stats_tests::stats_history_is_omitted_by_a_zero_window_and_kept_when_unset ... ok
+test state::task2_proxy_consumers::direct_none_and_clear_clients_ignore_a_poisoned_environment_proxy ... ok
+test state::task2_proxy_consumers::publication_routes_new_families_while_old_client_finishes_on_old_proxy ... ok
+test wsrelay::tests::endpoint_when_xai_oauth_uses_native_api_instead_of_chat_proxy ... ok
+test wsrelay::tests::frame_roundtrip_when_all_public_opcodes_are_used ... ok
+test wsrelay::tests::headers_when_account_metadata_contains_routing_fields_are_isolated ... ok
+test state::task2_proxy_consumers::provider_reload_credential_direct_and_invalid_refusal_keep_wire_policy ... ok
+test state::stats_tests::cline_stats_separate_estimated_usage_from_model_routing ... ok
+test warmup::tests::warmup_run_refuses_a_removed_account_instead_of_probing_it ... ok
+test warmup::tests::warmup_run_registers_and_retires_a_flight_on_the_real_path ... ok
+test wsrelay::tests::create_when_continuation_or_prewarm_preserves_native_state ... ok
+test warmup::tests::cline_window_priming_and_unprimed_selection ... ok
+test warmup::tests::warmup_run_does_not_register_a_flight_for_a_removed_account ... ok
+test wsrelay::tests::create_when_scoped_model_is_denied_does_not_mutate_frame ... ok
+test wsrelay::tests::create_when_model_is_not_in_pinned_account_is_rejected ... ok
+test wsrelay::tests::create_when_payload_rules_override_model_remains_final ... ok
+test warmup::tests::codex_warmup_eligibility_credit_gating_and_hard_limit ... ok
+test warmup::tests::warmup_idle_interval_and_global_limit ... ok
+test proxy_policy::tests::live_egress_integration_test ... ok
+test state::task2_proxy_consumers::quota_warmup_and_member_refresh_follow_publication_and_fail_before_direct_dispatch ... ok
+test usage::tests::the_newest_sample_survives_the_cap ... ok
+
+test result: ok. 1019 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.72s
+
+     Running unittests src/main.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/mahoquot_gateway-6469f43e2205a4c7)
+
+running 1 test
+test storage_startup_tests::unavailable_store_aborts_before_config_or_auth_projection_changes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/aistudio_worker_relay.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/aistudio_worker_relay-82d7a4c48bd75a1e)
+
+running 1 test
+test test_aistudio_worker_lifecycle_catalog_and_correlation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/anthropic_callback_contract.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/anthropic_callback_contract-92c26e2bc63d229d)
+
+running 1 test
+test invalid_callback_stays_open_until_a_successful_exchange ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/anthropic_stream_failover.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/anthropic_stream_failover-707ac6e5681124b4)
+
+running 5 tests
+test spent_streaming_accounts_are_skipped_until_a_serving_account_is_found ... ok
+test http_permission_denial_reaches_serving_peer ... ok
+test stream_permission_denial_reaches_serving_peer ... ok
+test stream_permission_denial_preserves_403_with_bounded_failover ... ok
+test http_permission_denial_preserves_403_with_bounded_failover ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/antigravity_entitlements.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/antigravity_entitlements-1ad4822034cfa9e8)
+
+running 6 tests
+test pro_scoped_catalog_does_not_advertise_ultra_models ... ok
+test ultra_cooldown_never_falls_back_to_unentitled_pro ... ok
+test undiscovered_accounts_do_not_inherit_another_accounts_new_models ... ok
+test transient_catalog_failure_preserves_last_verified_entitlements ... ok
+test downgrade_removes_ultra_models_from_listing_and_routing ... ok
+test ultra_models_skip_pro_while_existing_models_keep_their_accounts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/astra_vision.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/astra_vision-1febb9a7bc143e28)
+
+running 7 tests
+test astra_image_only_tool_result_is_not_an_empty_string ... ok
+test astra_image_tool_output_keeps_images_text_order_and_call_id ... ok
+test codex_text_only_tool_outputs_keep_legacy_string_shape ... ok
+test astra_user_images_preserve_urls_and_optional_detail ... ok
+test astra_chat_user_image_detail_reaches_codex ... ok
+test astra_chat_image_tool_result_reaches_codex ... ok
+test astra_chat_user_image_reaches_codex_without_image_generation_capability ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/bai_body_read_retry.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/bai_body_read_retry-a80a16b681f8ff2d)
+
+running 1 test
+test bai_body_read_failure_replays_once_without_changing_body ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/cache_glm_wire.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/cache_glm_wire-b293f9793b6865c4)
+
+running 1 test
+test glm_preserves_usage_presence_and_does_not_inject_cache_routing_fields ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/cache_session_wire.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/cache_session_wire-2db45983971b0adb)
+
+running 3 tests
+test a_caller_without_a_session_header_keeps_one_stable_replay_scope ... ok
+test antigravity_replays_the_thought_signature_its_own_upstream_emitted ... ok
+test gemini_session_survives_history_changes_without_forwarding_ingress_headers ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/catalog_lkg_recovery.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/catalog_lkg_recovery-0815ef2f3a8ea07f)
+
+running 12 tests
+test test_insecure_remote_url_rejected ... ok
+test test_remote_url_with_credentials_rejected ... ok
+test test_update_corrupted_signature_rejected_leaves_active_and_lkg_unchanged ... ok
+test test_fetch_and_update_with_local_mock_server_500_leaves_active_and_lkg_unchanged ... ok
+test test_boot_no_network_no_lkg_uses_embedded ... ok
+test test_boot_corrupted_lkg_falls_back_to_embedded ... ok
+test test_boot_valid_lkg_uses_lkg ... ok
+test test_boot_corrupted_signature_in_lkg_falls_back_to_embedded ... ok
+test test_fetch_and_update_with_local_mock_server_success ... ok
+test test_boot_corrupted_payload_bytes_in_lkg_falls_back_to_embedded ... ok
+test test_update_downgrade_rejected_leaves_active_and_lkg_unchanged ... ok
+test test_atomic_write_of_new_verified_lkg ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/claude_direct_wire.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/claude_direct_wire-50bd7c0a99069096)
+
+running 8 tests
+test test_system_message_and_per_turn_preservation ... ok
+test test_native_sse_passthrough_unknown_events_and_fields ... ok
+test test_native_tool_result_continuation ... ok
+test test_native_tool_names_preservation_json ... ok
+test test_direct_oauth_classification_and_2_1_316_profile ... ok
+test test_session_affinity_and_no_affinity_isolation ... ok
+test test_cch_field_is_present_on_each_signed_request ... ok
+test test_negative_controls_no_direct_transformation ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/cline_catalog.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/cline_catalog-01296c4696487dd7)
+
+running 1 test
+test official_free_catalog_updates_accounts_runtime_and_profile_and_retains_on_failure ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/cline_quota_tests.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/cline_quota_tests-3543568f2401c86b)
+
+running 9 tests
+test test_cline_record_ok_preserves_future_cooldown_against_inflight_success ... ok
+test test_cline_model_quota_group_isolation_and_antigravity_policy ... ok
+test test_non_cline_provider_with_cline_label_quota_preserved ... ok
+test test_cline_stale_usage_expires_and_keeps_fresh_buckets ... ok
+test test_cline_bucket_deduplication_and_canonicalization ... ok
+test test_cline_persisted_old_quota_expires_on_restore ... ok
+test test_cline_stats_normalizes_expired_health_and_preserves_future_and_disabled ... ok
+test test_cline_malformed_body_safely_retains_header_fallback ... ok
+test test_cline_request_path_model_isolation_and_rotation ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/cline_usage_tests.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/cline_usage_tests-fde96722ae482429)
+
+running 2 tests
+test cline_quota_bucket_surfaces_every_served_model ... ok
+test cline_daily_budget_reports_usage_without_capping_the_account ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/codex_empty_stream_failover.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/codex_empty_stream_failover-3f6a7efc1be228a3)
+
+running 1 test
+test an_empty_codex_turn_fails_over_instead_of_reaching_the_client ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.05s
+
+     Running tests/codex_model_substitution.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/codex_model_substitution-056cefdc75189144)
+
+running 1 test
+test a_substituted_upstream_model_is_visible_to_the_client ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/command_code_wire.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/command_code_wire-761eef0793d023dd)
+
+running 2 tests
+test command_code_oauth_stream_uses_upstream_override_and_decodes_ndjson ... ok
+test command_code_oauth_chat_uses_cli_wire_and_decodes_ndjson ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/config_endpoints_tests.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/config_endpoints_tests-96391acc3f7875fa)
+
+running 16 tests
+test rejects_invalid_scheduler_and_history_contract ... ok
+test contract_schema_and_examples_are_versioned_and_complete ... ok
+test contract_route_names_have_one_registration_owner ... ok
+test test_oauth_excluded_models_lifecycle ... ok
+test test_logs_max_total_size_mb_lifecycle ... ok
+test full_config_retry_change_updates_active_member_and_preserves_old_snapshot ... ok
+test test_logging_to_file_lifecycle ... ok
+test test_oauth_request_scoped_errors_lifecycle ... ok
+test test_force_model_prefix_lifecycle ... ok
+test test_max_retry_interval_lifecycle ... ok
+test test_max_retry_credentials_lifecycle ... ok
+test test_error_logs_max_files_lifecycle ... ok
+test test_oauth_model_alias_lifecycle ... ok
+test test_openai_compatibility_lifecycle ... ok
+test test_all_10_config_endpoints_survive_restart_persistence ... ok
+test test_unauthenticated_requests_are_rejected ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/devin_catalog.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_catalog-c7489ac022c82213)
+
+running 26 tests
+test test_account_snapshot_permissions_debug_redacts_token ... ok
+test test_devin_cache_ttl_and_transient_failure_preservation ... ok
+test test_devin_concurrent_discovery_cache_rcu ... ok
+test test_devin_disjoint_account_routing_and_pool_snapshot ... ok
+test test_devin_known_empty_catalog_is_valid_stale_lkg ... ok
+test test_devin_channel_gated_credential_rotation_race ... ok
+test test_devin_channel_gated_account_disabled_race ... ok
+test test_devin_discovery_exact_mime_essence_validation ... ok
+test test_devin_account_pinning_scoped_keys_exclusions_unsupported ... ok
+test test_devin_supports_images_vision_not_image_generation ... ok
+test test_devin_unknown_model_no_codex_generic_fallback ... ok
+test test_management_contract_schema_and_parity_matrix_for_devin_models_refresh ... ok
+test test_devin_oversized_streaming_body_rejected_incrementally ... ok
+test test_devin_catalog_wire_codec_and_transport_invariants ... ok
+test test_devin_initial_refresh_failure_publishes_catalog_and_subsequent_get_reports_error ... ok
+test test_devin_generation_consistent_snapshot_permissions_isolation ... ok
+test test_devin_credential_replacement_creates_distinct_runtime_identity ... ok
+test test_devin_invalid_credentialed_proxy_prevents_direct_leak_and_masks_credentials ... ok
+test test_devin_overlapping_refresh_out_of_order_stale_overwrite_prevented ... ok
+test test_devin_same_token_endpoint_change_race ... ok
+test test_devin_old_snapshot_hold_immutability ... ok
+test test_devin_chat_completion_runtime_identity_preserved_across_catalog_refresh ... ok
+test test_devin_cached_transient_failure_refresh_returns_outcome_error_when_all_fail ... ok
+test test_devin_stale_get_schedules_async_refresh ... ok
+test test_devin_management_refresh_endpoint_flow ... ok
+test test_devin_discovery_timeout_bounds_body_reading ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/devin_credentials.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_credentials-42795a1f81b007a8)
+
+running 16 tests
+test test_management_contract_schema_and_parity_matrix_for_devin_import_cli ... ok
+test test_codex_rejects_devin_models_and_devin_unroutable_until_discovery ... ok
+test test_devin_loader_skips_malformed_typed_json_without_raw_value_diagnostic ... ok
+test test_devin_no_oauth_refresh_and_quota_unsupported ... ok
+test test_disabled_and_unloaded_credential_exposes_canonical_identity_slug_in_inventory ... ok
+test test_describe_does_not_synthesize_identity_for_non_devin_providers ... ok
+test test_devin_malformed_typed_json_http_response_does_not_leak_secret ... ok
+test test_devin_reload_from_file_display_debug_does_not_leak_secret ... ok
+test test_manual_auth_file_upload_persists_validated_normalized_content ... ok
+test test_disk_rescan_validates_devin_account_and_skips_invalid ... ok
+test test_manual_auth_file_upload_and_stable_identity_replacement ... ok
+test test_devin_lifecycle_disable_delete_rescan_and_redaction ... ok
+test test_distinct_identities_work_and_devin_work_isolated_lifecycle ... ok
+test test_devin_import_cli_rejects_path_escape_and_invalid_identities ... ok
+test test_cli_import_resolved_on_proxy_host_atomic_and_unchanged_source ... ok
+test test_devin_import_cli_typed_payload_allowlist_and_conflicts ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/devin_relay.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_relay-380eda96def42cf4)
+
+running 23 tests
+test relay_target::relay_uses_api_server_url_when_explicit_override_is_absent ... ok
+test relay_target::relay_uses_explicit_override_when_native_endpoint_differs ... ok
+test test_devin_relay_discovered_vision_false_rejects_vision ... ok
+test test_devin_relay_no_retry_on_ambiguous_precommit_failure ... ok
+test test_devin_relay_non_streaming_success ... ok
+test test_devin_relay_no_retry_after_downstream_commitment ... ok
+test test_devin_relay_no_auth_redirect ... ok
+test test_devin_relay_response_wrong_content_type ... ok
+test test_devin_relay_nonstream_late_connect_error_mapping ... ok
+test test_devin_relay_fragmented_code_only_error_matches_unsplit ... ok
+test test_devin_relay_http_200_connect_error_code_mapping ... ok
+test test_devin_relay_absent_catalog_account_b_denied_account_a_model ... ok
+test test_devin_relay_late_error_no_success_terminal ... ok
+test test_devin_relay_split_header_and_coalesced_oversize ... ok
+test test_devin_relay_concurrent_refresh_and_credential_rotation ... ok
+test test_devin_relay_unsupported_native_responses_rejected ... ok
+test test_devin_relay_late_error_exactly_once_failure_and_retained_health ... ok
+test test_devin_relay_wire_contract_assertions ... ok
+test test_devin_relay_streaming_success ... ok
+test test_devin_relay_missing_usage_vs_zero ... ok
+test test_devin_relay_upstream_disconnect_inflight_and_history_failure ... ok
+test test_devin_relay_token_non_disclosure ... ok
+test test_devin_relay_preflight_total_deadline_headers_then_no_body ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/devin_responses_adapter.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_responses_adapter-eb9a3629c71a7177)
+
+running 25 tests
+test test_request_unsupported_remote_stateful_and_background_features_rejected ... ok
+test test_request_orphan_or_duplicate_tool_calls_rejected ... ok
+test test_request_missing_call_id_or_name_rejected ... ok
+test test_request_instructions_and_string_input ... ok
+test test_request_structured_input_messages_and_parameters ... ok
+test test_request_reasoning_signature_and_redaction_preservation ... ok
+test test_request_tool_history_is_error_flag_preservation ... ok
+test test_request_function_tools_and_tool_choice_mapping ... ok
+test test_request_malformed_tool_arguments_rejected_without_silent_coercion ... ok
+test test_request_unsupported_tool_types_rejected ... ok
+test responses::effort_cache_tests::configuration_update_becomes_an_effort_marker ... ok
+test test_request_base64_vision_accepted_and_remote_url_rejected ... ok
+test test_responses_error_json_structure_and_into_response ... ok
+test test_request_valid_multi_turn_tool_history ... ok
+test responses::tests::compact_requests_summary_and_rejects_tool_only_reply ... ok
+test test_nonstream_incomplete_and_failure_handling ... ok
+test responses::tests::responses_tool_output_array_retains_image_order ... ok
+test test_streaming_lifecycle_tool_call_turn ... ok
+test test_streaming_lifecycle_text_turn ... ok
+test test_streaming_usage_unknown_vs_zero ... ok
+test test_streaming_output_limit_vs_failure ... ok
+test test_streaming_reasoning_deltas_lifecycle ... ok
+test test_streaming_interleaved_tools_maintain_stable_ids_and_indices ... ok
+test test_nonstream_json_equivalent_to_stream_lifecycle ... ok
+test responses::tests::responses_claude_controls_survive_translation ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/devin_surfaces.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_surfaces-148ff4764d3d14df)
+
+running 14 tests
+test surface_selection::messages_returns_unavailable_when_discovered_account_is_auth_failed ... ok
+test surface_selection::gemini_returns_unavailable_when_discovered_account_is_auth_failed ... ok
+test surface_selection::gemini_selects_discovered_account_when_endpoint_is_explicit ... ok
+test test_devin_surfaces_responses_unsupported_rejections ... ok
+test test_devin_surfaces_gemini_native_stream_and_nonstream ... ok
+test surface_selection::messages_selects_discovered_account_when_only_native_endpoint_is_set ... ok
+test test_devin_surfaces_error_propagation_across_surfaces ... ok
+test surface_selection::gemini_selects_discovered_account_when_only_native_endpoint_is_set ... ok
+test test_devin_surfaces_responses_two_turn_tools ... ok
+test surface_selection::messages_selects_discovered_account_when_endpoint_is_explicit ... ok
+test test_devin_surfaces_legacy_completions ... ok
+test test_devin_surfaces_anthropic_two_turn_tools_and_error_flag ... ok
+test test_devin_surfaces_responses_stream_and_nonstream ... ok
+test test_devin_surfaces_anthropic_stream_and_nonstream ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/devin_wire.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_wire-75d5849527129593)
+
+running 40 tests
+test devin_binary_stream_passes_open_stream_protocol_gate ... ok
+test defect_3_terminated_stream_rejects_subsequent_chunks_and_trailing_data_never_emits_completed ... ok
+test forced_tool_choice_n_1_strict_output_are_rejected ... ok
+test defect_5_response_format_strict_and_json_schema_are_rejected ... ok
+test duplicate_terminal_and_trailing_data_are_rejected ... ok
+test code_only_terminal_error_fails_with_code_preserved ... ok
+test ambiguous_idless_tool_delta_fails_but_single_tool_attaches ... ok
+test devin_stream_aggregates_into_chat_completion_with_tools ... ok
+test absent_options_use_reference_defaults ... ok
+test interleaved_tool_indices_are_stable_across_text_and_reasoning ... ok
+test malformed_final_arguments_are_never_repaired_to_empty_object ... ok
+test defect_1_debug_and_errors_redact_secrets_and_credentials ... ok
+test malformed_proto_and_malformed_endstream_json_fail ... ok
+test full_history_preserves_roles_tool_reasoning_signature_and_images ... ok
+test metadata_keeps_api_key_and_literal_header_contract ... ok
+test minimal_request_matches_independent_wire_vector ... ok
+test defect_3_compat_stream_rejects_same_chunk_and_split_terminal_junk ... ok
+test korean_text_survives_every_chunk_split ... ok
+test missing_endstream_at_every_frame_boundary_fails ... ok
+test outcome_reports_stop_reason_and_error_metadata ... ok
+test output_limit_stop_reasons_surface_output_limit_reached ... ok
+test oversize_frame_is_rejected_without_buffering ... ok
+test defect_4f_gemini_interleaved_tool_calls_and_text_stream_preserves_both_calls_and_args ... ok
+test output_limits_temperature_and_top_p_are_preserved ... ok
+test defect_6_malformed_tool_arguments_preserved_or_rejected_across_all_render_paths ... ok
+test response_encoding_matches_pinned_field_numbers ... ok
+test stop_frame_alone_does_not_emit_success_until_valid_endstream ... ok
+test tool_begin_is_delayed_until_name_is_known ... ok
+test remote_images_and_non_vision_models_are_rejected_upstream_of_wire ... ok
+test stream_decodes_thinking_signature_redaction_text_tool_and_usage ... ok
+test tool_result_without_call_id_is_rejected ... ok
+test truncated_frame_fails_at_eof ... ok
+test schema_descriptions_and_definitions_are_not_stripped ... ok
+test unary_model_request_has_no_connect_envelope ... ok
+test tool_choice_none_removes_tools_but_auto_keeps_them ... ok
+test unnegotiated_compression_flags_are_rejected ... ok
+test usage_is_none_when_absent_and_final_snapshot_wins_without_double_count ... ok
+test defect_4_delayed_id_and_name_resolution_and_interleaved_tools_with_renderers ... ok
+test every_chunk_split_produces_identical_events ... ok
+test defect_2_oversized_frame_header_rejected_before_allocating_payload_or_appending_chunk ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/devin_wire_fixtures.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/devin_wire_fixtures-c54fb5f8bd85d7c1)
+
+running 15 tests
+test terminal_code_only_error ... ok
+test interleaved_tool_frames_across_frames ... ok
+test korean_utf8_complete_strings_and_arbitrary_transport_splits ... ok
+test reasoning_signature_and_redaction ... ok
+test malformed_utf8_rejected_negative_fixture ... ok
+test proto_parseable_invalid_utf8_rejected_negative_case ... ok
+test literal_basic_dummy_token_header ... ok
+test chat_framed_request ... ok
+test ambiguous_tool_calls_rejected_negative_fixture ... ok
+test chat_framed_response_stream ... ok
+test usage_and_cache_snapshot ... ok
+test actual_model_uid_contract ... ok
+test unary_unframed_request_and_response ... ok
+test all_positive_fixtures_have_valid_utf8_strings ... ok
+test tag_checks_length_semantics_normalized ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/generic_chat_responses.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/generic_chat_responses-c4e7cdef583aa4b7)
+
+running 2 tests
+test responses_client_receives_chat_stream_as_responses_events ... ok
+test responses_client_receives_a_buffered_chat_completion_as_a_response_object ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/key_provider_config_tests.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/key_provider_config_tests-bc4461506027c388)
+
+running 7 tests
+test test_unauthenticated_request_is_rejected ... ok
+test test_claude_api_key_endpoint_lifecycle ... ok
+test test_vertex_api_key_endpoint_lifecycle ... ok
+test test_interactions_api_key_endpoint_lifecycle ... ok
+test test_xai_api_key_endpoint_lifecycle ... ok
+test test_gemini_api_key_endpoint_lifecycle ... ok
+test test_codex_api_key_endpoint_lifecycle ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/management_omo_profile.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/management_omo_profile-d5dd676c99ae3acd)
+
+running 11 tests
+test put_requires_if_match ... ok
+test invalid_profiles_are_rejected_with_400 ... ok
+test an_unset_profile_reads_as_revision_zero ... ok
+test an_oversized_body_is_refused_by_the_route_limit ... ok
+test a_stale_if_match_is_refused_with_the_current_profile ... ok
+test put_stores_the_profile_and_get_honours_if_none_match ... ok
+test the_profile_and_unrelated_keys_survive_a_reload_from_disk ... ok
+test a_missing_or_scoped_key_is_401 ... ok
+test a_repeated_tick_keeps_the_revision_stable ... ok
+test a_tick_never_leaves_an_empty_model_list ... ok
+test a_tick_restores_a_model_missing_from_the_stored_profile ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/management_registry.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/management_registry-7b7b04b6e77753b3)
+
+running 4 tests
+test management_registry_contract_schema_and_fixture_are_compatible ... ok
+test management_registry_rejects_unauthenticated_and_returns_safe_status ... ok
+test management_registry_reports_stale_error_without_leaking_details ... ok
+test management_registry_refresh_is_nonblocking_and_coalesced ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/model_capabilities.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/model_capabilities-bd46123210603550)
+
+running 3 tests
+test text_video_sparse_and_wrong_provider_capabilities_fail_before_upstream ... ok
+test realtime_and_count_token_surfaces_require_explicit_binding_capabilities ... ok
+test signed_image_capability_and_alias_reach_only_the_fixture_upstream ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/model_catalog_settings.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/model_catalog_settings-39f9036ef9032cf2)
+
+running 9 tests
+test test_old_yaml_roundtrips_byte_semantically ... ok
+test test_unknown_alias_target_rejection ... ok
+test test_duplicate_alias_across_providers_is_rejected ... ok
+test test_alias_cycle_rejection ... ok
+test test_atomic_rollback_and_non_mutation_on_reload ... ok
+test test_custom_provider_models_validation ... ok
+test test_unsafe_url_rejection ... ok
+test test_complete_provider_blackout_rejection ... ok
+test test_settings_mutation_deletion_unregisters_rules_from_runtime ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/model_registry_lifecycle.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/model_registry_lifecycle-dfb9566f567d18ca)
+
+running 15 tests
+test an_unpublished_remote_catalog_leaves_the_active_catalog_healthy ... ok
+test test_lifecycle_10_inflight_request_generation_consistency ... ok
+test test_lifecycle_01_embedded_only_boot ... ok
+test test_lifecycle_02_valid_cached_boot ... ok
+test test_lifecycle_04_304_not_modified ... ok
+test test_lifecycle_05_stale_cache_offline ... ok
+test test_lifecycle_12_stream_bounded_response_reading ... ok
+test test_lifecycle_11_equal_version_refetch_is_noop_success ... ok
+test test_lifecycle_07_interrupted_persistence ... ok
+test test_lifecycle_06_rejection_preserves_hashes ... ok
+test test_lifecycle_08_overlapping_refresh_coalescing ... ok
+test test_lifecycle_03_successful_newer_remote_update ... ok
+test test_lifecycle_09_account_add_delete_during_refresh ... ok
+test test_lifecycle_remote_refresh_preserves_local_settings_composition ... ok
+test test_refresh_and_settings_mutation_publish_latest_pair ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/p1_parity_tests.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/p1_parity_tests-567149225973e52f)
+
+running 7 tests
+test test_keep_alive_public_endpoint ... ok
+test test_existing_live_and_realtime_calls_regression ... ok
+test test_realtime_sip_and_live_subpaths ... ok
+test test_mount_difference_aliases ... ok
+test test_auth_urls_endpoint_family ... ok
+test test_auth_files_fields_selective_patch ... ok
+test test_auth_files_crud_and_status ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/pool_snapshot.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/pool_snapshot-3376f44a66ff7abc)
+
+running 7 tests
+test invalid_candidates_do_not_publish ... ok
+test test_pool_snapshot_atomic_generational_pair ... ok
+test hundred_concurrent_coalesced_triggers_produce_monotonic_unique_generations_without_deadlock ... ok
+test concurrent_parameterized_mutations_are_never_dropped_by_coalescing ... ok
+test registry_reload_updates_effective_model_routing_atomically_zero_half_state ... ok
+test concurrent_registry_refresh_is_generation_atomic ... ok
+test account_add_remove_under_concurrent_requests_sees_atomic_update ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/provider_finish_contracts.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/provider_finish_contracts-59bcaf5e0e13158a)
+
+running 7 tests
+test unknown_codex_incomplete_reasons_remain_failures ... ok
+test anthropic_json_output_limit_is_length ... ok
+test content_filter_incomplete_is_a_refusal_not_a_transport_failure ... ok
+test antigravity_output_limit_survives_protocol_conversion ... ok
+test anthropic_output_limit_survives_protocol_conversion ... ok
+test codex_output_limit_is_not_an_upstream_failure ... ok
+test output_limit_takes_precedence_over_partial_tool_calls ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/review_20261025_config.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_config-70e2b6a3c5833d37)
+
+running 4 tests
+test api_call_rejects_external_credential_paths ... ok
+test v8_config_withholds_management_secret_and_roundtrips ... ok
+test v8_edit_preserves_profile_on_reload ... ok
+test v8_write_publishes_proxy_and_registry ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+     Running tests/review_20261025_credentials.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_credentials-0d65ab521c117a1b)
+
+running 8 tests
+test divergent_store_rejects_patch_without_changing_local_or_pool ... ok
+test credential_handlers_persist_through_real_object_store_http ... ok
+test unavailable_store_does_not_publish_mutations_or_imports ... ok
+test duplicate_pending_names_reject_without_publication ... ok
+test import_bulk_and_provider_keys_use_authoritative_store ... ok
+test concurrent_imports_cannot_clobber_the_winner ... ok
+test credential_mutations_survive_store_sync_and_delete_aliases ... ok
+test portable_filenames_reject_before_any_credential_publication ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/review_20261025_discovery_tui.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_discovery_tui-ae1c42cfd2ced12f)
+
+running 1 test
+test tui_client_reads_gateway_log_records ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/review_20261025_plugin_native.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_plugin_native-9f1b495c3476d37c)
+
+running 1 test
+test native_call_callback_and_free_survive_rejected_unload_then_quiesce_once ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.29s
+
+     Running tests/review_20261025_plugins.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_plugins-a51375da943fea9e)
+
+running 3 tests
+test deletion_preserves_adjacent_ids_and_reports_removal_failure ... ok
+test requested_version_must_match_before_artifact_download ... ok
+test management_config_and_enable_surface_persistence_failures ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/review_20261025_protocol.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_protocol-0c124fabf4f14a69)
+
+running 10 tests
+test gt7_cursor_partial_frame_eof_fails_once ... ok
+test gt6_anthropic_error_is_terminal ... ok
+test gt3_media_and_idless_history_survive_conversion ... ok
+test gt4_schema_names_and_enum_literals_are_not_keywords ... ok
+test gt1_invalid_gemini_arguments_fail_aggregation ... ok
+test gt8_cache_presence_matches_streamed_and_nonstream_usage ... ok
+test gt7_codex_and_anthropic_require_terminal_events ... ok
+test gt5_stream_indices_and_item_lifetimes_match_final_output ... ok
+test gt6_streaming_body_terminal_is_independent_of_chunk_boundaries ... ok
+test terminal_event_is_not_followed_by_coalesced_line_limit_failure ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/review_20261025_refresh.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_refresh-9fadb700afc1b65b)
+
+running 5 tests
+test zcode_unbound_logs_cannot_supply_any_members_quota ... ok
+test xai_invalid_proxy_never_dials_billing ... ok
+test proxy_failure_logs_and_errors_do_not_disclose_credentials ... ok
+test rescan_during_rotation_reloads_the_committed_grant ... ok
+test kimi_commits_rotation_before_catalog_and_uses_rotated_grant_next ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/review_20261025_refresh_transactions.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_refresh_transactions-7de83b4433a8ea4e)
+
+running 3 tests
+test deleted_credentials_are_not_recreated_by_rotation ... ok
+test replaced_grants_reject_inflight_rotation ... ok
+test status_survives_rotation_and_catalog_commit ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running tests/review_20261025_relay.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_relay-4ba8c91f4e7372a3)
+
+running 1 test
+test worker_usage_charges_live_and_durable_budget_once ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/review_20261025_runtime.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_runtime-3a89421cd2263b40)
+
+running 3 tests
+test home_tls_honors_override_and_rejects_wrong_name ... ok
+test resp_rejection_keeps_http_healthy_and_shutdown_closes_sessions ... ok
+test video_reads_use_creator_credentials_and_revalidate_policy ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/review_20261025_worker_auth.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_20261025_worker_auth-56d64c10d51c41b5)
+
+running 2 tests
+test review_scoped_websocket_cannot_register_worker ... ok
+test review_management_alias_and_meta_are_gated_before_side_effects ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/review_auth_recovery.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_auth_recovery-57273f2e75f53b23)
+
+running 7 tests
+test a_minted_scoped_key_stays_scoped_without_a_master_key ... ok
+test a_configured_master_key_closes_the_open_path ... ok
+test patching_an_unknown_scoped_key_reports_not_found ... ok
+test a_blank_replacement_secret_leaves_the_scoped_identity_intact ... ok
+test a_real_replacement_secret_rotates_the_key_and_keeps_usage ... ok
+test an_unconfigured_gateway_stays_open_for_callers_that_are_not_scoped ... ok
+test a_replayed_stale_token_does_not_spend_a_second_refresh ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/review_auth_stream.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_auth_stream-ed5276892c7a74b2)
+
+running 2 tests
+test streaming_guard_lasts_until_eof ... ok
+test streaming_guard_releases_on_client_drop ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/review_codex_gemini.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_codex_gemini-cc33f9d2e9c66914)
+
+running 12 tests
+test generated_call_ids_do_not_alias_provider_counter_ids ... ok
+test codex_cancel_is_not_silent_success ... ok
+test codex_incomplete_preserves_machine_reason ... ok
+test gemini_wrapped_error_is_terminal_even_with_later_stop ... ok
+test codex_reasoning_survives_every_byte_split ... ok
+test codex_chat_tool_roundtrip_preserves_ids_arguments_and_results ... ok
+test terminal_stream_drops_upstream_without_waiting_for_eof ... ok
+test aggregate_reasoning_and_native_gemini_ids_signatures_survive ... ok
+test gemini_thinking_text_signature_replays_into_tool_history ... ok
+test gemini_parallel_calls_keep_order_all_received_signatures_and_results ... ok
+test http_codex_and_gemini_two_turn_tools_refresh_and_explicit_parity_errors ... ok
+test http_terminal_variants_and_client_cancel_release_upstream ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/review_management_persistence.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_management_persistence-300c5c08d0e23c21)
+
+running 1 test
+test management_mutation_keeps_single_thread_executor_available ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests/review_proxy_contracts.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_proxy_contracts-cebb9687bbfeb706)
+
+running 6 tests
+test sse_decodes_optional_spaces_multiline_data_and_all_line_endings ... ok
+test relay_identity_uses_endpoint_hosts_not_account_names_or_url_paths ... ok
+test bare_claude_models_never_route_to_the_relay_account ... ok
+test runtime_candidates_obey_exclusions_and_canonical_unsupported_models ... ok
+test anthropic_oauth_reports_unavailable_callback_listener ... ok
+test count_tokens_rejects_models_without_a_loaded_capable_binding ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/review_relay_recovery.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_relay_recovery-d2b21307197fdeec)
+
+running 15 tests
+test a_broken_upstream_stream_is_closed_with_an_error_frame_and_never_retried ... ok
+test an_unauthorized_reply_quarantines_the_account_when_refresh_is_off ... ok
+test antigravity_validation_identifies_the_account_and_requires_reauthentication ... ok
+test a_forbidden_denial_fails_over_without_quarantining_the_account ... ok
+test unconfigured_retry_preserves_exact_three_account_503_walk ... ok
+test nonretryable_404_does_not_open_an_extra_round ... ok
+test cap_skipped_zero_override_ages_out_before_round_one ... ok
+test retry_snapshot_survives_mutation_while_first_upstream_is_held ... ok
+test retry_consumer_waits_for_positive_cooldown_on_paused_time ... ok
+test a_rejected_proactive_refresh_quarantines_the_account ... ok
+test a_proactive_refresh_outage_leaves_the_account_usable ... ok
+test a_replay_that_cannot_reach_the_upstream_keeps_the_refreshed_account ... ok
+test retry_override_controls_actual_503_attempts_with_zero_wait_interval ... ok
+test retry_cap_restarts_account_order_and_zero_retry_keeps_same_round_failover ... ok
+test explicit_retry_three_means_four_passes_and_default_preserves_one_walk ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/review_round1_regressions.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/review_round1_regressions-62cf55da5350f775)
+
+running 1 test
+test v1_scoped_key_prefix_survives_multibyte_raw_key ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t10_anthropic_compat.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t10_anthropic_compat-bd48a1dc7f0eee84)
+
+running 10 tests
+test test_t10_stop_reason_mapping ... ok
+test test_t10_thinking_block_precedes_text_when_signature_present ... ok
+test test_t10_response_shape_matches_anthropic ... ok
+test test_t10_count_tokens_is_positive_and_scales ... ok
+test test_t10_request_maps_system_and_messages ... ok
+test test_t10_anthropic_usage_with_cache_creation_input_tokens_parses_into_cache_write_tokens ... ok
+test native_anthropic_tool_names_are_not_treated_as_gateway_prefixes ... ok
+test test_t10_block_content_and_tool_use_roundtrip ... ok
+test test_t10_stream_emits_anthropic_event_sequence ... ok
+test test_t10_r24_r28_two_turn_wire_fixture_keeps_history_definition_and_choice_aligned ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t11_multi_provider_pool.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t11_multi_provider_pool-d819eee2d35bfb82)
+
+running 7 tests
+test an_auth_dir_with_only_bad_credentials_yields_an_empty_pool_rather_than_an_error ... ok
+test malformed_and_unknown_credentials_are_skipped_without_dropping_valid_members ... ok
+test each_provider_only_claims_models_it_can_actually_serve ... ok
+test pool_loads_every_supported_provider_from_one_auth_dir ... ok
+test unknown_model_without_loaded_open_binding_is_local_model_not_found ... ok
+test google_responses_streams_instead_of_refusing ... ok
+test overlapping_closed_bindings_follow_registry_priority_not_pool_order ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/t12_provider_relay.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t12_provider_relay-fe530a2efa324c2c)
+
+running 19 tests
+test codex_does_not_claim_models_owned_by_loaded_provider_accounts ... ok
+test kiro_relays_conversation_state_and_decodes_eventstream ... ok
+test generic_anthropic_adapter_caps_client_breakpoints ... ok
+test generic_anthropic_adapter_account_relays_native_messages_wire ... ok
+test azure_openai_account_relays_the_responses_wire_with_an_api_key_header ... ok
+test claude_accepts_openai_input_and_returns_openai_nonstream ... ok
+test anthropic_stream_forwards_first_delta_before_upstream_finishes ... ok
+test generic_openai_chat_provider_relays_json_without_codex_translation ... ok
+test claude_relays_native_anthropic_wire_end_to_end ... ok
+test generic_provider_forwards_reference_static_headers_without_an_api_key ... ok
+test google_ai_studio_uses_generativelanguage_wire_and_api_key_header ... ok
+test mimo_free_rebootstraps_once_when_the_jwt_is_rejected ... ok
+test mimo_free_streaming_declares_event_stream_and_relays_sse_verbatim ... ok
+test cursor_keeps_request_open_and_replies_to_server_kv_frames ... ok
+test cursor_relays_connect_protobuf_and_decodes_text_delta ... ok
+test relay_persists_aggregate_history_and_redacted_proxy_log ... ok
+test mimo_free_account_bootstraps_a_jwt_and_marks_the_request ... ok
+test zcode_native_client_breakpoints_are_capped_before_upstream ... ok
+test zcode_relays_native_anthropic_wire_end_to_end ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/t13_provider_oauth.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t13_provider_oauth-ce2771cd7aac414a)
+
+running 24 tests
+test test_antigravity_oauth_reports_unavailable_default_callback_port ... ok
+test test_command_code_oauth_reports_unavailable_default_callback_port ... ok
+test test_antigravity_oauth_malformed_token_response_fails_cleanly ... ok
+test kiro_auth_url_refuses_a_malformed_region_before_any_upstream_call ... ok
+test test_command_code_oauth_flow_end_to_end ... ok
+test test_command_code_oauth_rejects_whoami_without_identity ... ok
+test test_command_code_oauth_mismatched_state_fails_without_persistence ... ok
+test antigravity_login_reuses_matching_email_credential ... ok
+test test_command_code_oauth_malformed_callback_fails_without_persistence ... ok
+test test_antigravity_oauth_callback_state_edge ... ok
+test test_codex_oauth_flow_persists_a_routable_account ... ok
+test test_anthropic_oauth_flow_end_to_end ... ok
+test antigravity_eligibility_denial_preserves_existing_credentials ... ok
+test antigravity_reauthentication_rejects_a_different_google_account ... ok
+test antigravity_reauthentication_updates_original_credential ... ok
+test test_antigravity_oauth_flow_end_to_end ... ok
+test test_command_code_oauth_whoami_failure_fails_without_persistence ... ok
+test test_oauth_session_cancellation ... ok
+test test_zcode_quota_reads_the_desktop_app_balance_log ... ok
+test test_zcode_oauth_flow_end_to_end ... ok
+test test_cursor_oauth_flow_end_to_end ... ok
+test test_zcode_plan_billing_probe_reads_balance_windows ... ok
+test device_oauth_starts_polls_and_writes_generic_provider_credentials ... ok
+test xai_pkce_callback_writes_a_live_generic_account ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/t14_management_route_parity.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t14_management_route_parity-58a3647d5d429036)
+
+running 4 tests
+test an_unimplemented_management_path_answers_the_bare_fallback ... ok
+test trae_import_local_accepts_the_desktop_apps_bodyless_post ... ok
+test plugin_routes_are_registered_and_unknown_plugin_paths_fall_back ... ok
+test every_manifest_management_route_answers_from_a_registered_handler ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/t15_pool_rescan.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t15_pool_rescan-dc12f63079f0b757)
+
+running 4 tests
+test cors_allows_the_authorization_header_explicitly_for_webviews ... ok
+test rescan_preserves_runtime_state_for_surviving_accounts ... ok
+test a_deleted_credential_leaves_the_live_pool_without_restart ... ok
+test an_imported_credential_appears_in_the_live_pool_without_restart ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/t16_claude_usage.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t16_claude_usage-b721568ccf24d6eb)
+
+running 3 tests
+test claude_usage_is_polled_without_any_relayed_traffic ... ok
+test claude_usage_success_clears_a_previous_refresh_failure ... ok
+test claude_relay_records_subscription_usage_in_admin_stats ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t17_account_lifecycle.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t17_account_lifecycle-59ac48e7af1e3132)
+
+running 3 tests
+test generic_openai_key_provider_joins_pool ... ok
+test vertex_import_exchanges_service_account_and_joins_google_pool ... ok
+test disabled_credentials_preserve_counters_but_cannot_route_or_advertise_models ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/t18_provider_quota.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t18_provider_quota-91ce7a8009ff6faf)
+
+running 16 tests
+test reset_credit_policy_retains_redeem_id ... ok
+test reset_credit_other_failure_is_upstream_error ... ok
+test reset_credit_no_credit_is_distinct ... ok
+test cursor_quota_separates_auto_and_named_pools ... ok
+test xai_billing_credits_report_weekly_pool_and_products ... ok
+test cursor_and_kiro_quota_payloads_normalize_to_account_usage ... ok
+test quota_snapshot_age_marks_only_successful_snapshot_stale ... ok
+test successful_snapshot_clears_absent_fields_and_header_update_merges_by_window ... ok
+test partial_header_updates_preserve_reset_credits_and_poll_freshness ... ok
+test quota_refresh_failure_records_error_without_discarding_last_valid_snapshot ... ok
+test reset_credit_errors_are_truthful_and_distinct ... ok
+test claude_reset_throttle_is_rate_limited_not_an_empty_bank ... ok
+test claude_reset_refusal_is_reported_with_its_own_reason ... ok
+test claude_reset_success_posts_the_offer_grant_to_the_profile_org ... ok
+test reset_credit_route_selects_codex_when_another_provider_shares_id ... ok
+test reset_credit_refresh_retry_is_idempotent ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/t19_vertex_runtime.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t19_vertex_runtime-bdbc439247238ac8)
+
+running 1 test
+test test_vertex_runtime_lifecycle_wire_and_refresh ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/t1_rr_fairness.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t1_rr_fairness-7b116aa4ebecd392)
+
+running 3 tests
+test test_t1c_body_json_session_affinity_keeps_small_conversations_on_one_account ... ok
+test test_t1b_body_prefix_affinity_keeps_large_conversations_on_one_account ... ok
+test test_t1_rr_fairness ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/t20_reference_parity.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t20_reference_parity-de515f22d75c526c)
+
+running 1 test
+test every_reference_backed_flow_maps_to_an_owner_green_test_and_evidence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/t21_version_handshake.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t21_version_handshake-69b6f40ff75eb12b)
+
+running 1 test
+test healthz_reports_build_version_and_api_schema ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/t22_command_code_import_validation.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t22_command_code_import_validation-50b6e414506a8cdc)
+
+running 1 test
+test import_verifies_credentials_before_persisting ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t23_scheduler.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t23_scheduler-8a91d8df43db3bd6)
+
+running 5 tests
+test expired_cooldown_rejoins_available_peer_without_bypassing_scheduler_policies ... ok
+test corrupt_scheduler_state_fails_open_without_auth_mutation ... ok
+test all_exhausted_restores_base_strategy ... ok
+test scheduler_rotates_two_account_pool_by_reset_time ... ok
+test scheduler_parking_only_filters_future_selections_and_in_flight_arc_completes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/t24_request_history.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t24_request_history-74d5931755e1ee1e)
+
+running 17 tests
+test unauthorized_export_is_401 ... ok
+test invalid_cursor_is_400 ... ok
+test cancelled_clear_preserves_rows ... ok
+test invalid_range_is_400 ... ok
+test confirmed_filtered_clear_deletes_only_the_selected_scope ... ok
+test one_invalid_event_does_not_discard_the_valid_events_in_its_batch ... ok
+test cancelled_clear_is_409_and_preserves_rows ... ok
+test invalid_cursor_is_400_and_preserves_rows ... ok
+test session_identifier_round_trips_through_store_and_management_wire ... ok
+test streaming_and_nonstreaming_events_match_analytics ... ok
+test runtime_maintenance_enforces_configured_size_cap_without_retention ... ok
+test full_channel_is_nonblocking ... ok
+test unauthorized_export_is_403_and_preserves_rows ... ok
+test runtime_maintenance_prunes_expired_records_at_exact_clock_trigger ... ok
+test invalid_cursor_unauthorized_export_cancelled_clear ... ok
+test export_is_bounded_instead_of_returning_every_row ... ok
+test pages_filters_detail_clear_and_exports_large_history ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+
+     Running tests/t25_account_management.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t25_account_management-fd598f8f23c8e19f)
+
+running 14 tests
+test task_12_test_ports_stay_inside_reserved_range ... ok
+test binding_rejects_unknown_targets_and_lists_only_key_identifiers ... ok
+test invalid_provider_rejected ... ok
+test duplicate_import_rejected ... ok
+test legacy_download_also_requires_explicit_export_authorization ... ok
+test r25_non_codex_filename_accounts_remain_distinct_across_rescan ... ok
+test unauthorized_export_rejected ... ok
+test inbound_key_binding_routes_to_selected_pool ... ok
+test explicit_export_returns_selected_secrets_only ... ok
+test ordinary_account_hides_relay_fields ... ok
+test custom_provider_crud_and_provider_key_management_redacts_secrets ... ok
+test r13_status_rejects_invalid_json_and_internal_metadata_without_writing ... ok
+test bulk_status_order_and_manual_priority_persist_across_restart ... ok
+test effective_auth_dir_agrees_for_startup_bulk_rescan_and_list ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/t25_non_codex_compaction.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t25_non_codex_compaction-51f02d3a83a283d0)
+
+running 4 tests
+test test_tampered_capsule_rejected ... ok
+test test_capsule_sealing_and_model_binding ... ok
+test test_responses_to_openai_rejects_cross_model_capsule ... ok
+test test_responses_to_openai_injects_unsealed_summary ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t26_scoped_api_keys.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t26_scoped_api_keys-8d999e519c361b65)
+
+running 9 tests
+test rotation_shares_stable_id_counter_with_in_flight_request ... ok
+test the_tracker_indexes_and_charges_scoped_keys_in_place ... ok
+test reconcile_carries_live_usage_across_a_settings_republish ... ok
+test a_scoped_key_authenticates_on_the_relay_surface ... ok
+test revoking_a_scoped_key_through_settings_takes_effect_without_a_restart ... ok
+test a_scoped_key_is_forbidden_on_management_and_admin_routes ... ok
+test inactive_and_expired_scoped_keys_are_rejected ... ok
+test rotation_persists_in_flight_stream_usage_across_restart ... ok
+test a_master_key_retains_control_plane_access ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/t27_scoped_key_enforcement.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t27_scoped_key_enforcement-0c5fc4703b5629bf)
+
+running 16 tests
+test a_master_key_is_neither_scoped_nor_charged ... ok
+test a_provider_outside_the_allow_list_leaves_no_eligible_account ... ok
+test minting_returns_the_key_once_and_persists_only_its_identifier ... ok
+test editing_an_unknown_scoped_key_is_a_not_found ... ok
+test a_model_outside_the_allow_list_is_forbidden_before_any_upstream_call ... ok
+test query_identity_enforces_scope_catalogue_and_live_budget ... ok
+test relayed_usage_is_charged_to_the_key_and_persisted ... ok
+test a_wildcard_model_list_admits_every_model ... ok
+test a_scoped_key_is_refused_on_the_control_plane_but_served_on_the_relay ... ok
+test patch_edits_scope_and_budget_while_delete_revokes_the_key ... ok
+test a_zero_limit_means_unlimited ... ok
+test the_models_catalogue_is_narrowed_to_what_the_key_may_route_to ... ok
+test an_exhausted_budget_answers_429_and_a_raised_limit_revives_the_key ... ok
+test query_auth_real_http_forbidden_and_filtered_models ... ok
+test query_scope_accounts_providers_bindings_and_header_precedence ... ok
+test an_account_outside_the_allow_list_leaves_no_eligible_account ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/t28_large_request_body.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t28_large_request_body-03f01bf0ab46ba84)
+
+running 2 tests
+test a_multi_megabyte_conversation_is_not_rejected_by_the_body_limit ... ok
+test a_small_conversation_reaches_the_same_handler ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.94s
+
+     Running tests/t29_account_order_routing_sst.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t29_account_order_routing_sst-3426e519ed5be848)
+
+running 3 tests
+test test_fill_first_routing_follows_accounts_view_order_sst ... ok
+test test_fill_first_cross_provider_account_order_sst ... ok
+test test_runtime_strategy_switch_sst ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/t2_churn_force_health.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t2_churn_force_health-2a21e74fbe93380b)
+
+running 1 test
+test test_t2_churn_via_force_health ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/t30_resp_queue_same_port.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t30_resp_queue_same_port-eca97c33517871d0)
+
+running 1 test
+test test_same_port_http_and_resp ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t31_zcode_plan.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t31_zcode_plan-61582653aa92570c)
+
+running 5 tests
+test zcode_plan_request_carries_client_identity_and_body ... ok
+test zcode_plan_waf_challenge_maps_to_upstream_error ... ok
+test zcode_plan_biz_error_inside_200_maps_to_429 ... ok
+test zcode_plan_solve_failure_surfaces_upstream_error_without_replay ... ok
+test zcode_plan_challenge_solves_and_replays_once ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/t32_codex_fast_mode.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t32_codex_fast_mode-28bdfb237b3d045b)
+
+running 3 tests
+test the_switch_is_off_by_default_and_never_invents_a_tier ... ok
+test the_switch_outranks_a_client_tier ... ok
+test the_switch_puts_priority_on_every_codex_bound_request ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t32_home_coordination.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t32_home_coordination-0c61a81d3ff78440)
+
+running 1 test
+test test_home_integration_loopback_workflow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t33_codex_credit_gating.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t33_codex_credit_gating-b316b49fb6607965)
+
+running 5 tests
+test model_matching_contract_isolates_exhausted_group_buckets ... ok
+test authoritative_overage_limit_is_never_bypassed_by_credits_on ... ok
+test failover_skips_exhausted_codex_account_when_credits_off ... ok
+test exhausted_codex_account_with_credits_off_is_excluded_from_selection ... ok
+test management_endpoints_mutate_and_persist_opt_in ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/t34_plugin_abi_hooks.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t34_plugin_abi_hooks-930db1ea7eb5cc20)
+
+running 2 tests
+test tests::plugin_registration_and_quiesce_lifecycle ... ok
+test tests::plugin_hooks_intercept_and_normalize ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t35_plugin_store_home_sync.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t35_plugin_store_home_sync-f15d438a9b4d2e65)
+
+running 3 tests
+test tests::parse_store_registry ... ok
+test tests::home_plugin_sync_with_local_fake ... ok
+test tests::install_artifact_direct_with_checksum_and_delete ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t36_shared_integration.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t36_shared_integration-e36f0f4097cd05ca)
+
+running 7 tests
+test worker_shutdowns_join_instead_of_detaching ... ok
+test a_rescan_without_removal_keeps_every_store_intact ... ok
+test declared_oversized_request_is_rejected_without_polling_body ... ok
+test router_admission_rejects_unpolled_body_past_ceiling_and_releases_exactly_one_slot ... ok
+test default_ceiling_admits_a_hundred_concurrent_inference_requests ... ok
+test an_in_flight_completion_after_deletion_cannot_resurrect_state ... ok
+test deleting_an_account_prunes_seeded_stores_and_keeps_the_survivor ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/t38_claude_safety.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t38_claude_safety-6d7acbc0f07d28cf)
+
+running 16 tests
+test the_oauth_profile_matches_the_captured_agent_sdk_wire ... ok
+test cloak_off_sends_only_the_clients_identity ... ok
+test a_short_cooldown_on_the_bound_account_answers_429 ... ok
+test a_529_fails_over_like_a_5xx ... ok
+test api_key_only_never_sends_to_an_oauth_account ... ok
+test a_long_cooldown_on_the_bound_account_rebinds ... ok
+test a_client_request_id_alone_does_not_pin_a_claude_session ... ok
+test a_cooling_bound_account_is_not_replaced_by_an_api_key_account ... ok
+test a_one_off_failover_does_not_move_the_binding ... ok
+test an_early_sse_enforcement_error_is_not_retried ... ok
+test a_plain_403_is_returned_and_a_second_one_benches_the_account ... ok
+test an_egress_entry_that_does_not_build_keeps_only_that_account_out ... ok
+test stats_show_the_suspected_reason_and_pinned_sessions ... ok
+test an_enforcement_401_skips_refresh_and_failover ... ok
+test a_session_returns_to_its_account_after_a_restart ... ok
+test an_enforcement_403_benches_the_account_without_trying_another ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/t39_claude_identity_egress.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t39_claude_identity_egress-0963af23748aefd9)
+
+running 7 tests
+test claude_device_id_preserves_explicit_credential_field ... ok
+test claude_device_id_persists_across_loads_in_separate_store ... ok
+test claude_device_id_token_reload_does_not_clobber ... ok
+test claude_egress_respects_global_proxy ... ok
+test claude_egress_direct_absent_proxy_preserves_injection ... ok
+test claude_egress_invalid_refuses_silent_unproxied_fallback ... ok
+test claude_egress_respects_provider_proxy_and_compression ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t3_failover.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t3_failover-3bca70994148dfb4)
+
+running 12 tests
+test test_cooldown_relative_reset_after_seconds_header_honored ... ok
+test test_cooldown_absolute_reset_and_mixed_headers ... ok
+test test_cooldown_invalid_headers_fallback_and_overflow_clamp ... ok
+test test_t3b_final_failure_records_the_attempted_account ... ok
+test test_t3c_final_failure_attribution_names_the_last_attempted_account ... ok
+test test_t3_plain_429_budget_still_caps_pool_walk ... ok
+test test_t3_plain_429_passes_through_without_banner ... ok
+test server_error_failover_keeps_health_and_moves_to_the_next_account ... ok
+test test_t3_failover ... ok
+test test_t3_limit_exhaustion_429_records_no_account_error ... ok
+test test_t3_limit_exhaustion_walks_pool_beyond_max_failover ... ok
+test test_t3_sustained_5xx_releases_affinity_without_benching ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/t40_kiro_402_rotation.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t40_kiro_402_rotation-5bd03f7a09140d20)
+
+running 2 tests
+test every_kiro_account_out_of_plan_answers_a_retryable_503 ... ok
+test kiro_402_benches_one_model_and_walks_to_a_funded_account ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running tests/t4_passthrough_integrity.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t4_passthrough_integrity-6b443418e05e5e68)
+
+running 1 test
+test test_t4_passthrough_integrity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/t5_monitoring.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t5_monitoring-abc2efc3a281cdda)
+
+running 10 tests
+test test_record_and_last_error ... ok
+test test_in_flight_tracking ... ok
+test test_ttft_percentiles_1_to_100 ... ok
+test unauthenticated_metrics_never_publish_credential_identifiers ... ok
+test test_render_prometheus ... ok
+test test_ttft_ring_buffer_capacity ... ok
+test usage_refresh_answers_with_live_counters_and_no_bucket_history ... ok
+test persisted_history_and_logs_are_exposed_after_state_recreation ... ok
+test logs_endpoint_serves_the_live_tail_while_file_logging_is_off ... ok
+test streamed_requests_record_bytes_and_tokens_at_stream_end ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/t6_inbound_auth.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t6_inbound_auth-657428a9910e3621)
+
+running 6 tests
+test test_inbound_auth_cases ... ok
+test config_yaml_api_keys_are_enforced ... ok
+test empty_effective_api_key_set_keeps_local_default_open ... ok
+test authenticated_shutdown_drains_before_server_exit ... ok
+test management_requires_its_dedicated_api_key ... ok
+test runtime_api_key_replacement_is_enforced_immediately ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/t7_refresh.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t7_refresh-945c6368631496d3)
+
+running 4 tests
+test generic_oauth_accounts_refresh_with_provider_contracts ... ok
+test test_t7_concurrent_reactive_401_single_flight_refresh ... ok
+test test_t7_concurrent_single_flight_refresh ... ok
+test test_t7_refresh_lifecycle ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/t8_openai_compat.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t8_openai_compat-943375ed4acd0870)
+
+running 11 tests
+test test_t8_request_translation_shape ... ok
+test test_t8_unsupported_websocket_transport_fails_before_upgrade ... ok
+test test_t8_sse_without_content_type_header_is_served ... ok
+test test_t8_non_streaming_returns_single_completion ... ok
+test test_t8_html_upstream_is_never_reported_as_success ... ok
+test test_t8_streaming_tool_calls_become_openai_tool_deltas ... ok
+test test_t8_responses_compact_relays_to_codex_upstream ... ok
+test test_t8_model_unsupported_account_fails_over ... ok
+test test_t8_streaming_text_becomes_openai_chunks ... ok
+test test_t8_truncated_upstream_stream_is_closed_for_the_client ... ok
+test test_t8_unimplemented_xai_media_models_fail_closed ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/t9_antigravity_compat.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/t9_antigravity_compat-4b14b8df3c0094d4)
+
+running 10 tests
+test test_t9_upstream_error_frame_becomes_failed_not_silence ... ok
+test test_t9_truncated_stream_fails_not_completed ... ok
+test test_t9_thought_signature_part_emits_no_text ... ok
+test test_t9_live_captured_frame_decodes_to_text_and_usage ... ok
+test test_t9_function_call_maps_to_tool_call_events ... ok
+test test_t9_request_targets_antigravity_envelope ... ok
+test test_t9_tool_result_roundtrips_as_function_response ... ok
+test test_t9_l2_03_gemini_stream_and_buffered_usage_match ... ok
+test test_t9_thinking_model_small_max_tokens_gets_headroom ... ok
+test test_t9_l2_03_gemini_native_usage_roundtrips ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/task_10_qa_driver.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_10_qa_driver-41673ba9e2f518e6)
+
+running 1 test
+test task_10_http_qa_scenario ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running tests/task_11_qa_driver.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_11_qa_driver-d761cabf7351bc34)
+
+running 1 test
+test task_11_http_qa_scenario ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/task_12_qa_driver.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_12_qa_driver-c1cc6d5dc8e9d681)
+
+running 1 test
+test task_12_http_qa_scenario ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/task_13_qa_driver.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_13_qa_driver-68e25114e4b5cfe8)
+
+running 1 test
+test task_13_http_qa_scenario ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/task_14_qa_driver.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_14_qa_driver-169a88a12b551346)
+
+running 1 test
+test task_14_qa_scenario ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/task_28_v8_operations.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_28_v8_operations-1a8f800a7539043d)
+
+running 2 tests
+test test_unknown_quota_remains_null ... ok
+test test_v8_manifest_routes_structure ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/task_34_tui_discovery.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/task_34_tui_discovery-8a87b575840e042c)
+
+running 6 tests
+test task34_discovery_txt_metadata_and_dns_sd_limits ... ok
+test task34_discovery_interface_filtering_and_spec_build ... ok
+test task34_discovery_manager_start_and_teardown ... ok
+test task34_tui_unauth_flow ... ok
+test task34_tui_pty_navigation_and_tab_flow ... ok
+test task34_debug_real_discovery ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+     Running tests/todo15_manual_api.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/todo15_manual_api-d40c42f2bb675e84)
+
+running 1 test
+test manual_api_driver ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/tool_schema_relay.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/tool_schema_relay-7526adff8b1771b1)
+
+running 1 test
+test omo_toolset_dispatches_union_free_schemas_to_claude_upstream ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/tool_schema_repair.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/tool_schema_repair-34b4fedb2a1900d9)
+
+running 19 tests
+test tools_14_codex_parameters_are_unchanged ... ok
+test tools_14_antigravity_claude_repairs_missing_object_fields ... ok
+test tools_14_legacy_definitions_chains_escaped_pointers_and_siblings ... ok
+test tools_14_bridge_keeps_keyword_named_properties_and_translates_const ... ok
+test tools_14_antigravity_claude_resolves_defs_before_sanitizing ... ok
+test tools_14_root_ref_is_resolved_before_defaults_are_added ... ok
+test tools_14_direct_anthropic_repairs_missing_object_fields ... ok
+test tools_14_direct_recursive_schema_is_not_flattened ... ok
+test tools_14_direct_anthropic_preserves_valid_constraints_and_literal_data ... ok
+test tools_14_gemini_and_non_claude_antigravity_keep_existing_conversion ... ok
+test tools_14_duplicate_required_names_are_repaired_without_dropping_constraints ... ok
+test tools_14_existing_object_type_still_gets_required_array ... ok
+test tools_14_nested_objects_arrays_and_flattened_unions_keep_optional_fields ... ok
+test tools_14_all_object_union_merges_and_mixed_union_keeps_first_branch ... ok
+test tools_14_non_thinking_claude_is_repaired_and_normalization_is_idempotent ... ok
+test tools_14_bad_refs_fail_locally_with_index_instead_of_dangling_schemas ... ok
+test tools_14_nullable_union_drops_property_from_required ... ok
+test tools_14_absent_null_empty_and_true_schemas_get_empty_object_defaults ... ok
+test tools_14_invalid_shapes_fail_locally_without_panicking ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/warmup_execution.rs (/Volumes/T9-Mac/tmp/mahoquot-target/debug/deps/warmup_execution-4b004a12289c9daf)
+
+running 1 test
+test warmup_actual_http_validation_and_zero_hit_eligibility ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+   Doc-tests mahoquot_gateway
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
