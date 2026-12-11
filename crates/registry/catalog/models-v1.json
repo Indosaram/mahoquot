@@ -539,7 +539,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1000000",
+        "context_limit": "400000",
         "thinking.claude": "{\"zero_allowed\":true,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "max_output_tokens": "128000"
       }
@@ -574,7 +574,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1000000",
+        "context_limit": "400000",
         "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
         "max_output_tokens": "128000"
       }
@@ -609,7 +609,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1000000",
+        "context_limit": "400000",
         "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
         "max_output_tokens": "128000"
       }
@@ -644,7 +644,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1000000",
+        "context_limit": "400000",
         "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
         "max_output_tokens": "128000"
       }
@@ -2272,7 +2272,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "max_output_tokens": "65536"
       }
     },
@@ -2306,7 +2306,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}",
         "max_output_tokens": "65536"
       }
@@ -2341,7 +2341,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "max_output_tokens": "65536"
       }
     },
@@ -2375,7 +2375,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "max_output_tokens": "65536"
       }
     },
@@ -2409,7 +2409,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "max_output_tokens": "65536"
       }
     },
@@ -2788,7 +2788,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1048576",
+        "context_limit": "400000",
         "max_output_tokens": "65536",
         "thinking.antigravity": "{\"min\":1,\"max\":65535,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\"]}"
       }
@@ -3945,7 +3945,7 @@
       },
       "aliases": [],
       "metadata": {
-        "context_limit": "1000000",
+        "context_limit": "400000",
         "max_output_tokens": "128000"
       }
     },
