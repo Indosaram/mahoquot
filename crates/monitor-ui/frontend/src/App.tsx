@@ -85,6 +85,7 @@ import {
   stopTunnel,
   writeDesktopSecret,
   writeLocalGatewayConfig,
+  writeWidgetSnapshot,
 } from "./lib/native";
 import {
   ACCOUNT_KIND_STEP,
@@ -130,6 +131,7 @@ import {
   getQuotaShowRemaining,
   getTelemetryRange,
   getTheme,
+  isRemoteOnlyShell,
   orderProviders,
   setClineQuotaDisplay as persistClineQuotaDisplay,
   setTheme as persistTheme,
@@ -144,6 +146,7 @@ import {
   validateGatewayBaseUrl,
 } from "./lib/storage";
 import { type TelemetryRange, rangeHistoryMinutes } from "./lib/telemetry";
+import { buildWidgetSnapshot } from "./lib/widget-snapshot";
 
 type Surface = "overview" | "accounts" | "logs" | "settings" | "notch" | "tray";
 const getInitialSurface = (): Surface => {
@@ -1068,6 +1071,8 @@ export default function App() {
   // The watchdog can also give up seconds after the poll already went degraded,
   // so this keeps re-reading while degraded and stops once the gateway answers.
   useEffect(() => {
+    // A phone shell supervises no gateway, so there is no failure record to read.
+    if (isRemoteOnlyShell()) return;
     if (loadState === "online") {
       setGatewayFailure(null);
       return;
@@ -1270,6 +1275,13 @@ export default function App() {
     () => mergeAccountsAndCredentials(stats.accounts, credentials),
     [stats, credentials],
   );
+
+  useEffect(() => {
+    if (!isRemoteOnlyShell() || fetchedAt === null) return;
+    void writeWidgetSnapshot(
+      buildWidgetSnapshot(accounts, clineQuotaDisplay, loadState === "online", fetchedAt),
+    ).catch(() => undefined);
+  }, [accounts, clineQuotaDisplay, loadState, fetchedAt]);
 
   const handleOverviewRangeChange = useCallback((nextRange: TelemetryRange) => {
     setOverviewRangeState(nextRange);
@@ -2476,7 +2488,7 @@ export default function App() {
       <main>
         <header className="topbar" data-tauri-drag-region>
           <h1 data-tauri-drag-region>{surface.charAt(0).toUpperCase() + surface.slice(1)}</h1>
-          {surface === "accounts" ? (
+          {surface === "accounts" || (isRemoteOnlyShell() && surface !== "settings") ? (
             <div className="top-actions">
               <Button
                 aria-label="Refresh snapshot"
@@ -2485,15 +2497,24 @@ export default function App() {
               >
                 <RefreshCw size={15} className={refreshing ? "spin" : ""} /> Refresh
               </Button>
-              <Button aria-label="Add account" onClick={() => void openOnboarding()}>
-                <Plus size={16} />
-              </Button>
+              {surface === "accounts" ? (
+                <Button aria-label="Add account" onClick={() => void openOnboarding()}>
+                  <Plus size={16} />
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </header>
 
-        <div className="mobile-nav" aria-label="Mobile navigation">
-          {(["overview", "accounts", "logs", "settings"] as const).map((item) => (
+        <nav className="mobile-nav" aria-label="Mobile navigation">
+          {(
+            [
+              ["overview", CircleGauge],
+              ["accounts", Users],
+              ["logs", TerminalSquare],
+              ["settings", Settings2],
+            ] as const
+          ).map(([item, Icon]) => (
             <button
               type="button"
               key={item}
@@ -2501,10 +2522,11 @@ export default function App() {
               className={surface === item ? "active" : ""}
               onClick={() => setSurface(item)}
             >
-              {item}
+              <Icon size={20} aria-hidden="true" />
+              <span>{item}</span>
             </button>
           ))}
-        </div>
+        </nav>
 
         {loadState === "relay-locked" && secretResolved ? (
           <div className="state-panel warning">
@@ -2639,24 +2661,27 @@ export default function App() {
         {surface === "settings" ? (
           <div className="content settings-surface">
             <SettingsSurface
+              remoteOnly={isRemoteOnlyShell()}
               agentsSlot={
-                <AgentsSurface
-                  agents={cliAgents}
-                  busyAgent={busyAgent}
-                  pendingPreview={agentPreview}
-                  onPreview={previewAgent}
-                  onApply={applyAgent}
-                  onCancelPreview={() => setAgentPreview(null)}
-                  onRestore={restoreAgent}
-                  codexAccounts={accounts
-                    .filter((account) => account.provider === "codex")
-                    .map((account) => ({ id: account.id, label: account.label }))}
-                  codexInstances={codexInstances}
-                  codexBusy={codexBusy}
-                  runtimeModels={gatewayModels.map((m) => m.id)}
-                  onLaunchCodex={launchCodex}
-                  onStopCodex={stopCodex}
-                />
+                isRemoteOnlyShell() ? undefined : (
+                  <AgentsSurface
+                    agents={cliAgents}
+                    busyAgent={busyAgent}
+                    pendingPreview={agentPreview}
+                    onPreview={previewAgent}
+                    onApply={applyAgent}
+                    onCancelPreview={() => setAgentPreview(null)}
+                    onRestore={restoreAgent}
+                    codexAccounts={accounts
+                      .filter((account) => account.provider === "codex")
+                      .map((account) => ({ id: account.id, label: account.label }))}
+                    codexInstances={codexInstances}
+                    codexBusy={codexBusy}
+                    runtimeModels={gatewayModels.map((m) => m.id)}
+                    onLaunchCodex={launchCodex}
+                    onStopCodex={stopCodex}
+                  />
+                )
               }
               totpVaultSlot={
                 <TotpVaultSurface

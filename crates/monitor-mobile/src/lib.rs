@@ -386,6 +386,58 @@ fn list_cli_agents() -> Vec<serde_json::Value> {
     Vec::new()
 }
 
+const WIDGET_APP_GROUP: &str = "group.dev.mahoquot.mobile";
+const WIDGET_SNAPSHOT_FILE: &str = "widget-snapshot.json";
+
+#[cfg(target_os = "ios")]
+fn widget_dir<R: Runtime>(_app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    use objc2_foundation::{NSFileManager, NSString};
+    let manager = NSFileManager::defaultManager();
+    let url = manager
+        .containerURLForSecurityApplicationGroupIdentifier(&NSString::from_str(WIDGET_APP_GROUP))?;
+    Some(PathBuf::from(url.path()?.to_string()))
+}
+
+#[cfg(not(target_os = "ios"))]
+fn widget_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    let _ = WIDGET_APP_GROUP;
+    app.path().app_data_dir().ok()
+}
+
+#[cfg(target_os = "ios")]
+fn reload_widgets() {
+    extern "C" {
+        fn mahoquot_reload_widgets();
+    }
+    // SAFETY: defined by WidgetReload.swift in the app target; takes no
+    // arguments and only asks WidgetKit to refresh timelines.
+    unsafe { mahoquot_reload_widgets() }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn reload_widgets() {}
+
+fn write_snapshot_file(dir: &std::path::Path, snapshot: &serde_json::Value) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let target = dir.join(WIDGET_SNAPSHOT_FILE);
+    let temporary = target.with_extension("json.tmp");
+    let payload = serde_json::to_vec(snapshot).map_err(|error| error.to_string())?;
+    fs::write(&temporary, payload).map_err(|error| error.to_string())?;
+    fs::rename(&temporary, &target).map_err(|error| error.to_string())
+}
+
+/// Publishes the console's usage summary where the home-screen widget reads it.
+#[tauri::command]
+fn write_widget_snapshot<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    snapshot: serde_json::Value,
+) -> Result<(), String> {
+    let dir = widget_dir(&app).ok_or_else(|| "widget container unavailable".to_string())?;
+    write_snapshot_file(&dir, &snapshot)?;
+    reload_widgets();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -419,6 +471,7 @@ pub fn run() {
             check_for_update,
             list_codex_instances,
             list_cli_agents,
+            write_widget_snapshot,
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -437,6 +490,18 @@ mod tests {
 
     fn open(dir: &tempfile::TempDir) -> SecretStore {
         SecretStore::new(dir.path().join(SECRETS_FILE))
+    }
+
+    #[test]
+    fn the_widget_snapshot_replaces_the_previous_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write_snapshot_file(dir.path(), &serde_json::json!({ "version": 1, "n": 1 })).unwrap();
+        write_snapshot_file(dir.path(), &serde_json::json!({ "version": 1, "n": 2 })).unwrap();
+
+        let raw = fs::read_to_string(dir.path().join(WIDGET_SNAPSHOT_FILE)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["n"], 2);
+        assert!(!dir.path().join("widget-snapshot.json.tmp").exists());
     }
 
     #[test]

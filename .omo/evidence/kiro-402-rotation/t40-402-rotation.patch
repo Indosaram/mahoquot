@@ -1,0 +1,210 @@
+diff --git a/crates/gateway/src/account.rs b/crates/gateway/src/account.rs
+index 05e9698..9d02816 100644
+--- a/crates/gateway/src/account.rs
++++ b/crates/gateway/src/account.rs
+@@ -2244,6 +2244,46 @@ impl AccountMember {
+         *slot = (*slot).max(until_unix_ms);
+     }
+ 
++    /// Record why a single-model bench is in force.
++    ///
++    /// `set_group_bench_kind` keys the cause by quota group, which a provider
++    /// without a group split never produces. A model-scoped bank (one Kiro
++    /// model out of plan, the rest untouched) stores its cause under the same
++    /// [`model_bench_key`] its deadline uses, so `bench_kind_for_model` can
++    /// still name it when the exhaustion response is written.
++    pub fn set_model_bench_kind(&self, model: &str, kind: BenchKind) {
++        self.bench_kinds
++            .write()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++            .insert(model_bench_key(model), kind);
++    }
++
++    /// The single-model reset (unix secs) for `model`, when that exact model is
++    /// benched on this account. Complements [`Self::group_reset_at_unix`] for
++    /// providers that meter per model rather than per quota group.
++    pub fn model_reset_at_unix(&self, model: &str) -> Option<i64> {
++        let guard = self
++            .group_cooldowns
++            .read()
++            .unwrap_or_else(|poisoned| poisoned.into_inner());
++        guard
++            .get(&model_bench_key(model))
++            .map(|until_ms| until_ms / 1000)
++    }
++
++    /// Latest still-active bench deadline (unix secs) that blocks `model` on
++    /// this account, whether it was recorded for a quota group or for this
++    /// exact model. `None` when the account is routable for `model`.
++    pub fn bench_reset_at_unix(&self, model: &str) -> Option<i64> {
++        match (
++            self.group_reset_at_unix(model),
++            self.model_reset_at_unix(model),
++        ) {
++            (Some(group), Some(single)) => Some(group.max(single)),
++            (group, single) => group.or(single),
++        }
++    }
++
+     /// The benched-group reset (unix secs) for `model`, when this account's
+     /// provider meters it in a currently-benched group. Mirrors
+     /// `group_available`'s group resolution so exhaustion ETAs and routability
+@@ -2321,6 +2361,19 @@ impl AccountMember {
+             .bench_kinds
+             .read()
+             .unwrap_or_else(|poisoned| poisoned.into_inner());
++        // A single-model bench outranks a group bench: the deadline routing
++        // honours for this request is the model key, and its cause is the one
++        // that explains this model being unroutable.
++        let model_key = model_bench_key(model);
++        let model_active = self
++            .group_cooldowns
++            .read()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++            .get(&model_key)
++            .is_some_and(|deadline| *deadline > now_unix_ms);
++        if model_active {
++            return kinds.get(&model_key).copied();
++        }
+         if let Some(group) = self.quota_group_for(model) {
+             let group_active = self
+                 .group_cooldowns
+diff --git a/crates/gateway/src/relay.rs b/crates/gateway/src/relay.rs
+index dd80d77..15677ce 100644
+--- a/crates/gateway/src/relay.rs
++++ b/crates/gateway/src/relay.rs
+@@ -2945,6 +2945,36 @@ fn bench_exhausted_quota(
+     member.set_account_bench_kind(kind);
+ }
+ 
++/// Bench one model of an account whose provider has no quota-group split.
++///
++/// [`bench_exhausted_quota`] falls back to an account-wide cooldown when
++/// [`AccountMember::set_group_cooldown`] reports the provider meters no groups.
++/// For a metered plan cap that names only the requested model — Kiro answers
++/// `402` for a model out of plan while its siblings still bill — that fallback
++/// strands the account's remaining models for the whole backoff.
++///
++/// [`AccountMember::group_available`] consults the single-model bench key
++/// before any group, so writing that key removes the account from routing for
++/// exactly this model and nothing else.
++fn bench_exhausted_quota_for_model(
++    member: &AccountMember,
++    model: Option<&str>,
++    until_unix_ms: i64,
++    kind: crate::account::BenchKind,
++) {
++    let Some(model) = model else {
++        member.set_health(Health::Cooldown { until_unix_ms });
++        member.set_account_bench_kind(kind);
++        return;
++    };
++    if member.set_group_cooldown(model, until_unix_ms) {
++        member.set_group_bench_kind(model, kind);
++    } else {
++        member.set_model_cooldown(model, until_unix_ms);
++        member.set_model_bench_kind(model, kind);
++    }
++}
++
+ /// Bench a cline cap under **both** model names it can be routed by.
+ ///
+ /// Routability is checked with the model the client asked for
+@@ -3446,6 +3476,7 @@ fn earliest_exhaustion_reset_unix_secs(
+         }
+         for reset in [
+             canonical_model.and_then(|model| member.group_reset_at_unix(model)),
++            canonical_model.and_then(|model| member.model_reset_at_unix(model)),
+             member.reset_at_unix(),
+         ]
+         .into_iter()
+@@ -3495,14 +3526,16 @@ fn benched_pool_cause(
+         if !member_may_serve_model(member, model) {
+             continue;
+         }
+-        let group_benched = member
+-            .group_reset_at_unix(model)
++        // A group bench and a single-model bench both block routing for this
++        // model, so the later of the two is when the account comes back.
++        let model_benched = member
++            .bench_reset_at_unix(model)
+             .is_some_and(|reset| reset > now);
+         let account_benched = matches!(
+             member.health(),
+             Health::Cooldown { until_unix_ms } if until_unix_ms > now_ms
+         );
+-        if !group_benched && !account_benched {
++        if !model_benched && !account_benched {
+             continue;
+         }
+         saw_benched = true;
+@@ -7077,10 +7110,11 @@ pub async fn handle_relay(
+                                 Health::Cooldown { until_unix_ms } => until_unix_ms,
+                                 _ => now_ms,
+                             };
++                            let model = select_model.unwrap_or_default();
+                             Some(
+                                 account_deadline.max(
+                                     member
+-                                        .group_reset_at_unix(select_model.unwrap_or_default())
++                                        .bench_reset_at_unix(model)
+                                         .map(|unix_secs| unix_secs.saturating_mul(1000))
+                                         .unwrap_or(now_ms),
+                                 ),
+@@ -7858,8 +7892,39 @@ pub async fn handle_relay(
+                 last_failure = Some(failure);
+                 continue;
+             }
++            // Every other 402 is the same statement in a different dialect:
++            // this account cannot pay for more of the model. Kiro answers a
++            // plan cap that way, and it used to reach the client raw: the
++            // account stayed selectable, so each repeat hit the same 402 while
++            // funded peers sat idle, and a single exhausted account ended the
++            // request before the pool was walked. Bench it like a cap (a timer
++            // will not clear a payment refusal) and keep walking without
++            // spending the failover budget, exactly as a limit-exhaustion 429
++            // does — the walk then reaches every other account that can serve
++            // the model.
++            let bench_now_ms = SystemTime::now()
++                .duration_since(UNIX_EPOCH)
++                .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
++                .unwrap_or(0);
++            let until_unix_ms =
++                bench_now_ms.saturating_add(CLINE_CREDIT_BACKOFF_SECS.saturating_mul(1000));
++            // An explicit balance signal names the cause; otherwise the honest
++            // reading of a bare 402 is a cap the account has to run out of.
++            let kind = if failure_is_insufficient_credits(&failure.body) {
++                crate::account::BenchKind::OutOfCredit
++            } else {
++                crate::account::BenchKind::QuotaExhausted
++            };
++            round_attempts = round_attempts.saturating_sub(1);
++            // Routing checks eligibility with the canonical id, so the bench key
++            // must be that same id; `plan.model` may name an alias of it.
++            bench_exhausted_quota_for_model(
++                &member,
++                select_model.or(plan.model.as_deref()),
++                until_unix_ms,
++                kind,
++            );
+             last_failure = Some(failure);
+-            failover_budget += 1;
+             continue;
+         }
+ 
+@@ -8097,7 +8162,14 @@ pub async fn handle_relay(
+         .unwrap_or((None, None));
+ 
+     let response = match last_failure {
+-        Some(final_fail) if failure_is_limit_exhaustion(&final_fail.body) => {
++        // A 402 that survives the walk means every account that can serve the
++        // model refused to bill for it. Forwarding the payment code would tell
++        // the client to fix a balance it does not own; the retryable quota
++        // contract with the earliest known reset is what it can act on.
++        Some(final_fail)
++            if final_fail.status == StatusCode::PAYMENT_REQUIRED
++                || failure_is_limit_exhaustion(&final_fail.body) =>
++        {
+             // Every eligible account was tried and durably benched on the
+             // same model cap. Hand the client a deterministic 503 with the
+             // earliest known reset instead of the last upstream 429 body, so

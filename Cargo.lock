@@ -3375,6 +3375,7 @@ dependencies = [
 name = "mahoquot-mobile"
 version = "0.1.7"
 dependencies = [
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",

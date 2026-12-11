@@ -397,6 +397,11 @@ export const listenTotpVaultChanged = async (handler: () => void): Promise<() =>
   return tauri.event.listen("mahoquot:totp-vault-changed", () => handler());
 };
 
+export const writeWidgetSnapshot = async (snapshot: unknown): Promise<void> => {
+  const native = internals();
+  if (native) await native.invoke<void>("write_widget_snapshot", { snapshot });
+};
+
 export const openExternalUrl = async (url: string): Promise<void> => {
   const native = internals();
   if (native) {

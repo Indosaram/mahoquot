@@ -105,6 +105,100 @@ if "PROFILE_FLAG" not in t:
 open(pbx, "w").write(t)
 PY
 
+# Widget + reproducible Rust phase. `tauri ios init` emits a prebuild step that
+# calls back into a running `tauri ios build`, which a plain xcodebuild never
+# has, and knows nothing about the WidgetKit extension in ../../ios. Both are
+# declared in project.yml and the Xcode project is regenerated from it.
+python3 - "$yml" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+
+rust_phase = '''      - script: |
+          set -euo pipefail
+          REPO_ROOT="$(cd "${SRCROOT}/../../../.." && pwd)"
+          export RUSTC_WRAPPER=
+          export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
+          if [ "${PLATFORM_NAME:-}" = "iphonesimulator" ]; then
+            RUST_TARGET="aarch64-apple-ios-sim"
+          else
+            RUST_TARGET="aarch64-apple-ios"
+          fi
+          PROFILE_DIR="debug"
+          PROFILE_FLAG=""
+          if [ "${CONFIGURATION:-debug}" = "release" ]; then
+            PROFILE_DIR="release"
+            PROFILE_FLAG="--release"
+          fi
+          cargo rustc --manifest-path "${REPO_ROOT}/Cargo.toml" -p mahoquot-mobile --lib --crate-type staticlib --target "${RUST_TARGET}" --features tauri/custom-protocol ${PROFILE_FLAG}
+          mkdir -p "${SRCROOT}/Externals/arm64/${CONFIGURATION}"
+          cp "${CARGO_TARGET_DIR}/${RUST_TARGET}/${PROFILE_DIR}/libmahoquot_mobile.a" "${SRCROOT}/Externals/arm64/${CONFIGURATION}/libapp.a"
+'''
+s = re.sub(r"      - script: [^\n]*tauri ios xcode-script[^\n]*\n", lambda _m: rust_phase, s, count=1)
+# Xcode 27 no longer builds for iOS 14.
+s = s.replace("    iOS: 14.0\n", "    iOS: 15.0\n", 1)
+
+if "MahoquotWidget" not in s:
+    s = s.replace(
+        "      - path: mahoquot-mobile_iOS\n",
+        "      - path: mahoquot-mobile_iOS\n      - path: ../../ios/App\n",
+        1,
+    )
+    s = s.replace(
+        "    entitlements:\n      path: mahoquot-mobile_iOS/mahoquot-mobile_iOS.entitlements\n",
+        "    entitlements:\n      path: mahoquot-mobile_iOS/mahoquot-mobile_iOS.entitlements\n"
+        "      properties:\n        com.apple.security.application-groups: [group.dev.mahoquot.mobile]\n",
+        1,
+    )
+    s = s.replace(
+        "    dependencies:\n      - framework: libapp.a\n",
+        "    dependencies:\n      - target: MahoquotWidget\n      - sdk: WidgetKit.framework\n      - framework: libapp.a\n",
+        1,
+    )
+    s = s.replace(
+        "        ENABLE_BITCODE: false\n",
+        "        ENABLE_BITCODE: false\n        SWIFT_VERSION: 5.0\n",
+        1,
+    )
+    s = s.rstrip("\n") + '''
+  MahoquotWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: ../../ios/Widget
+    info:
+      path: MahoquotWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Mahoquot
+        CFBundleShortVersionString: 0.1.7
+        CFBundleVersion: "0.1.7"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: MahoquotWidget/MahoquotWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.mahoquot.mobile]
+    settings:
+      base:
+        PRODUCT_NAME: MahoquotWidget
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mahoquot.mobile.widget
+        SWIFT_VERSION: 5.0
+        ARCHS: [arm64]
+        SKIP_INSTALL: true
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+'''
+open(path, "w").write(s)
+assert "tauri ios xcode-script" not in s, "Rust build phase still calls the Tauri CLI"
+assert "MahoquotWidget:" in s, "widget target missing from project.yml"
+PY
+(cd "$gen" && xcodegen generate --spec project.yml --quiet)
+echo "patch-ios: widget target and cargo build phase regenerated into the Xcode project"
+
 mkdir -p "$gen/assets"
 cp -R "$ui/." "$gen/assets/"
 

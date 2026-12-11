@@ -36,6 +36,7 @@ describe("ConnectScreen", () => {
     localStorage.clear();
     marker.__MAHOQUOT_REMOTE_ONLY__ = true;
     onConnected.mockReset();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
   });
 
   afterEach(() => {
@@ -83,6 +84,23 @@ describe("ConnectScreen", () => {
     await waitFor(() =>
       expect(screen.getByText(/could not store the management key/i)).toBeTruthy(),
     );
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mahoquot.base")).toBeNull();
+  });
+
+  it("keeps the console blocked when the gateway rejects the key", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response("", { status: 401 }));
+    const write = vi.spyOn(native, "writeDesktopSecret").mockResolvedValue(undefined);
+    render(<ConnectScreen onConnected={onConnected} />);
+    fill("http://100.78.73.127:18801", "wrong-key");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    });
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0] ?? [];
+    expect(url).toBe("http://100.78.73.127:18801/admin/stats?history_minutes=0");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer wrong-key");
+    expect(write).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     expect(localStorage.getItem("mahoquot.base")).toBeNull();
   });
