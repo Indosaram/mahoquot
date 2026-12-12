@@ -3139,6 +3139,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\"]}",
         "context_limit": "272000"
       }
     },
@@ -3172,6 +3173,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\"]}",
         "context_limit": "128000"
       }
     },
@@ -3223,6 +3225,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\"]}",
         "context_limit": "1050000"
       }
     },
@@ -3256,6 +3259,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\"]}",
         "context_limit": "400000"
       }
     },
@@ -3307,6 +3311,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\"]}",
         "context_limit": "1050000"
       }
     },
@@ -3340,6 +3345,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "373000"
       }
     },
@@ -3373,6 +3379,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "373000"
       }
     },
@@ -3406,6 +3413,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "373000"
       }
     },
@@ -3439,6 +3447,115 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
+        "context_limit": "272000",
+        "max_output_tokens": "32768"
+      }
+    },
+    "gpt-6-luna": {
+      "id": "gpt-6-luna",
+      "display_name": "GPT 6 Luna",
+      "owned_by": "openai",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "codex": {
+          "provider_id": "codex",
+          "policy": "open",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
+        "context_limit": "272000",
+        "max_output_tokens": "32768"
+      }
+    },
+    "gpt-6.1-sol": {
+      "id": "gpt-6.1-sol",
+      "display_name": "GPT 6.1 Sol",
+      "owned_by": "openai",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "codex": {
+          "provider_id": "codex",
+          "policy": "open",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
+        "context_limit": "272000",
+        "max_output_tokens": "32768"
+      }
+    },
+    "gpt-6.1-terra": {
+      "id": "gpt-6.1-terra",
+      "display_name": "GPT 6.1 Terra",
+      "owned_by": "openai",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "codex": {
+          "provider_id": "codex",
+          "policy": "open",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "272000",
         "max_output_tokens": "32768"
       }
@@ -3473,6 +3590,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "921600",
         "max_output_tokens": "32768"
       }
@@ -3507,6 +3625,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "921600",
         "max_output_tokens": "32768"
       }
@@ -3541,6 +3660,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":false,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "922000",
         "max_output_tokens": "128000"
       }
@@ -3574,6 +3694,7 @@
       },
       "aliases": [],
       "metadata": {
+        "thinking.codex": "{\"zero_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "context_limit": "373000",
         "max_output_tokens": "64000"
       }

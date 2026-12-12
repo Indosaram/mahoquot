@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mahoquot_registry::{ModelCapability, RegistrySnapshot as Registry, ThinkingCapability};
+use mahoquot_registry::{
+    ModelCapability, RegistrySnapshot as Registry, ThinkingCapability, ThinkingSupport,
+};
 use serde_json::{json, Map, Value};
 
 use crate::management::settings::OmoProfile;
@@ -74,7 +76,15 @@ pub fn derive_profile(
             "input": input,
             "reasoning": reasoning,
         });
-        models.push(model.as_object().expect("model is an object").clone());
+        let mut model = model.as_object().expect("model is an object").clone();
+        if let Ok(ThinkingCapability::Supported(support)) = descriptor.thinking_capability("codex")
+        {
+            model.insert(
+                "thinkingLevelMap".into(),
+                codex_thinking_level_map(&support),
+            );
+        }
+        models.push(model);
         derived.insert(id.as_str());
     }
 
@@ -130,6 +140,26 @@ pub fn derive_profile(
         models,
         remove: existing.remove.clone(),
     })
+}
+
+/// The client's effort picker for a Codex-bound model. Codex forwards the
+/// requested effort verbatim and the upstream answers 400 for any level the
+/// model does not list, so the client must only offer the declared ones: a
+/// declared level maps to itself, every other level is `null` (hidden), and
+/// `off` maps to `none` only where thinking can be turned off. Without the
+/// map the client guesses levels from the model id.
+fn codex_thinking_level_map(support: &ThinkingSupport) -> Value {
+    let mut map = Map::new();
+    let off = support.zero_allowed.then(|| json!("none"));
+    map.insert("off".into(), off.unwrap_or(Value::Null));
+    for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        let declared = support.levels.iter().any(|known| known == level);
+        map.insert(
+            level.into(),
+            if declared { json!(level) } else { Value::Null },
+        );
+    }
+    Value::Object(map)
 }
 
 fn accepts_images(capabilities: &BTreeSet<ModelCapability>) -> bool {
@@ -668,6 +698,42 @@ mod tests {
             assert_eq!(model["input"], json!(["text"]));
             assert_eq!(model["name"], model["id"]);
         }
+    }
+
+    // The client hides a level mapped to null; offering one the upstream does
+    // not list ends the turn with a 400, so each Codex model's picker must
+    // show exactly the levels its catalog entry declares.
+    #[test]
+    fn embedded_codex_models_offer_only_their_declared_effort_levels() {
+        let snapshot = mahoquot_registry::embedded_registry_snapshot().unwrap();
+        let profile = derive_profile(&snapshot, &OmoProfile::default(), &all_servable).unwrap();
+        let map = |id: &str| {
+            let entry = profile
+                .models
+                .iter()
+                .find(|m| m["id"] == id)
+                .unwrap_or_else(|| panic!("{id} missing from derived profile"));
+            assert_eq!(entry["reasoning"], true, "{id}");
+            entry["thinkingLevelMap"].clone()
+        };
+        assert_eq!(
+            map("gpt-6.3-astra"),
+            json!({"off": null, "minimal": null, "low": "low", "medium": "medium",
+                "high": "high", "xhigh": "xhigh", "max": "max"})
+        );
+        assert_eq!(
+            map("gpt-5.6-sol"),
+            json!({"off": "none", "minimal": null, "low": "low", "medium": "medium",
+                "high": "high", "xhigh": "xhigh", "max": "max"})
+        );
+        assert_eq!(map("gpt-5.5")["max"], Value::Null);
+        let image = profile
+            .models
+            .iter()
+            .find(|m| m["id"] == "gpt-image-2")
+            .unwrap();
+        assert_eq!(image["reasoning"], false);
+        assert!(image.get("thinkingLevelMap").is_none());
     }
 
     #[test]

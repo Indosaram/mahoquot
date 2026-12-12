@@ -134,11 +134,38 @@ pub fn openai_to_codex_with_cache_key(
             resolved_effort = Some(normalize_thinking_level(&effort)?);
         }
     }
+    // The upstream rejects any effort the model does not list (400
+    // unsupported_value), so a level the catalog declares unsupported is
+    // moved to the nearest declared one, here and in every mid-conversation
+    // update. Models without catalog levels pass through unchanged.
+    let codex_levels = embedded_thinking_capability(&model, "codex");
+    let supported_effort = |effort: &str| match &codex_levels {
+        Ok(mahoquot_registry::ThinkingCapability::Supported(support))
+            if !support.levels.is_empty() =>
+        {
+            if effort == "none" && !support.zero_allowed {
+                support.levels[0].clone()
+            } else if effort == "none" {
+                effort.to_string()
+            } else {
+                clamp_thinking_level(effort, support)
+            }
+        }
+        _ => effort.to_string(),
+    };
+    for item in &mut input {
+        if item.get("type").and_then(Value::as_str) == Some("configuration_update") {
+            if let Some(effort) = item.pointer("/reasoning/effort").and_then(Value::as_str) {
+                let effort = supported_effort(effort);
+                item["reasoning"]["effort"] = Value::String(effort);
+            }
+        }
+    }
     out.insert("input".into(), Value::Array(input));
 
     out.insert(
         "reasoning".into(),
-        json!({ "effort": resolved_effort.as_deref().unwrap_or("medium") }),
+        json!({ "effort": supported_effort(resolved_effort.as_deref().unwrap_or("medium")) }),
     );
     if let Some(summary) = obj.get("reasoning").and_then(|r| r.get("summary")) {
         out.get_mut("reasoning").expect("reasoning was inserted")["summary"] = summary.clone();
@@ -957,15 +984,37 @@ mod prompt_cache_key_tests {
     #[test]
     fn suffix_none_overrides_high_body_reasoning_effort() {
         let body = serde_json::json!({
-            "model": "gpt-6-astra(none)",
+            "model": "gpt-5.6-sol(none)",
             "reasoning_effort": "high",
             "messages": [{"role": "user", "content": "solve this"}]
         });
         let translated = openai_to_codex(&serde_json::to_vec(&body).unwrap()).unwrap();
-        assert_eq!(translated.model, "gpt-6-astra");
+        assert_eq!(translated.model, "gpt-5.6-sol");
         let val: Value = serde_json::from_slice(&translated.body).unwrap();
-        assert_eq!(val["model"], "gpt-6-astra");
+        assert_eq!(val["model"], "gpt-5.6-sol");
         assert_eq!(val["reasoning"]["effort"], "none");
+    }
+
+    // Astra lists only low..max upstream and answers 400 to `none` and
+    // `minimal`, so both must reach it as its lowest declared level, in the
+    // request-level effort and in a mid-conversation update alike.
+    #[test]
+    fn effort_the_model_does_not_list_moves_to_a_declared_level() {
+        for effort in ["none", "minimal"] {
+            let body = serde_json::json!({
+                "model": "gpt-6.3-astra",
+                "reasoning_effort": effort,
+                "messages": [
+                    {"role": "user", "content": "first"},
+                    {"role": "system", "content": "", "x_effort_update": effort},
+                    {"role": "user", "content": "second"}
+                ]
+            });
+            let translated = openai_to_codex(&serde_json::to_vec(&body).unwrap()).unwrap();
+            let val: Value = serde_json::from_slice(&translated.body).unwrap();
+            assert_eq!(val["reasoning"]["effort"], "low", "{effort}");
+            assert_eq!(val["input"][1]["reasoning"]["effort"], "low", "{effort}");
+        }
     }
 
     #[test]
