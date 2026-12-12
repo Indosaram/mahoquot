@@ -26,12 +26,13 @@ pub struct ModelEntry {
     pub owned_by: String,
 }
 
-const DEFAULT_MODELS: [&str; 11] = [
+const DEFAULT_MODELS: [&str; 12] = [
     "gpt-5.6-sol",
     "gpt-5.6-luna",
     "gpt-5.6-terra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-5.5",
     "gpt-5.4",
     "gpt-5.4-mini",
@@ -511,9 +512,9 @@ mod tests {
         // 1. Empty providers -> empty entries
         assert!(model_entries(&[], None).is_empty());
 
-        // 2. Codex only -> DEFAULT_MODELS (11 models) owned by "openai"
+        // 2. Codex only -> DEFAULT_MODELS (12 models) owned by "openai"
         let codex = model_entries(&[ProviderKind::Codex], None);
-        assert_eq!(codex.len(), 11);
+        assert_eq!(codex.len(), 12);
         assert!(codex.iter().all(|e| e.owned_by == "openai"));
         let codex_ids: Vec<&str> = codex.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(
@@ -524,6 +525,7 @@ mod tests {
                 "gpt-5.6-terra",
                 "gpt-6.2-sol",
                 "gpt-6.2-astra",
+                "gpt-6.3-astra",
                 "gpt-5.5",
                 "gpt-5.4",
                 "gpt-5.4-mini",

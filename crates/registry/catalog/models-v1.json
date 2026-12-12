@@ -3511,6 +3511,40 @@
         "max_output_tokens": "32768"
       }
     },
+    "gpt-6.3-astra": {
+      "id": "gpt-6.3-astra",
+      "owned_by": "openai",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "codex": {
+          "provider_id": "codex",
+          "policy": "open",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "922000",
+        "max_output_tokens": "128000"
+      }
+    },
     "gpt-daybreak-blue-latest": {
       "id": "gpt-daybreak-blue-latest",
       "owned_by": "openai",
