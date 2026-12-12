@@ -1684,3 +1684,133 @@ async fn test_t3_claude_api_key_request_carries_a_cache_breakpoint_and_tools() {
     drop(state);
     std::fs::remove_dir_all(&temp_dir).unwrap();
 }
+
+/// Anthropic binds a replayed thinking signature to the system prompt it was
+/// produced under, and newer API accounts enforce it: a client that rebuilds
+/// its system prompt between turns gets a permanent 400 on that conversation.
+/// The key must receive the drop_block opt-in together with the beta that
+/// makes the field legal.
+#[tokio::test]
+async fn test_t3_claude_api_key_request_drops_thinking_bound_to_an_old_prefix() {
+    let (seen_tx, mut seen_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(Option<String>, serde_json::Value)>();
+    let listener = bind_fixture_listener().await;
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        ANTHROPIC_MESSAGES_PATH,
+        post(
+            move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                let seen_tx = seen_tx.clone();
+                async move {
+                    let beta = headers
+                        .get("anthropic-beta")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    seen_tx
+                        .send((beta, serde_json::from_slice(&body).unwrap()))
+                        .unwrap();
+                    (
+                        StatusCode::OK,
+                        [("Content-Type", "application/json")],
+                        ANTHROPIC_OK_BODY,
+                    )
+                }
+            },
+        ),
+    );
+    let (upstream_shutdown, upstream_stopped) = tokio::sync::oneshot::channel::<()>();
+    let upstream = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                upstream_stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    });
+
+    let temp_dir = unique_temp_dir("qgw-test-t3apibinding");
+    std::fs::write(
+        temp_dir.join("generic-claude-a.json"),
+        anthropic_api_credential("claude-a", &format!("http://127.0.0.1:{port}")),
+    )
+    .unwrap();
+    let config = GatewayConfig {
+        usage_poll_secs: 120,
+        port: 0,
+        auth_dir: temp_dir.clone(),
+        config_path: temp_dir.join("config.yaml"),
+        strategy: Strategy::FillFirst,
+        max_failover: 3,
+        log_level: "info".to_string(),
+        api_keys: mahoquot_gateway::inbound::ApiKeys::default(),
+        models_env: None,
+        refresh_url: mahoquot_providers::refresh::REFRESH_TOKEN_URL.to_string(),
+        auth_refresh_enabled: false,
+        ..Default::default()
+    };
+    let state = Arc::new(AppState::new(&config).unwrap());
+    let gw_listener = bind_fixture_listener().await;
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_app = create_app(state.clone());
+    let (gw_shutdown, gw_stopped) = tokio::sync::oneshot::channel::<()>();
+    let gateway = tokio::spawn(async move {
+        axum::serve(gw_listener, gw_app)
+            .with_graceful_shutdown(async {
+                gw_stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+    });
+
+    // A protobuf-shaped signature (leading 0x12) so the translator replays it.
+    let request = serde_json::json!({
+        "model": ANTHROPIC_API_MODEL,
+        "messages": [
+            {"role": "system", "content": "system prompt rebuilt since the last turn"},
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "first answer",
+             "reasoning_content": "", "reasoning_signature": "EgAAAAAAAAAAAAAAAAAAAAAA"},
+            {"role": "user", "content": "second question"}
+        ]
+    });
+    let res = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{gw_port}/v1/chat/completions"))
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "body: {text}");
+
+    let (beta, sent) = tokio::time::timeout(std::time::Duration::from_secs(5), seen_rx.recv())
+        .await
+        .expect("the key must receive the request")
+        .expect("upstream channel open");
+    assert_eq!(
+        sent["messages"][1]["content"][0]["type"], "thinking",
+        "the signed thinking must be replayed: {sent}"
+    );
+    assert_eq!(
+        sent["thinking"],
+        serde_json::json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}),
+        "{sent}"
+    );
+    assert!(
+        beta.as_deref().is_some_and(|beta| beta
+            .split(',')
+            .any(|flag| flag.trim() == "thinking-binding-controls-2026-08-01")),
+        "the binding beta must ride along: {beta:?}"
+    );
+
+    gw_shutdown.send(()).unwrap();
+    upstream_shutdown.send(()).unwrap();
+    for server in [gateway, upstream] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(state);
+    std::fs::remove_dir_all(&temp_dir).unwrap();
+}

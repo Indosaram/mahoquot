@@ -632,6 +632,71 @@ pub fn uses_mid_conversation_effort_bytes(raw: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// Beta that unlocks `thinking.block_binding`. Without it the upstream rejects
+/// the field.
+pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// Lets the upstream drop a replayed thinking block whose signed prefix no
+/// longer matches instead of failing the request.
+///
+/// Claude 5.5-generation models bind each thinking signature to the `system`,
+/// `tools` and earlier messages it was produced under, and API accounts created
+/// after 2026-08-31 enforce that by default. Agent clients rebuild their system
+/// prompt between turns (memory, skills, tool lists), so without this every
+/// later turn of that conversation is a permanent 400 `Invalid signature in
+/// thinking block`.
+///
+/// `block_binding` is only accepted with adaptive thinking. An absent config
+/// means the model's default, which on a model that produced the replayed
+/// thinking is adaptive, so it is spelled out only when history carries
+/// thinking. A behavior the client chose is kept.
+pub fn drop_mismatched_thinking_blocks(body: &mut Value) {
+    if body.get("thinking").is_none() && replays_thinking(body) {
+        body["thinking"] = json!({"type": "adaptive"});
+    }
+    let Some(thinking) = body.get_mut("thinking").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if thinking.get("type").and_then(Value::as_str) != Some("adaptive") {
+        return;
+    }
+    if let Some(binding) = thinking
+        .entry("block_binding")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    {
+        binding
+            .entry("prefix_mismatch_behavior")
+            .or_insert_with(|| json!("drop_block"));
+    }
+}
+
+fn replays_thinking(body: &Value) -> bool {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .any(|block| {
+            matches!(
+                block["type"].as_str(),
+                Some("thinking" | "redacted_thinking")
+            )
+        })
+}
+
+/// True when the encoded upstream body sets `thinking.block_binding`, so the
+/// caller knows [`THINKING_BINDING_BETA`] must ride along.
+pub fn uses_thinking_block_binding_bytes(raw: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"\"block_binding\"";
+    if !raw.windows(NEEDLE.len()).any(|window| window == NEEDLE) {
+        return false;
+    }
+    serde_json::from_slice::<Value>(raw)
+        .is_ok_and(|body| body["thinking"].get("block_binding").is_some())
+}
+
 /// Applies a requested thinking mode (model suffix or reasoning effort) to an
 /// Anthropic request `result` per the catalog capability. Shared by the
 /// OpenAI->Anthropic translation and native `/v1/messages` passthrough, so a
@@ -2483,6 +2548,63 @@ mod contract_tests {
             without_effort.to_string().as_bytes()
         ));
         assert!(!uses_mid_conversation_effort_bytes(b"not json"));
+    }
+
+    #[test]
+    fn adaptive_thinking_drops_blocks_bound_to_another_prefix() {
+        let mut body = json!({"thinking": {"type": "adaptive"}, "messages": []});
+        drop_mismatched_thinking_blocks(&mut body);
+        assert_eq!(
+            body["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "drop_block"
+        );
+        assert!(uses_thinking_block_binding_bytes(
+            body.to_string().as_bytes()
+        ));
+
+        let mut chosen = json!({"thinking": {"type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "error"}}});
+        drop_mismatched_thinking_blocks(&mut chosen);
+        assert_eq!(
+            chosen["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "error"
+        );
+
+        let mut default_thinking = json!({"messages": [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "sig"},
+                {"type": "text", "text": "a"},
+            ]},
+            {"role": "user", "content": "q2"},
+        ]});
+        drop_mismatched_thinking_blocks(&mut default_thinking);
+        assert_eq!(
+            default_thinking["thinking"],
+            json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
+        );
+
+        for mut untouched in [
+            json!({"messages": [{"role": "user", "content": "q"}]}),
+            json!({"thinking": {"type": "disabled"}}),
+            json!({"thinking": {"type": "enabled", "budget_tokens": 1024}}),
+        ] {
+            let before = untouched.clone();
+            drop_mismatched_thinking_blocks(&mut untouched);
+            assert_eq!(untouched, before);
+        }
+    }
+
+    #[test]
+    fn block_binding_beta_follows_the_field_not_the_text() {
+        let mentioned = json!({
+            "messages": [{"role": "user", "content": "what is \"block_binding\"?"}],
+            "thinking": {"type": "adaptive"},
+        });
+        assert!(!uses_thinking_block_binding_bytes(
+            mentioned.to_string().as_bytes()
+        ));
+        assert!(!uses_thinking_block_binding_bytes(b"not json"));
     }
 
     #[test]

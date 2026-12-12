@@ -1922,6 +1922,7 @@ fn resolve_target(
                 // without one every turn re-pays the whole conversation.
                 let mut anthropic_val = compat::claude::openai_to_anthropic(&openai_body)?;
                 compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
+                compat::claude::drop_mismatched_thinking_blocks(&mut anthropic_val);
                 return Ok(UpstreamTarget {
                     url: crate::url::build_provider_url(member.kind(), upstream, "/v1/messages"),
                     body: Bytes::from(
@@ -2088,6 +2089,7 @@ fn resolve_target(
                 // full like a subscription does; only shared relays (nekos,
                 // ccapi) cache on their own terms and are left as sent.
                 compat::claude::apply_prompt_cache_breakpoints(&mut anthropic_val);
+                compat::claude::drop_mismatched_thinking_blocks(&mut anthropic_val);
             }
 
             if member.kind() == crate::account::ProviderKind::Claude
@@ -2353,6 +2355,12 @@ async fn send_upstream(
             &mut member_headers,
             compat::claude::MID_CONVERSATION_EFFORT_BETA,
         );
+    }
+    if protocol == compat::Protocol::Anthropic
+        && !claude_direct
+        && compat::claude::uses_thinking_block_binding_bytes(body_bytes)
+    {
+        merge_beta_header(&mut member_headers, compat::claude::THINKING_BINDING_BETA);
     }
 
     // ChatGPT-backend prompt-cache affinity rides the session_id HEADER (codex
