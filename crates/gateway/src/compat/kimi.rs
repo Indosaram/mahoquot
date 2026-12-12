@@ -74,8 +74,10 @@ pub fn prepare_request(format: Format, body: &Value, model: &str) -> Result<Valu
                             tool.get_mut("parameters")
                         };
                         if let Some(schema) = schema {
-                            let root = schema.clone();
-                            inline_refs(schema, &root, &mut Vec::new(), &mut 8192, 0)?;
+                            if schema_has_ref(schema) {
+                                let root = schema.clone();
+                                inline_refs(schema, &root, &mut Vec::new(), &mut 8192, 0)?;
+                            }
                             if let Some(object) = schema.as_object_mut() {
                                 object.remove("$defs");
                                 object.remove("definitions");
@@ -199,6 +201,26 @@ fn normalize_chat_links(body: &mut Value) {
     }
 }
 
+fn is_skipped_schema_key(key: &str) -> bool {
+    matches!(
+        key,
+        "$defs" | "definitions" | "default" | "examples" | "const" | "enum"
+    )
+}
+
+fn schema_has_ref(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.contains_key("$ref")
+                || map
+                    .iter()
+                    .any(|(key, child)| !is_skipped_schema_key(key) && schema_has_ref(child))
+        }
+        Value::Array(items) => items.iter().any(schema_has_ref),
+        _ => false,
+    }
+}
+
 fn inline_refs(
     value: &mut Value,
     root: &Value,
@@ -225,19 +247,23 @@ fn inline_refs(
         visiting.push(reference);
         inline_refs(&mut target, root, visiting, budget, depth + 1)?;
         visiting.pop();
-        if let (Some(source), Some(target)) = (value.as_object(), target.as_object_mut()) {
-            for (key, value) in source {
+        if let (Some(source), Some(target_map)) = (value.as_object_mut(), target.as_object_mut()) {
+            for (key, mut sibling) in std::mem::take(source) {
                 if key != "$ref" {
-                    target.insert(key.clone(), value.clone());
+                    if !is_skipped_schema_key(&key) {
+                        inline_refs(&mut sibling, root, visiting, budget, depth + 1)?;
+                    }
+                    target_map.insert(key, sibling);
                 }
             }
         }
         *value = target;
+        return Ok(());
     }
     match value {
         Value::Object(object) => {
             for (key, value) in object {
-                if key != "$defs" && key != "definitions" {
+                if !is_skipped_schema_key(key) {
                     inline_refs(value, root, visiting, budget, depth + 1)?;
                 }
             }
@@ -371,8 +397,22 @@ impl ReplayScope {
 struct Entry {
     generation: u64,
     touched: u64,
+    order: (u64, u64),
     content: Option<Value>,
     bytes: usize,
+}
+
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Opaque generation prevents old completions or failures overwriting newer turns.
@@ -385,35 +425,54 @@ pub struct ReplaySnapshot {
 #[derive(Default)]
 pub struct ReplayCache {
     entries: BTreeMap<ReplayScope, Entry>,
+    order_index: BTreeMap<(u64, u64), ReplayScope>,
     total_bytes: usize,
     generation: u64,
+    sequence: u64,
 }
 
 impl ReplayCache {
+    fn next_order(&mut self, now_ms: u64) -> (u64, u64) {
+        self.sequence = self.sequence.wrapping_add(1);
+        (now_ms, self.sequence)
+    }
+
     pub fn prepare(&mut self, scope: ReplayScope, body: &mut Value, now_ms: u64) -> ReplaySnapshot {
         self.expire(now_ms);
-        if !self.entries.contains_key(&scope) {
+        let inserted = if !self.entries.contains_key(&scope) {
             while self.entries.len() >= REPLAY_MAX_ENTRIES {
                 self.evict_oldest();
             }
             self.generation = self.generation.wrapping_add(1);
+            let order = self.next_order(now_ms);
+            self.order_index.insert(order, scope.clone());
             self.entries.insert(
                 scope.clone(),
                 Entry {
                     generation: self.generation,
                     touched: now_ms,
+                    order,
                     content: None,
                     bytes: 0,
                 },
             );
-        }
+            true
+        } else {
+            false
+        };
         let mut snapshot = ReplaySnapshot {
             scope: scope.clone(),
             generation: self.generation,
             applied: false,
         };
+        let new_order = (!inserted).then(|| self.next_order(now_ms));
         if let Some(entry) = self.entries.get_mut(&scope) {
-            entry.touched = now_ms;
+            if let Some(order) = new_order {
+                self.order_index.remove(&entry.order);
+                entry.touched = now_ms;
+                entry.order = order;
+                self.order_index.insert(order, scope.clone());
+            }
             snapshot.generation = entry.generation;
             if let Some(content) = &entry.content {
                 snapshot.applied = restore_content(body, content);
@@ -447,23 +506,32 @@ impl ReplayCache {
             return false;
         }
         let bytes = content
-            .and_then(|content| serde_json::to_vec(content).ok())
-            .map_or(0, |bytes| bytes.len());
+            .and_then(|content| {
+                let mut counter = ByteCounter(0);
+                serde_json::to_writer(&mut counter, content)
+                    .ok()
+                    .map(|()| counter.0)
+            })
+            .unwrap_or(0);
         let content = if bytes <= REPLAY_MAX_ENTRY_BYTES {
             content
         } else {
             None
         };
         let bytes = if content.is_some() { bytes } else { 0 };
+        let order = self.next_order(now_ms);
         if let Some(entry) = self.entries.get_mut(&snapshot.scope) {
+            self.order_index.remove(&entry.order);
             self.total_bytes -= entry.bytes;
             self.generation = self.generation.wrapping_add(1);
             *entry = Entry {
                 generation: self.generation,
                 touched: now_ms,
+                order,
                 content: content.cloned(),
                 bytes,
             };
+            self.order_index.insert(order, snapshot.scope.clone());
             self.total_bytes += bytes;
         }
         while self.total_bytes > REPLAY_MAX_TOTAL_BYTES {
@@ -476,6 +544,7 @@ impl ReplayCache {
         self.entries.retain(|_, entry| {
             let keep = now_ms.saturating_sub(entry.touched) < REPLAY_TTL_MS;
             if !keep {
+                self.order_index.remove(&entry.order);
                 self.total_bytes -= entry.bytes;
             }
             keep
@@ -483,14 +552,16 @@ impl ReplayCache {
     }
 
     fn evict_oldest(&mut self) {
-        let key = self
-            .entries
-            .iter()
-            .min_by_key(|(_, entry)| entry.touched)
-            .map(|(key, _)| key.clone());
-        if let Some(key) = key {
-            if let Some(entry) = self.entries.remove(&key) {
-                self.total_bytes -= entry.bytes;
+        while let Some((order, key)) = self.order_index.pop_first() {
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.order == order)
+            {
+                if let Some(entry) = self.entries.remove(&key) {
+                    self.total_bytes -= entry.bytes;
+                }
+                break;
             }
         }
     }
@@ -660,13 +731,11 @@ impl ReplayCollector {
                         self.invalid = true;
                         return;
                     };
-                    let mut joined = block
-                        .get(target)
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    joined.push_str(text);
-                    block[target] = json!(joined);
+                    if let Some(Value::String(existing)) = block.get_mut(target) {
+                        existing.push_str(text);
+                    } else {
+                        block[target] = Value::String(text.to_string());
+                    }
                     self.bytes += text.len();
                 }
             }

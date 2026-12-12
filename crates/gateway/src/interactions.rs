@@ -21,6 +21,7 @@ use crate::inbound::ResolvedAuth;
 use crate::state::AppState;
 
 const CAPACITY: usize = 1024;
+const MAX_STORE_BYTES: usize = 128 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_JSON: usize = 32 * 1024 * 1024;
 
@@ -39,7 +40,40 @@ struct Continuation {
 #[derive(Default)]
 pub struct InteractionsStore {
     entries: BTreeMap<String, Arc<Continuation>>,
+    entry_bytes: BTreeMap<String, usize>,
+    total_bytes: usize,
     next_expiry: Option<Instant>,
+}
+
+fn estimate_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 16,
+        Value::String(s) => s.len(),
+        Value::Array(items) => items
+            .iter()
+            .fold(items.len().saturating_mul(16), |acc, item| {
+                acc.saturating_add(estimate_value_bytes(item))
+            }),
+        Value::Object(map) => map
+            .iter()
+            .fold(map.len().saturating_mul(32), |acc, (k, v)| {
+                acc.saturating_add(k.len())
+                    .saturating_add(estimate_value_bytes(v))
+            }),
+    }
+}
+
+fn estimate_continuation_bytes(entry: &Continuation) -> usize {
+    entry
+        .id
+        .len()
+        .saturating_add(entry.owner.len())
+        .saturating_add(entry.namespace.len())
+        .saturating_add(entry.environment.as_ref().map_or(0, estimate_value_bytes))
+        .saturating_add(estimate_value_bytes(&entry.contents))
+        .saturating_add(entry.calls.iter().fold(0usize, |acc, call| {
+            acc.saturating_add(estimate_value_bytes(call))
+        }))
 }
 
 pub type SharedInteractionsStore = Arc<Mutex<InteractionsStore>>;
@@ -65,8 +99,13 @@ impl InteractionsStore {
     fn prune(&mut self, now: Instant) {
         if self.next_expiry.is_some_and(|expires| now >= expires) {
             let mut next_expiry = None;
-            self.entries.retain(|_, entry| {
+            let entry_bytes = &mut self.entry_bytes;
+            let total_bytes = &mut self.total_bytes;
+            self.entries.retain(|key, entry| {
                 if now >= entry.expires {
+                    if let Some(removed) = entry_bytes.remove(key) {
+                        *total_bytes = total_bytes.saturating_sub(removed);
+                    }
                     return false;
                 }
                 next_expiry = Some(
@@ -80,20 +119,36 @@ impl InteractionsStore {
 
     fn put(&mut self, key: String, entry: Arc<Continuation>, now: Instant) {
         self.prune(now);
-        if !self.entries.contains_key(&key) && self.entries.len() >= CAPACITY {
-            if let Some(oldest) = self
+        let size = estimate_continuation_bytes(&entry);
+        if let Some(prev) = self.entry_bytes.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev);
+            self.entries.remove(&key);
+        }
+        if size > MAX_STORE_BYTES {
+            return;
+        }
+        while self.entries.len() >= CAPACITY
+            || self.total_bytes.saturating_add(size) > MAX_STORE_BYTES
+        {
+            let Some(oldest) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.expires)
                 .map(|(key, _)| key.clone())
-            {
-                self.entries.remove(&oldest);
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+            if let Some(removed) = self.entry_bytes.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed);
             }
         }
         self.next_expiry = Some(
             self.next_expiry
                 .map_or(entry.expires, |next| next.min(entry.expires)),
         );
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.entry_bytes.insert(key.clone(), size);
         self.entries.insert(key, entry);
     }
 
@@ -405,7 +460,16 @@ pub async fn handle(
     } else {
         namespace(&original, caller, &credential, &model, &headers)
     };
-    let mut body = original.clone();
+    let function_names = crate::compat::gemini::interactions_function_names(&original)
+        .into_iter()
+        .map(|(original, mapped)| (mapped, original))
+        .collect();
+    let (original, mut body) = if settings.payload.extra.is_empty() {
+        (None, original)
+    } else {
+        let cloned = original.clone();
+        (Some(original), cloned)
+    };
     body[if agent { "agent" } else { "model" }] = json!(model);
     let saved = match prepare(
         &mut body,
@@ -466,24 +530,26 @@ pub async fn handle(
             history,
         )
     };
-    if let Err(message) = settings.payload.apply(
-        &mut business,
-        &crate::management::settings::PayloadContext {
-            model: &model,
-            requested_model: &target,
-            protocol: if native {
-                "interactions"
-            } else if devin {
-                "openai"
-            } else {
-                "gemini"
+    if let Some(original) = original.as_ref() {
+        if let Err(message) = settings.payload.apply(
+            &mut business,
+            &crate::management::settings::PayloadContext {
+                model: &model,
+                requested_model: &target,
+                protocol: if native {
+                    "interactions"
+                } else if devin {
+                    "openai"
+                } else {
+                    "gemini"
+                },
+                from_protocol: "interactions",
+                headers: &headers,
+                original,
             },
-            from_protocol: "interactions",
-            headers: &headers,
-            original: &original,
-        },
-    ) {
-        return error(StatusCode::BAD_REQUEST, message);
+        ) {
+            return error(StatusCode::BAD_REQUEST, message);
+        }
     }
     let wire = if native || devin {
         business
@@ -586,10 +652,7 @@ pub async fn handle(
     let mut observer = Observer::new(native, model, namespace, history, store);
     observer.owner = owner;
     observer.devin = devin;
-    observer.function_names = crate::compat::gemini::interactions_function_names(&original)
-        .into_iter()
-        .map(|(original, mapped)| (mapped, original))
-        .collect();
+    observer.function_names = function_names;
     // Antigravity always returns SSE; native non-stream bodies remain JSON.
     if native && !stream {
         let bytes = match axum::body::to_bytes(Body::from_stream(response.bytes_stream()), MAX_JSON)

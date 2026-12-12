@@ -719,7 +719,11 @@ async fn main() -> anyhow::Result<()> {
     let pre_expiry_refresh =
         mahoquot_gateway::pre_expiry_refresh::spawn_from_env(Arc::clone(&state));
     let kiro_version_refresher = tokio::spawn({
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
             loop {
@@ -739,7 +743,11 @@ async fn main() -> anyhow::Result<()> {
     // Claude Code ships several releases a week; the wire claims whatever npm
     // currently tags `stable`.
     let claude_version_refresher = tokio::spawn({
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
             loop {
@@ -765,6 +773,30 @@ async fn main() -> anyhow::Result<()> {
     info!(bind_addr = %bind_addr, port = config.port, "listening");
 
     let shutdown = state.shutdown.clone();
+    if std::env::var("MAHOQUOT_EXIT_ON_STDIN_EOF").ok().as_deref() == Some("1") {
+        let shutdown_eof = state.shutdown.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("parent-eof-watch".into())
+            .spawn(move || {
+                use std::io::Read;
+                let mut stdin = std::io::stdin();
+                let mut buf = [0u8; 64];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => continue,
+                    }
+                }
+                info!("parent stdin closed; shutting down gateway");
+                shutdown_eof.notify_one();
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                std::process::exit(0);
+            })
+        {
+            warn!(%error, "failed to spawn parent stdin EOF watcher");
+        }
+    }
     let result = run_protocol_server(listener, app, async move { shutdown.notified().await }).await;
     // Cancel the poller before the final snapshot: a refresh that is still in
     // flight must not write behind the flush, and neither task may outlive the

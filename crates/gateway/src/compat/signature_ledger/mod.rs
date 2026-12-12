@@ -141,9 +141,14 @@ impl SignatureLedger {
     }
 
     pub fn stats(&self) -> LedgerStats {
+        let (entries, bytes) = self
+            .store
+            .lock()
+            .map(|store| (store.len(), store.bytes()))
+            .unwrap_or((0, 0));
         LedgerStats {
-            entries: self.len(),
-            bytes: self.bytes(),
+            entries,
+            bytes,
             writes: self.write_count(),
             persists: self.persist_count(),
             hits: self.hits.load(Ordering::Relaxed),

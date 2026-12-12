@@ -922,6 +922,10 @@ impl ProviderAccount {
         }
     }
 
+    pub fn has_relay_api_key(&self) -> bool {
+        matches!(self, Self::Claude(a) if a.api_key.is_some())
+    }
+
     /// Relay plan labels are a hidden shared-relay feature. The caller must
     /// first prove the account targets a known relay host; key prefixes are not
     /// a provider signal and never unlock this field.
@@ -1468,6 +1472,28 @@ pub struct AccountMember {
     pub grant_rejected: Arc<std::sync::atomic::AtomicBool>,
     pub kiro_responses_flag: Arc<RwLock<KiroResponsesFlagState>>,
     pub claude_device_id: String,
+    nekos_relay_cached: std::sync::atomic::AtomicBool,
+    nekos_relay_trust_cache: bool,
+}
+
+fn compute_is_nekos_relay(
+    account: &ProviderAccount,
+    upstream_override: Option<&str>,
+    usage_override: Option<&str>,
+) -> bool {
+    if !account.has_relay_api_key() {
+        return false;
+    }
+    upstream_override
+        .into_iter()
+        .chain(usage_override)
+        .filter_map(|target| reqwest::Url::parse(target).ok())
+        .any(|target| {
+            target.host_str().is_some_and(|host| {
+                host.split('.')
+                    .any(|label| matches!(label, "nekos" | "ccapi"))
+            })
+        })
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1559,6 +1585,8 @@ impl AccountMember {
             grant_rejected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kiro_responses_flag: Arc::new(RwLock::new(KiroResponsesFlagState::default())),
             claude_device_id,
+            nekos_relay_cached: std::sync::atomic::AtomicBool::new(false),
+            nekos_relay_trust_cache: false,
         }
     }
 
@@ -1722,20 +1750,18 @@ impl AccountMember {
     /// as nekos relay accounts. OAuth subscription accounts using an upstream
     /// override (e.g. proxying through ccapi) remain official subscription accounts.
     pub fn is_nekos_relay(&self) -> bool {
-        if self.relay_api_key().is_none() {
-            return false;
+        if self.nekos_relay_trust_cache {
+            return self.nekos_relay_cached.load(Ordering::Acquire);
         }
-        self.upstream_override
-            .as_deref()
-            .into_iter()
-            .chain(self.usage_override.as_deref())
-            .filter_map(|target| reqwest::Url::parse(target).ok())
-            .any(|target| {
-                target.host_str().is_some_and(|host| {
-                    host.split('.')
-                        .any(|label| matches!(label, "nekos" | "ccapi"))
-                })
-            })
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        compute_is_nekos_relay(
+            &inner,
+            self.upstream_override.as_deref(),
+            self.usage_override.as_deref(),
+        )
     }
 
     pub fn set_usage(&self, mut usage: crate::usage::AccountUsage) {
@@ -1847,6 +1873,27 @@ impl AccountMember {
         }
     }
 
+    pub fn generic_supports_model(&self, model: &str, upstream: &str) -> bool {
+        self.generic_supports_any_model(&[model, upstream])
+    }
+
+    pub(crate) fn generic_supports_any_model(&self, candidates: &[&str]) -> bool {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*guard {
+            ProviderAccount::Generic(account) => {
+                account.models.is_empty()
+                    || account
+                        .models
+                        .iter()
+                        .any(|m| candidates.iter().any(|candidate| m == candidate))
+            }
+            _ => true,
+        }
+    }
+
     pub fn generic_adapter(&self) -> Option<String> {
         let guard = self
             .inner
@@ -1916,6 +1963,20 @@ impl AccountMember {
         }
         let usage = self.usage.read().unwrap_or_else(|p| p.into_inner());
         usage.model_availability.clone()
+    }
+
+    pub fn antigravity_model_available(&self, upstream: &str) -> Option<bool> {
+        if self.kind() != ProviderKind::Antigravity {
+            return None;
+        }
+        if self.is_manually_disabled() {
+            return Some(false);
+        }
+        let usage = self.usage.read().unwrap_or_else(|p| p.into_inner());
+        usage
+            .model_availability
+            .as_ref()
+            .map(|models| models.get(upstream).and_then(|m| m.available) == Some(true))
     }
 
     /// Catalog facts the Antigravity request labels need for `model`.
@@ -1999,6 +2060,8 @@ impl AccountMember {
             grant_rejected: Arc::clone(&self.grant_rejected),
             kiro_responses_flag: Arc::clone(&self.kiro_responses_flag),
             claude_device_id: self.claude_device_id.clone(),
+            nekos_relay_cached: std::sync::atomic::AtomicBool::new(self.is_nekos_relay()),
+            nekos_relay_trust_cache: self.nekos_relay_trust_cache,
         }
     }
 
@@ -2409,7 +2472,7 @@ impl AccountMember {
     }
 
     pub fn clear_model_cooldowns(&self) {
-        let prefix = " model:";
+        let prefix = "\u{0}model:";
         self.group_cooldowns
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2556,32 +2619,36 @@ impl AccountMember {
     /// when any state changed.
     pub fn clear_model_quota_bench(&self, model: &str, now_unix_ms: i64) -> bool {
         let mut cleared = false;
-        if let Some(group) = self.quota_group_for(model) {
-            cleared |= self
+        let model_key = model_bench_key(model);
+        let group = self.quota_group_for(model);
+        {
+            let mut cooldowns = self
                 .group_cooldowns
                 .write()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(group)
-                .is_some();
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(group) = group {
+                cleared |= cooldowns.remove(group).is_some();
+            }
+            cleared |= cooldowns.remove(&model_key).is_some();
         }
-        cleared |= self
-            .bench_kinds
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&model_bench_key(model))
-            .is_some();
-        cleared |= self
-            .credit_benched
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&model_bench_key(model))
-            .is_some();
-        cleared |= self
-            .bench_kinds
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(ACCOUNT_BENCH_SCOPE)
-            .is_some();
+        {
+            let mut kinds = self.bench_kinds.write().unwrap_or_else(|p| p.into_inner());
+            if let Some(group) = group {
+                cleared |= kinds.remove(group).is_some();
+            }
+            cleared |= kinds.remove(&model_key).is_some();
+            cleared |= kinds.remove(ACCOUNT_BENCH_SCOPE).is_some();
+        }
+        {
+            let mut credit = self
+                .credit_benched
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(group) = group {
+                cleared |= credit.remove(group).is_some();
+            }
+            cleared |= credit.remove(&model_key).is_some();
+        }
         let stale = match *self.health.read().unwrap_or_else(|p| p.into_inner()) {
             Health::Cooldown { until_unix_ms } => until_unix_ms > now_unix_ms,
             _ => false,
@@ -2779,7 +2846,7 @@ impl AccountMember {
             return Ok((bootstrap_url, client_id));
         }
         let fresh = uuid::Uuid::new_v4().to_string();
-        let content = std::fs::read_to_string(&self.file_path)?;
+        let content = tokio::fs::read_to_string(&self.file_path).await?;
         let mut root: serde_json::Value =
             serde_json::from_str(&content).map_err(|e| RefreshError::Parse(e.to_string()))?;
         let expected = root.clone();
@@ -2790,7 +2857,8 @@ impl AccountMember {
                 serde_json::Value::String(fresh.clone()),
             );
         commit_refresh(self.file_path.clone(), Some(expected), root, settings).await?;
-        self.reload_from_file()
+        self.reload_from_file_async()
+            .await
             .map_err(|e| RefreshError::Parse(e.to_string()))?;
         Ok((bootstrap_url, fresh))
     }
@@ -2819,73 +2887,116 @@ impl AccountMember {
         guard.refresh_token()
     }
 
-    pub fn reload_from_file(&self) -> Result<(), LoadError> {
-        let reloaded = match self.kind() {
+    fn load_provider_account(
+        kind: ProviderKind,
+        file_path: &std::path::Path,
+        id: &str,
+    ) -> Result<ProviderAccount, LoadError> {
+        let reloaded = match kind {
             ProviderKind::Codex => {
-                let mut a = mahoquot_providers::load_codex_account(&self.file_path)?;
+                let mut a = mahoquot_providers::load_codex_account(file_path)?;
                 if a.identity_slug.is_empty() {
-                    a.identity_slug = self.id.clone();
+                    a.identity_slug = id.to_string();
                 }
                 ProviderAccount::Codex(a)
             }
             ProviderKind::Antigravity => {
-                let mut a = load_antigravity_account(&self.file_path)?;
+                let mut a = load_antigravity_account(file_path)?;
                 if a.identity_slug.is_empty() {
-                    a.identity_slug = self.id.clone();
+                    a.identity_slug = id.to_string();
                 }
                 ProviderAccount::Antigravity(a)
             }
             ProviderKind::Vertex => {
-                let mut account = mahoquot_providers::load_vertex_account(&self.file_path)?;
+                let mut account = mahoquot_providers::load_vertex_account(file_path)?;
                 if account.identity_slug.is_empty() {
-                    account.identity_slug = self.id.clone();
+                    account.identity_slug = id.to_string();
                 }
                 ProviderAccount::Vertex(account)
             }
             ProviderKind::Devin => {
-                let content = std::fs::read_to_string(&self.file_path)?;
+                let content = std::fs::read_to_string(file_path)?;
                 let value: serde_json::Value =
                     serde_json::from_str(&content).map_err(|e| LoadError::Parse {
-                        path: self.file_path.clone(),
+                        path: file_path.to_path_buf(),
                         msg: e.to_string(),
                     })?;
                 let mut devin: mahoquot_providers::DevinAccount = serde_json::from_value(value)
                     .map_err(|_| LoadError::Parse {
-                        path: self.file_path.clone(),
+                        path: file_path.to_path_buf(),
                         msg: "invalid devin credential format".to_string(),
                     })?;
                 if devin.identity_slug.is_empty() {
-                    devin.identity_slug = self.id.clone();
+                    devin.identity_slug = id.to_string();
                 }
                 let validated = devin.validate().map_err(|e| LoadError::Parse {
-                    path: self.file_path.clone(),
+                    path: file_path.to_path_buf(),
                     msg: format!("invalid Devin account: {e}"),
                 })?;
                 ProviderAccount::Devin(validated)
             }
             other => {
-                let content = std::fs::read_to_string(&self.file_path)?;
+                let content = std::fs::read_to_string(file_path)?;
                 let value: serde_json::Value =
                     serde_json::from_str(&content).map_err(|e| LoadError::Parse {
-                        path: self.file_path.clone(),
+                        path: file_path.to_path_buf(),
                         msg: e.to_string(),
                     })?;
                 let mut reloaded =
                     provider_account_from_value(other, value).map_err(|e| LoadError::Parse {
-                        path: self.file_path.clone(),
+                        path: file_path.to_path_buf(),
                         msg: e.to_string(),
                     })?;
                 if identity_slug_of(&reloaded).is_empty() {
-                    set_identity_slug(&mut reloaded, self.id.clone());
+                    set_identity_slug(&mut reloaded, id.to_string());
                 }
                 reloaded
             }
         };
+        Ok(reloaded)
+    }
+
+    pub fn reload_from_file(&self) -> Result<(), LoadError> {
+        let reloaded = Self::load_provider_account(self.kind(), &self.file_path, &self.id)?;
+        let nekos_relay = compute_is_nekos_relay(
+            &reloaded,
+            self.upstream_override.as_deref(),
+            self.usage_override.as_deref(),
+        );
         let mut guard = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = reloaded;
+        self.nekos_relay_cached
+            .store(nekos_relay, Ordering::Release);
+        Ok(())
+    }
+
+    async fn reload_from_file_async(&self) -> Result<(), LoadError> {
+        let kind = self.kind();
+        let file_path = self.file_path.clone();
+        let id = self.id.clone();
+        let err_path = self.file_path.clone();
+        let reloaded =
+            tokio::task::spawn_blocking(move || Self::load_provider_account(kind, &file_path, &id))
+                .await
+                .map_err(|e| LoadError::Parse {
+                    path: err_path,
+                    msg: e.to_string(),
+                })??;
+        let nekos_relay = compute_is_nekos_relay(
+            &reloaded,
+            self.upstream_override.as_deref(),
+            self.usage_override.as_deref(),
+        );
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = reloaded;
+        self.nekos_relay_cached
+            .store(nekos_relay, Ordering::Release);
         Ok(())
     }
 
@@ -2919,7 +3030,8 @@ impl AccountMember {
         // A rescan can publish another member while this file's rotation is
         // in flight. Re-read its committed generation before testing expiry
         // or choosing a grant; the mutex alone does not update that snapshot.
-        self.reload_from_file()
+        self.reload_from_file_async()
+            .await
             .map_err(|error| RefreshError::Parse(error.to_string()))?;
 
         let now_unix = SystemTime::now()
@@ -2993,14 +3105,16 @@ impl AccountMember {
                     settings.clone(),
                 )
                 .await?;
-                self.reload_from_file()
+                self.reload_from_file_async()
+                    .await
                     .map_err(|error| RefreshError::Parse(error.to_string()))?;
                 match native.fetch_models(&self.access_token()).await {
                     Ok(models) => {
                         let expected = credential.clone();
                         credential["models"] = serde_json::json!(models);
                         commit_refresh(self.file_path.clone(), Some(expected), credential, settings.clone()).await?;
-                        self.reload_from_file()
+                        self.reload_from_file_async()
+                            .await
                             .map_err(|error| RefreshError::Parse(error.to_string()))?;
                     }
                     Err(_) => tracing::warn!(account = self.id(), "Kimi catalog refresh failed; retained previous models and committed tokens"),
@@ -3081,7 +3195,8 @@ impl AccountMember {
                 receipt.apply(&mut credential);
                 commit_refresh(self.file_path.clone(), Some(expected), credential, settings)
                     .await?;
-                self.reload_from_file()
+                self.reload_from_file_async()
+                    .await
                     .map_err(|error| RefreshError::Parse(error.to_string()))?;
                 // The credential now carries the recovered tokens; the claim
                 // must not be replayed onto a later grant.
@@ -3217,7 +3332,7 @@ impl AccountMember {
                     CodexRefreshOutcomeUnknown,
                 )));
             }
-            if let Err(e) = self.reload_from_file() {
+            if let Err(e) = self.reload_from_file_async().await {
                 return Err(RefreshError::Parse(e.to_string()));
             }
             self.clear_auth_failure();
@@ -3225,7 +3340,7 @@ impl AccountMember {
             return Ok(true);
         }
         commit_refresh(self.file_path.clone(), Some(expected), credential, settings).await?;
-        if let Err(e) = self.reload_from_file() {
+        if let Err(e) = self.reload_from_file_async().await {
             return Err(RefreshError::Parse(e.to_string()));
         }
         self.clear_auth_failure();
@@ -4960,6 +5075,11 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             String::new()
         };
 
+        let nekos_relay = compute_is_nekos_relay(
+            &inner,
+            upstream_override.as_deref(),
+            usage_override.as_deref(),
+        );
         members.push(Arc::new(AccountMember {
             claude_device_id,
             home_lease: None,
@@ -4992,6 +5112,8 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             devin_discovery_seq: Arc::new(AtomicU64::new(0)),
             grant_rejected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kiro_responses_flag: Arc::new(RwLock::new(KiroResponsesFlagState::default())),
+            nekos_relay_cached: std::sync::atomic::AtomicBool::new(nekos_relay),
+            nekos_relay_trust_cache: true,
         }));
     }
 

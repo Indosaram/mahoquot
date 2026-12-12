@@ -536,19 +536,19 @@ describe("DurableLogs stale response ordering", () => {
         const loadHistory = vi
           .fn<NonNullable<DurableLogsProps["loadHistory"]>>()
           .mockResolvedValueOnce(initial)
-          .mockImplementationOnce(() => user.promise)
-          .mockImplementationOnce(() => background.promise);
+          .mockImplementationOnce(() => background.promise)
+          .mockImplementationOnce(() => user.promise);
         const view = render(<DurableLogs records={[]} loadHistory={loadHistory} />);
         await act(async () => {});
+        view.rerender(<DurableLogs records={[]} loadHistory={loadHistory} liveTick={1} />);
         if (action === "page")
           fireEvent.click(screen.getByRole("button", { name: "Next history page" }));
         else
           fireEvent.change(screen.getByLabelText("Log provider filter"), {
             target: { value: "anthropic" },
           });
-        view.rerender(<DurableLogs records={[]} loadHistory={loadHistory} liveTick={1} />);
         expect(loadHistory).toHaveBeenCalledTimes(3);
-        expect(loadHistory.mock.calls[1][0]).toEqual(
+        expect(loadHistory.mock.calls[2][0]).toEqual(
           action === "page"
             ? { providers: undefined, limit: 50, cursor: 2 }
             : { providers: ["anthropic"], limit: 50 },
@@ -577,6 +577,43 @@ describe("DurableLogs stale response ordering", () => {
           expect(screen.getByRole("button", { name: "Previous history page" })).toBeEnabled();
       });
     }
+  }
+
+  for (const action of ["page", "filter"] as const) {
+    it(`skips wasted background loadHistory call when liveTick arrives during a pending ${action} action`, async () => {
+      let resolveUser!: (value: HistoryEventsResponse) => void;
+      const userPromise = new Promise<HistoryEventsResponse>((resolve) => {
+        resolveUser = resolve;
+      });
+      const initial = { events: [...durableEvents], "next-cursor": 2, totals };
+      const loadHistory = vi
+        .fn<NonNullable<DurableLogsProps["loadHistory"]>>()
+        .mockResolvedValueOnce(initial)
+        .mockImplementationOnce(() => userPromise);
+      const view = render(<DurableLogs records={[]} loadHistory={loadHistory} />);
+      await act(async () => {});
+      if (action === "page")
+        fireEvent.click(screen.getByRole("button", { name: "Next history page" }));
+      else
+        fireEvent.change(screen.getByLabelText("Log provider filter"), {
+          target: { value: "anthropic" },
+        });
+      expect(loadHistory).toHaveBeenCalledTimes(2);
+
+      view.rerender(<DurableLogs records={[]} loadHistory={loadHistory} liveTick={1} />);
+      expect(loadHistory).toHaveBeenCalledTimes(2);
+
+      const result = {
+        ...initial,
+        events: [{ ...durableEvents[1], "event-id": "explicit-result" }],
+      };
+      await act(async () => {
+        resolveUser(result);
+        await userPromise;
+      });
+      expect(screen.getByText("explicit-result")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Next history page" })).toBeEnabled();
+    });
   }
 
   it("does not let a slow earlier request overwrite a newer one", async () => {

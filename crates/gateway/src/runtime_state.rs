@@ -264,43 +264,47 @@ impl PoolSnapshot {
         let Ok(resolved) = crate::relay::resolve_model(self, model) else {
             return Vec::new();
         };
+        let canonical = resolved.canonical_id.as_str();
         self.members
             .iter()
             .filter(|m| {
+                let kind = m.kind();
                 match prefix {
                     Some(crate::relay::ModelPrefix::Anthropic)
-                        if m.kind() != ProviderKind::Claude || m.is_nekos_relay() =>
+                        if kind != ProviderKind::Claude || m.is_nekos_relay() =>
                     {
                         return false;
                     }
                     Some(crate::relay::ModelPrefix::Nekos)
-                        if m.kind() != ProviderKind::Claude || !m.is_nekos_relay() =>
+                        if kind != ProviderKind::Claude || !m.is_nekos_relay() =>
                     {
                         return false;
                     }
-                    None if m.kind() == ProviderKind::Claude && m.is_nekos_relay() => {
+                    None if kind == ProviderKind::Claude && m.is_nekos_relay() => {
                         return false;
                     }
                     _ => {}
                 }
+                let Ok(member_provider_id) = ProviderId::canonical(m.provider_name()) else {
+                    return false;
+                };
                 resolved.eligible_bindings.iter().any(|binding| {
-                    if ProviderId::canonical(m.provider_name()).ok().as_ref()
-                        != Some(&binding.provider_id)
-                    {
+                    if member_provider_id != binding.provider_id {
                         return false;
                     }
-                    let canonical = resolved.canonical_id.as_str();
                     let upstream = binding.effective_upstream_id(&resolved.canonical_id);
 
-                    let unsupported = m
-                        .unsupported_models
-                        .read()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if unsupported
-                        .iter()
-                        .any(|id| id == model || id == canonical || id == upstream)
                     {
-                        return false;
+                        let unsupported = m
+                            .unsupported_models
+                            .read()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if unsupported
+                            .iter()
+                            .any(|id| id == model || id == canonical || id == upstream)
+                        {
+                            return false;
+                        }
                     }
 
                     if let Some(perm) = self.permissions.get(&m.id) {
@@ -316,20 +320,15 @@ impl PoolSnapshot {
                             }
                             return perm.supports_antigravity_model(model, canonical, upstream);
                         }
-                    } else if m.kind() == ProviderKind::Devin {
+                    } else if kind == ProviderKind::Devin {
                         return m.supports_devin_model(model, canonical, upstream);
-                    } else if m.kind() == ProviderKind::Antigravity {
+                    } else if kind == ProviderKind::Antigravity {
                         return m.supports_antigravity_model(model)
                             || m.supports_antigravity_model(canonical)
                             || m.supports_antigravity_model(upstream);
                     }
 
-                    m.generic_models().is_none_or(|(_, models)| {
-                        models.is_empty()
-                            || models
-                                .iter()
-                                .any(|id| id == model || id == canonical || id == upstream)
-                    })
+                    m.generic_supports_any_model(&[model, canonical, upstream])
                 })
             })
             .cloned()
@@ -554,6 +553,7 @@ pub fn compute_candidate_composition_with_created(
     models_created_unix: i64,
 ) -> Result<RuntimeComposition, RegistryError> {
     let mut effective_registry = registry_with_account_contributions(&members, &registry)?;
+    let mut registry_modified = false;
 
     if let Some(raw) = models_env {
         let has_active_codex = members
@@ -565,11 +565,15 @@ pub fn compute_candidate_composition_with_created(
                 let descriptor = effective_registry
                     .models
                     .entry(model_id.clone())
-                    .or_insert_with(|| ModelDescriptor::new(model_id.clone(), "openai"));
+                    .or_insert_with(|| {
+                        registry_modified = true;
+                        ModelDescriptor::new(model_id.clone(), "openai")
+                    });
                 descriptor
                     .bindings
                     .entry(ProviderId::codex())
                     .or_insert_with(|| {
+                        registry_modified = true;
                         ProviderBinding::new(
                             ProviderId::codex(),
                             ProviderPolicy::Open,
@@ -603,13 +607,15 @@ pub fn compute_candidate_composition_with_created(
             provider_id: None,
         };
         effective_registry.aliases.insert(alias_id, rule);
+        registry_modified = true;
     }
 
-    effective_registry.validate()?;
+    if registry_modified {
+        effective_registry.validate()?;
+    }
     let registry = Arc::new(effective_registry);
 
-    let models = crate::models_route::project_model_entries(&registry, &members);
-    let models = crate::models_route::expand_prefixed_models(models, &members, &registry);
+    let models = crate::models_route::expand_prefixed_models(base_projected, &members, &registry);
 
     Ok(RuntimeComposition::new_with_created(
         generation,
@@ -626,6 +632,7 @@ pub struct RefreshCoordinator {
     mutex: std::sync::Mutex<()>,
     request_seq: AtomicU64,
     completed_seq: AtomicU64,
+    published_gen: AtomicU64,
     condvar: std::sync::Condvar,
 }
 
@@ -635,6 +642,7 @@ impl Default for RefreshCoordinator {
             mutex: std::sync::Mutex::new(()),
             request_seq: AtomicU64::new(0),
             completed_seq: AtomicU64::new(0),
+            published_gen: AtomicU64::new(0),
             condvar: std::sync::Condvar::new(),
         }
     }
@@ -651,12 +659,13 @@ impl RefreshCoordinator {
 
         let completed = self.completed_seq.load(Ordering::SeqCst);
         if completed >= my_req {
-            return Ok(completed);
+            return Ok(self.published_gen.load(Ordering::SeqCst));
         }
 
         let target = self.request_seq.load(Ordering::SeqCst);
         match action() {
             Ok(new_gen) => {
+                self.published_gen.store(new_gen, Ordering::SeqCst);
                 self.completed_seq.store(target, Ordering::SeqCst);
                 self.condvar.notify_all();
                 Ok(new_gen)
@@ -909,10 +918,11 @@ impl UnifiedRuntimeState {
                     .collect();
 
                 let next_gen = self.generation_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let base = Arc::clone(&self.base_registry.load());
                 let candidate = compute_candidate_composition_with_created(
                     next_gen,
                     new_members,
-                    Arc::clone(&current_snapshot.registry),
+                    base,
                     self.models_env.as_deref(),
                     current_snapshot.models_created_unix,
                 )

@@ -42,15 +42,22 @@ impl std::fmt::Display for CodexLauncherError {
 
 impl std::error::Error for CodexLauncherError {}
 
+#[cfg(windows)]
+type CodexChild = crate::tunnel::windows_tree::OwnedChild;
+#[cfg(not(windows))]
+type CodexChild = Child;
+
 struct OwnedInstance {
     view: CodexInstance,
-    child: Child,
+    child: CodexChild,
+    reservation_released: bool,
 }
 
 pub struct CodexLauncher {
     binary: PathBuf,
     root: PathBuf,
     instances: Mutex<BTreeMap<String, OwnedInstance>>,
+    register_exit_cleanup: bool,
 }
 
 pub fn default_codex_binary() -> PathBuf {
@@ -81,7 +88,7 @@ pub fn default_instance_root() -> Result<PathBuf, String> {
 /// to, and later removed recursively, so a traversal segment would write and
 /// delete outside the launcher root. Ids are launcher-generated, so an
 /// allowlist is the correct strictness.
-fn validate_instance_id(instance_id: &str) -> Result<(), CodexLauncherError> {
+pub(crate) fn validate_instance_id(instance_id: &str) -> Result<(), CodexLauncherError> {
     let is_safe = !instance_id.is_empty()
         && instance_id.len() <= 64
         && instance_id
@@ -102,7 +109,13 @@ impl CodexLauncher {
             binary,
             root,
             instances: Mutex::new(BTreeMap::new()),
+            register_exit_cleanup: false,
         }
+    }
+
+    pub(crate) fn with_global_exit_cleanup(mut self) -> Self {
+        self.register_exit_cleanup = true;
+        self
     }
 
     #[cfg(test)]
@@ -141,6 +154,7 @@ impl CodexLauncher {
             .map_err(|_| CodexLauncherError("Codex launcher state is unavailable".into()))?;
         if let Some(instance) = instances.get_mut(&launched.instance_id) {
             instance.child.wait().map_err(io_error)?;
+            crate::unregister_codex_pid(instance.view.pid);
             instance.view.state = InstanceState::Crashed;
         }
         Ok(launched)
@@ -161,10 +175,10 @@ impl CodexLauncher {
             .instances
             .lock()
             .map_err(|_| CodexLauncherError("Codex launcher state is unavailable".into()))?;
-        if instances
-            .values()
-            .any(|instance| instance.view.account_id == request.account_id)
-        {
+        if instances.values().any(|instance| {
+            instance.view.state == InstanceState::Running
+                && instance.view.account_id == request.account_id
+        }) {
             return Err(CodexLauncherError(format!(
                 "account {} is already bound",
                 request.account_id
@@ -179,22 +193,25 @@ impl CodexLauncher {
         validate_instance_id(&request.instance_id)?;
         let codex_home = self.root.join(&request.instance_id);
         fs::create_dir_all(&codex_home).map_err(io_error)?;
+        let model = serde_json::to_string(&request.model)
+            .map_err(|error| CodexLauncherError(error.to_string()))?;
+        let reasoning_effort = serde_json::to_string(&request.reasoning_effort)
+            .map_err(|error| CodexLauncherError(error.to_string()))?;
+        let account_id = serde_json::to_string(&request.account_id)
+            .map_err(|error| CodexLauncherError(error.to_string()))?;
         fs::write(
             codex_home.join("config.toml"),
-            format!(
-                "model = {:?}\nmodel_reasoning_effort = {:?}\n",
-                request.model, request.reasoning_effort
-            ),
+            format!("model = {model}\nmodel_reasoning_effort = {reasoning_effort}\n"),
         )
         .map_err(io_error)?;
         fs::write(
             codex_home.join("auth.json"),
-            format!("{{\"account_id\":{:?}}}\n", request.account_id),
+            format!("{{\"account_id\":{account_id}}}\n"),
         )
         .map_err(io_error)?;
         let mut command = Command::new(binary);
-        command.arg("app-server");
-        let child = command
+        command
+            .arg("app-server")
             .env("CODEX_HOME", &codex_home)
             .env("MAHOQUOT_CODEX_ACCOUNT", &request.account_id)
             .stdin(Stdio::piped())
@@ -203,13 +220,25 @@ impl CodexLauncher {
             } else {
                 Stdio::null()
             })
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        let child = crate::spawn_with_pdeathsig(command)
+            .map_err(|error| CodexLauncherError(format!("failed to start Codex: {error}")))?;
+        #[cfg(windows)]
+        let child = crate::tunnel::windows_tree::OwnedChild::spawn_labeled(&mut command, "Codex")
+            .map_err(CodexLauncherError)?;
+        #[cfg(all(not(target_os = "linux"), not(windows)))]
+        let child = command
             .spawn()
             .map_err(|error| CodexLauncherError(format!("failed to start Codex: {error}")))?;
+        let pid = child.id();
+        if self.register_exit_cleanup {
+            crate::register_codex_pid(pid);
+        }
         let view = CodexInstance {
             instance_id: request.instance_id.clone(),
             account_id: request.account_id,
-            pid: child.id(),
+            pid,
             codex_home,
             state: InstanceState::Running,
         };
@@ -218,6 +247,7 @@ impl CodexLauncher {
             OwnedInstance {
                 view: view.clone(),
                 child,
+                reservation_released: false,
             },
         );
         Ok(view)
@@ -260,22 +290,44 @@ impl CodexLauncher {
             .map_err(|_| CodexLauncherError("Codex launcher state is unavailable".into()))?;
         for instance in instances.values_mut() {
             if instance.child.try_wait().map_err(io_error)?.is_some() {
+                if self.register_exit_cleanup {
+                    crate::unregister_codex_pid(instance.view.pid);
+                }
                 instance.view.state = InstanceState::Crashed;
             }
         }
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn wait_for_test_exit(&self, id: &str) {
+    pub(crate) fn unreleased_crashed_ids(&self) -> Vec<String> {
         self.instances
             .lock()
-            .unwrap()
-            .get_mut(id)
-            .unwrap()
-            .child
-            .wait()
-            .unwrap();
+            .map(|items| {
+                items
+                    .values()
+                    .filter(|item| {
+                        item.view.state == InstanceState::Crashed && !item.reservation_released
+                    })
+                    .map(|item| item.view.instance_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn mark_reservation_released(&self, id: &str) {
+        if let Ok(mut items) = self.instances.lock() {
+            if let Some(item) = items.get_mut(id) {
+                item.reservation_released = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_test_exit(&self, id: &str) {
+        let mut instances = self.instances.lock().unwrap();
+        let instance = instances.get_mut(id).unwrap();
+        instance.child.wait().unwrap();
+        crate::unregister_codex_pid(instance.view.pid);
     }
 
     pub fn stop(&self, id: &str) -> Result<(), CodexLauncherError> {
@@ -287,6 +339,9 @@ impl CodexLauncher {
         if let Some(ref mut instance) = instance {
             let _ = instance.child.kill();
             let _ = instance.child.wait();
+            if self.register_exit_cleanup {
+                crate::unregister_codex_pid(instance.view.pid);
+            }
             let _ = fs::remove_dir_all(&instance.view.codex_home);
         }
         Ok(())

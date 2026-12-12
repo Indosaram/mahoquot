@@ -1,3 +1,5 @@
+import { clearCachedManagementSecret } from "./api";
+
 /**
  * Gateway lifecycle as the native shell reports it. `gateway_status`,
  * `start_gateway`, and `stop_gateway` only ever answer running or stopped;
@@ -345,29 +347,49 @@ export const readDesktopSecret = (
   kind: SecretKind,
 ): Promise<string | null> => invokeSecret("read_secret", secretArgs(endpoint, profile, kind));
 
-export const writeDesktopSecret = (
+export const writeDesktopSecret = async (
   endpoint: string,
   profile: string,
   kind: SecretKind,
   value: string,
-): Promise<void> => invokeSecret("write_secret", { ...secretArgs(endpoint, profile, kind), value });
+): Promise<void> => {
+  if (kind === "management_key") clearCachedManagementSecret();
+  try {
+    await invokeSecret("write_secret", { ...secretArgs(endpoint, profile, kind), value });
+  } finally {
+    if (kind === "management_key") clearCachedManagementSecret();
+  }
+};
 
-export const deleteDesktopSecret = (
+export const deleteDesktopSecret = async (
   endpoint: string,
   profile: string,
   kind: SecretKind,
-): Promise<void> => invokeSecret("delete_secret", secretArgs(endpoint, profile, kind));
+): Promise<void> => {
+  if (kind === "management_key") clearCachedManagementSecret();
+  try {
+    await invokeSecret("delete_secret", secretArgs(endpoint, profile, kind));
+  } finally {
+    if (kind === "management_key") clearCachedManagementSecret();
+  }
+};
 
-export const migrateLegacyDesktopSecret = (
+export const migrateLegacyDesktopSecret = async (
   endpoint: string,
   profile: string,
   kind: SecretKind,
   legacyValue: string | null,
-): Promise<SecretMigrationOutcome> =>
-  invokeSecret("migrate_legacy_secret", {
-    ...secretArgs(endpoint, profile, kind),
-    legacyValue,
-  });
+): Promise<SecretMigrationOutcome> => {
+  if (kind === "management_key") clearCachedManagementSecret();
+  try {
+    return await invokeSecret("migrate_legacy_secret", {
+      ...secretArgs(endpoint, profile, kind),
+      legacyValue,
+    });
+  } finally {
+    if (kind === "management_key") clearCachedManagementSecret();
+  }
+};
 
 export const publishTotpVaultChanged = async (): Promise<void> => {
   const tauri = (

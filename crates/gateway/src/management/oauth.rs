@@ -1547,7 +1547,9 @@ async fn poll_device_session(
         "disabled": false,
     });
     let auth_dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
-    std::fs::create_dir_all(&auth_dir).map_err(|error| error.to_string())?;
+    tokio::fs::create_dir_all(&auth_dir)
+        .await
+        .map_err(|error| error.to_string())?;
     let filename = format!(
         "generic-{}-{}.json",
         session.provider,
@@ -1970,7 +1972,7 @@ pub(crate) async fn auth_status(
                                 json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
                             );
                         }
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after cursor onboarding: {error}");
                         }
                         update_session_in(&mut SESSIONS.write().unwrap(), session);
@@ -2016,7 +2018,7 @@ pub(crate) async fn auth_status(
                                 json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
                             );
                         }
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after kiro idc onboarding: {error}");
                         }
                         update_session_in(&mut SESSIONS.write().unwrap(), session.clone());
@@ -2060,7 +2062,7 @@ pub(crate) async fn auth_status(
                                 json!({ "status": "error", "error": "OAuth session expired or cancelled" }),
                             );
                         }
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after device onboarding: {error}");
                         }
                         update_session_in(&mut SESSIONS.write().unwrap(), session.clone());
@@ -2175,8 +2177,18 @@ pub fn create_command_code_auth_url(
     (url, state, session)
 }
 
+async fn rescan_pool_async(state: &Arc<AppState>) -> Result<usize, anyhow::Error> {
+    let state = Arc::clone(state);
+    tokio::task::spawn_blocking(move || {
+        let _guard = state.settings.composition_lock();
+        state.rescan_pool()
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("pool rescan task failed: {error}"))?
+}
+
 async fn exchange_command_code_callback(
-    state: &AppState,
+    state: &Arc<AppState>,
     session: &mut OAuthSession,
     api_key: &str,
     _user_name: &str,
@@ -2260,7 +2272,9 @@ async fn exchange_command_code_callback(
     )?;
 
     session.saved_account_email = Some(final_label.to_string());
-    state.rescan_pool().map_err(|error| error.to_string())?;
+    rescan_pool_async(state)
+        .await
+        .map_err(|error| error.to_string())?;
     session.status = SessionStatus::Completed;
     Ok(())
 }
@@ -2392,7 +2406,7 @@ pub async fn oauth_callback(
                 }
                 match exchange_result {
                     Ok(()) => {
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after Codex onboarding: {error}");
                         }
                     }
@@ -2424,7 +2438,7 @@ pub async fn oauth_callback(
 
                 match exchange_res {
                     Ok(_) => {
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after anthropic onboarding: {error}");
                         }
                         for member in &state.pool.load().members {
@@ -2462,7 +2476,7 @@ pub async fn oauth_callback(
                 }
                 match exchange_result {
                     Ok(()) => {
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!(
                                 "pool rescan failed after Google AI Ultra onboarding: {error}"
                             );
@@ -2483,7 +2497,7 @@ pub async fn oauth_callback(
                 }
                 match exchange_result {
                     Ok(()) => {
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after xAI onboarding: {error}");
                         }
                     }
@@ -2501,7 +2515,7 @@ pub async fn oauth_callback(
                 }
                 match exchange_result {
                     Ok(()) => {
-                        if let Err(error) = state.rescan_pool() {
+                        if let Err(error) = rescan_pool_async(&state).await {
                             eprintln!("pool rescan failed after Antigravity onboarding: {error}");
                         }
                         for member in &state.pool.load().members {

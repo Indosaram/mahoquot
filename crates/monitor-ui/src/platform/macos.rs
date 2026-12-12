@@ -3,32 +3,34 @@ use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use crate::notch::{CursorPoint, Rect, Size, VerticalAnchor};
 
 const NS_STATUS_WINDOW_LEVEL: i64 = 25;
-const NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY: i64 = (1 << 0) | (1 << 8);
+const NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY: u64 = (1 << 0) | (1 << 8);
 
 pub fn native_notch_attributes<R: Runtime>(window: &WebviewWindow<R>) -> Option<(i64, bool)> {
-    use objc::{msg_send, sel, sel_impl};
+    use objc::{msg_send, rc::autoreleasepool, sel, sel_impl};
 
     let ns_window = window.ns_window().ok()? as *mut objc::runtime::Object;
-    let level: i64 = unsafe { msg_send![ns_window, level] };
-    let behavior: u64 = unsafe { msg_send![ns_window, collectionBehavior] };
-    Some((
-        level,
-        behavior & NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY as u64
-            == NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY as u64,
-    ))
+    autoreleasepool(|| unsafe {
+        let level: i64 = msg_send![ns_window, level];
+        let behavior: u64 = msg_send![ns_window, collectionBehavior];
+        Some((
+            level,
+            behavior & NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY
+                == NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY,
+        ))
+    })
 }
 
 pub fn foreground_process_id() -> Option<i32> {
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc::{class, msg_send, rc::autoreleasepool, sel, sel_impl};
 
-    let workspace: *mut objc::runtime::Object =
-        unsafe { msg_send![class!(NSWorkspace), sharedWorkspace] };
-    let application: *mut objc::runtime::Object =
-        unsafe { msg_send![workspace, frontmostApplication] };
-    if application.is_null() {
-        return None;
-    }
-    Some(unsafe { msg_send![application, processIdentifier] })
+    autoreleasepool(|| unsafe {
+        let workspace: *mut objc::runtime::Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let application: *mut objc::runtime::Object = msg_send![workspace, frontmostApplication];
+        if application.is_null() {
+            return None;
+        }
+        Some(msg_send![application, processIdentifier])
+    })
 }
 
 #[repr(C)]
@@ -63,11 +65,15 @@ pub fn set_notch_window_frame<R: Runtime>(
     window_label: &'static str,
     size: Size,
 ) -> tauri::Result<()> {
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc::{
+        class, msg_send,
+        runtime::{BOOL, NO},
+        sel, sel_impl,
+    };
 
     let anchor = crate::notch_anchor(app);
-    let is_main: bool = unsafe { msg_send![class!(NSThread), isMainThread] };
-    if !is_main {
+    let is_main: BOOL = unsafe { msg_send![class!(NSThread), isMainThread] };
+    if is_main == NO {
         let app_handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             let Some(window) = app_handle.get_webview_window(window_label) else {
@@ -82,6 +88,7 @@ pub fn set_notch_window_frame<R: Runtime>(
         return Err(tauri::Error::WindowNotFound);
     };
     let ns_window = ns_window as *mut objc::runtime::Object;
+    crate::note_internal_notch_resize(size.width, size.height);
     unsafe {
         let frame: CgRect = msg_send![ns_window, frame];
         let dw = size.width - frame.size.width;
@@ -103,7 +110,7 @@ pub fn set_notch_window_frame<R: Runtime>(
                 height: size.height,
             },
         };
-        let _: () = msg_send![ns_window, setFrame: new_frame display: false];
+        let _: () = msg_send![ns_window, setFrame: new_frame display: NO];
     }
     Ok(())
 }
@@ -118,7 +125,11 @@ pub fn ensure_session_supported(
 }
 
 pub fn apply_menu_bar_level<R: Runtime>(window: &WebviewWindow<R>) {
-    use objc::{msg_send, sel, sel_impl};
+    use objc::{
+        msg_send,
+        runtime::{NO, YES},
+        sel, sel_impl,
+    };
 
     let _ = window.set_focusable(false);
     let _ = window.set_always_on_top(true);
@@ -134,21 +145,23 @@ pub fn apply_menu_bar_level<R: Runtime>(window: &WebviewWindow<R>) {
             ns_window,
             setCollectionBehavior: NS_WINDOW_BEHAVIOR_ALL_SPACES_STATIONARY
         ];
-        let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
-        let _: () = msg_send![ns_window, setAcceptsMouseMovedEvents: true];
+        let _: () = msg_send![ns_window, setHidesOnDeactivate: NO];
+        let _: () = msg_send![ns_window, setAcceptsMouseMovedEvents: YES];
     }
 }
 
 pub fn notch_screen_rect<R: Runtime>(window: &WebviewWindow<R>) -> Option<Rect> {
-    use objc::{msg_send, sel, sel_impl};
+    use objc::{msg_send, rc::autoreleasepool, sel, sel_impl};
 
     let ns_window = window.ns_window().ok()? as *mut objc::runtime::Object;
-    let frame: CgRect = unsafe { msg_send![ns_window, frame] };
-    Some(Rect {
-        x: frame.origin.x,
-        y: frame.origin.y,
-        width: frame.size.width,
-        height: frame.size.height,
+    autoreleasepool(|| unsafe {
+        let frame: CgRect = msg_send![ns_window, frame];
+        Some(Rect {
+            x: frame.origin.x,
+            y: frame.origin.y,
+            width: frame.size.width,
+            height: frame.size.height,
+        })
     })
 }
 
@@ -177,6 +190,7 @@ pub fn apply_dock_icon() {
         }
         let app: *mut objc::runtime::Object = msg_send![class!(NSApplication), sharedApplication];
         let _: () = msg_send![app, setApplicationIconImage: image];
+        let _: () = msg_send![image, release];
     }
 }
 
@@ -189,6 +203,7 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
     let global_pending = state.collapse_pending.clone();
     let global_generation = state.generation.clone();
     let global_last_hit_test_ms = state.last_hit_test_ms.clone();
+    let global_last_cursor = state.last_cursor.clone();
     let global_handler = ConcreteBlock::new(move |_event: *mut objc::runtime::Object| {
         crate::sync_notch_hover(
             &global_handle,
@@ -196,6 +211,7 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
             &global_pending,
             &global_generation,
             &global_last_hit_test_ms,
+            &global_last_cursor,
         );
     })
     .copy();
@@ -205,6 +221,7 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
     let local_pending = state.collapse_pending.clone();
     let local_generation = state.generation.clone();
     let local_last_hit_test_ms = state.last_hit_test_ms.clone();
+    let local_last_cursor = state.last_cursor.clone();
     let local_handler = ConcreteBlock::new(
         move |event: *mut objc::runtime::Object| -> *mut objc::runtime::Object {
             crate::sync_notch_hover(
@@ -213,6 +230,7 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
                 &local_pending,
                 &local_generation,
                 &local_last_hit_test_ms,
+                &local_last_cursor,
             );
             event
         },
@@ -221,6 +239,7 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
 
     let observer_handle = app.clone();
     let observer_handler = ConcreteBlock::new(move |_notification: *mut objc::runtime::Object| {
+        crate::invalidate_display_bounds_cache();
         let handle = observer_handle.clone();
         let target_handle = handle.clone();
         let _ = handle.run_on_main_thread(move || {
@@ -245,20 +264,29 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
     let scroll_handle = app.clone();
     let scroll_expanded = state.expanded.clone();
     let scroll_seq = state.scroll_seq.clone();
+    let scroll_throttle = state.scroll_throttle.clone();
     let scroll_handler = ConcreteBlock::new(move |event: *mut objc::runtime::Object| {
-        crate::forward_notch_scroll(&scroll_handle, &scroll_expanded, &scroll_seq, event);
+        crate::forward_notch_scroll(
+            &scroll_handle,
+            &scroll_expanded,
+            &scroll_seq,
+            &scroll_throttle,
+            event,
+        );
     })
     .copy();
 
     let local_scroll_handle = app.clone();
     let local_scroll_expanded = state.expanded.clone();
     let local_scroll_seq = state.scroll_seq.clone();
+    let local_scroll_throttle = state.scroll_throttle.clone();
     let local_scroll_handler = ConcreteBlock::new(
         move |event: *mut objc::runtime::Object| -> *mut objc::runtime::Object {
             crate::forward_notch_scroll(
                 &local_scroll_handle,
                 &local_scroll_expanded,
                 &local_scroll_seq,
+                &local_scroll_throttle,
                 event,
             );
             event
@@ -321,7 +349,9 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
 pub fn cleanup_notch_hover_watch(app: &AppHandle) {
     use objc::{class, msg_send, sel, sel_impl};
 
-    let monitors = app.state::<NotchHoverMonitors>();
+    let Some(monitors) = app.try_state::<NotchHoverMonitors>() else {
+        return;
+    };
     if let Ok(tokens) = monitors.0.lock() {
         unsafe {
             if !tokens[0].is_null() {

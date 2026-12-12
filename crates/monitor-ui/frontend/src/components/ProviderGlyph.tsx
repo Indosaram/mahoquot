@@ -1,11 +1,19 @@
 import { TerminalSquare } from "lucide-react";
-import kimiDarkLogo from "../assets/provider-logos/kimi-dark.svg";
 
-const logoModules = import.meta.glob<string>("../assets/provider-logos/*.svg", {
-  eager: true,
-  import: "default",
-  query: "?url",
-});
+const logoModules = import.meta.glob<string>(
+  [
+    "../assets/provider-logos/*.svg",
+    "!../assets/provider-logos/google.svg",
+    "!../assets/provider-logos/openai-compatible.svg",
+    "!../assets/provider-logos/lmstudio.svg",
+    "!../assets/provider-logos/synthetic.svg",
+  ],
+  {
+    eager: true,
+    import: "default",
+    query: "?url",
+  },
+);
 
 const logoAssets = Object.freeze(
   Object.fromEntries(
@@ -28,100 +36,104 @@ export const providerLabel = (value: string): string =>
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
 
-export const providerLogos: Readonly<Record<string, string>> = {
-  generic: logo("generic"),
-  openai: logo("openai"),
-  codex: logo("codex"),
-  cursor: logo("cursor"),
-  xai: logo("xai"),
-  "command-code": logo("command-code"),
-  commandcode: logo("command-code"),
-  anthropic: logo("claude"),
-  "anthropic-apikey": logo("claude"),
-  claude: logo("claude"),
-  kimi: logo("kimi"),
-  "kimi-code": logo("kimi"),
-  moonshot: logo("kimi"),
-  kiro: logo("kiro"),
-  nous: logo("nous"),
-  "openai-apikey": logo("openai"),
-  umans: logo("umans"),
-  "opencode-go": logo("opencode-go"),
-  neuralwatt: logo("neuralwatt"),
-  openrouter: logo("openrouter"),
-  "cline-pass": logo("cline"),
-  cline: logo("cline"),
-  orcarouter: logo("orcarouter"),
-  bizrouter: logo("bizrouter"),
-  groq: logo("groq"),
-  google: logo("gemini"),
-  "google-vertex": logo("vertex"),
-  vertex: logo("vertex"),
-  "google-antigravity": logo("antigravity"),
-  antigravity: logo("antigravity"),
-  "azure-openai": logo("azure"),
-  ollama: logo("ollama"),
-  "ollama-cloud": logo("ollama"),
-  vllm: logo("vllm"),
-  "lm-studio": logo("lmstudio"),
-  deepseek: logo("deepseek"),
-  devin: logo("devin"),
-  cerebras: logo("cerebras"),
-  chutes: logo("chutes"),
-  deepinfra: logo("deepinfra"),
-  hyperbolic: logo("hyperbolic"),
-  nscale: logo("nscale"),
-  vultr: logo("vultr"),
-  baseten: logo("baseten"),
-  sambanova: logo("sambanova"),
-  nebius: logo("nebius"),
-  digitalocean: logo("digitalocean"),
-  scaleway: logo("scaleway"),
-  featherless: logo("featherless"),
-  novita: logo("novita"),
-  together: logo("together"),
-  fireworks: logo("fireworks"),
-  firepass: logo("fireworks"),
-  huggingface: logo("huggingface"),
-  nvidia: logo("nvidia"),
-  venice: logo("venice"),
-  zai: logo("zai"),
-  "zhipu-bigmodel": logo("zai"),
-  "zhipu-bigmodel-coding": logo("zai"),
-  nanogpt: logo("nanogpt"),
-  synthetic: logo("synthetic"),
-  siliconflow: logo("siliconflow"),
-  "qwen-cloud": logo("qwen"),
-  qwen: logo("qwen"),
-  "tencent-coding-plan": logo("tencent"),
-  volcengine: logo("volcengine"),
-  "volcengine-coding-plan": logo("volcengine"),
-  "volcengine-agent-plan": logo("volcengine"),
-  qianfan: logo("baidu"),
-  alibaba: logo("alibaba"),
-  "alibaba-token-plan": logo("alibaba"),
-  "alibaba-token-plan-intl": logo("alibaba"),
-  parallel: logo("parallel"),
-  zenmux: logo("zenmux"),
-  litellm: logo("litellm"),
-  mistral: logo("mistral"),
-  minimax: logo("minimax"),
-  "minimax-cn": logo("minimax"),
-  "opencode-zen": logo("opencode"),
-  "opencode-free": logo("opencode"),
-  "vercel-ai-gateway": logo("vercel"),
-  xiaomi: logo("xiaomi"),
-  "xiaomi-mimo": logo("xiaomi"),
-  "mimo-free": logo("xiaomi"),
-  mimo: logo("xiaomi"),
-  kilo: logo("kilo"),
-  "cloudflare-ai-gateway": logo("cloudflare"),
-  "cloudflare-workers-ai": logo("cloudflare"),
-  "github-copilot": logo("github-copilot"),
-  "gitlab-duo": logo("gitlab"),
-  iflow: logo("iflow"),
-  trae: logo("trae"),
+const providerLogoAsset: Readonly<Record<string, string>> = {
+  generic: "generic",
+  openai: "openai",
+  codex: "codex",
+  cursor: "cursor",
+  xai: "xai",
+  "command-code": "command-code",
+  commandcode: "command-code",
+  anthropic: "claude",
+  "anthropic-apikey": "claude",
+  claude: "claude",
+  kimi: "kimi",
+  "kimi-code": "kimi",
+  moonshot: "kimi",
+  kiro: "kiro",
+  nous: "nous",
+  "openai-apikey": "openai",
+  umans: "umans",
+  "opencode-go": "opencode-go",
+  neuralwatt: "neuralwatt",
+  openrouter: "openrouter",
+  "cline-pass": "cline",
+  cline: "cline",
+  orcarouter: "orcarouter",
+  bizrouter: "bizrouter",
+  groq: "groq",
+  google: "gemini",
+  "google-vertex": "vertex",
+  vertex: "vertex",
+  "google-antigravity": "antigravity",
+  antigravity: "antigravity",
+  "azure-openai": "azure",
+  ollama: "ollama",
+  "ollama-cloud": "ollama",
+  vllm: "vllm",
+  "lm-studio": "chutes",
+  deepseek: "deepseek",
+  devin: "devin",
+  cerebras: "cerebras",
+  chutes: "chutes",
+  deepinfra: "deepinfra",
+  hyperbolic: "hyperbolic",
+  nscale: "nscale",
+  vultr: "vultr",
+  baseten: "baseten",
+  sambanova: "sambanova",
+  nebius: "nebius",
+  digitalocean: "digitalocean",
+  scaleway: "scaleway",
+  featherless: "featherless",
+  novita: "novita",
+  together: "together",
+  fireworks: "fireworks",
+  firepass: "fireworks",
+  huggingface: "huggingface",
+  nvidia: "nvidia",
+  venice: "venice",
+  zai: "zai",
+  "zhipu-bigmodel": "zai",
+  "zhipu-bigmodel-coding": "zai",
+  nanogpt: "nanogpt",
+  synthetic: "chutes",
+  siliconflow: "siliconflow",
+  "qwen-cloud": "qwen",
+  qwen: "qwen",
+  "tencent-coding-plan": "tencent",
+  volcengine: "volcengine",
+  "volcengine-coding-plan": "volcengine",
+  "volcengine-agent-plan": "volcengine",
+  qianfan: "baidu",
+  alibaba: "alibaba",
+  "alibaba-token-plan": "alibaba",
+  "alibaba-token-plan-intl": "alibaba",
+  parallel: "parallel",
+  zenmux: "zenmux",
+  litellm: "litellm",
+  mistral: "mistral",
+  minimax: "minimax",
+  "minimax-cn": "minimax",
+  "opencode-zen": "opencode",
+  "opencode-free": "opencode",
+  "vercel-ai-gateway": "vercel",
+  xiaomi: "xiaomi",
+  "xiaomi-mimo": "xiaomi",
+  "mimo-free": "xiaomi",
+  mimo: "xiaomi",
+  kilo: "kilo",
+  "cloudflare-ai-gateway": "cloudflare",
+  "cloudflare-workers-ai": "cloudflare",
+  "github-copilot": "github-copilot",
+  "gitlab-duo": "gitlab",
+  iflow: "iflow",
+  trae: "trae",
 };
+
+export const providerLogos: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(providerLogoAsset).map(([provider, asset]) => [provider, logo(asset)]),
+);
 
 const COLOR_LOGOS: ReadonlySet<string> = new Set([
   "antigravity",
@@ -139,17 +151,23 @@ const COLOR_LOGOS: ReadonlySet<string> = new Set([
 ]);
 
 export const MONOCHROME_LOGOS: ReadonlySet<string> = new Set(
-  Object.keys(providerLogos).filter((provider) => !COLOR_LOGOS.has(provider)),
+  Object.entries(providerLogoAsset)
+    .filter(([, asset]) => !COLOR_LOGOS.has(asset))
+    .map(([provider]) => provider),
 );
 
 export const ProviderGlyph = ({ provider }: { readonly provider: string }) => {
   const normalized = provider.trim().toLowerCase();
+  const asset = providerLogoAsset[normalized] ?? "generic";
   const providerLogo = providerLogos[normalized] ?? providerLogos.generic;
-  if (normalized === "kimi") {
+  if (asset === "kimi") {
     return (
-      <span className="provider-logo provider-logo-themed" data-testid="provider-logo-kimi">
+      <span
+        className="provider-logo provider-logo-themed"
+        data-testid={`provider-logo-${normalized}`}
+      >
         <img src={providerLogos.kimi} alt="" aria-hidden="true" className="provider-logo-light" />
-        <img src={kimiDarkLogo} alt="" aria-hidden="true" className="provider-logo-dark" />
+        <img src={logo("kimi-dark")} alt="" aria-hidden="true" className="provider-logo-dark" />
       </span>
     );
   }

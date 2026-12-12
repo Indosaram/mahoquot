@@ -493,6 +493,7 @@ pub struct Aggregator {
     text: String,
     reasoning: String,
     native_events: Vec<CodexEvent>,
+    keep_native: bool,
     reasoning_signature: Option<String>,
     tools: Vec<ToolAccumulator>,
     usage: Option<Usage>,
@@ -515,6 +516,7 @@ impl Aggregator {
             text: String::new(),
             reasoning: String::new(),
             native_events: Vec::new(),
+            keep_native: true,
             reasoning_signature: None,
             tools: Vec::new(),
             usage: None,
@@ -531,8 +533,15 @@ impl Aggregator {
         self
     }
 
+    pub(crate) fn without_native_events(mut self) -> Self {
+        self.keep_native = false;
+        self
+    }
+
     pub fn push(&mut self, event: CodexEvent) {
-        self.native_events.push(event.clone());
+        if self.keep_native {
+            self.native_events.push(event.clone());
+        }
         match event {
             CodexEvent::Created { response_id } => {
                 if !response_id.is_empty() {
@@ -613,8 +622,11 @@ impl Aggregator {
         let mut parts = Vec::new();
         for event in self.native_events {
             for frame in renderer.render(event) {
+                let Some(json_bytes) = frame.strip_prefix(b"data: ") else {
+                    continue;
+                };
                 let payload: Value =
-                    serde_json::from_slice(&frame[6..]).expect("renderer emits JSON");
+                    serde_json::from_slice(json_bytes).expect("renderer emits JSON");
                 if let Some(error) = payload.pointer("/error/message").and_then(Value::as_str) {
                     return Err(error.to_string());
                 }
@@ -627,7 +639,10 @@ impl Aggregator {
             }
         }
         for frame in renderer.close_unterminated() {
-            let payload: Value = serde_json::from_slice(&frame[6..]).expect("renderer emits JSON");
+            let Some(json_bytes) = frame.strip_prefix(b"data: ") else {
+                continue;
+            };
+            let payload: Value = serde_json::from_slice(json_bytes).expect("renderer emits JSON");
             if let Some(error) = payload.pointer("/error/message").and_then(Value::as_str) {
                 return Err(error.to_string());
             }

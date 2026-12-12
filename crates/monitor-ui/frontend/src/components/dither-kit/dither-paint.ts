@@ -51,6 +51,75 @@ export type PaintOpts = {
  * reads correctly against both light and dark backgrounds. The single source of
  * the dither look across area / line / bar.
  */
+export type PixelBuffer = {
+  readonly width: number;
+  readonly height: number;
+  clear: () => void;
+  blend: (x: number, y: number, r: number, g: number, b: number, alpha: number) => void;
+  flush: (ctx: CanvasRenderingContext2D) => void;
+};
+
+/**
+ * Reusable RGBA cell surface backed by `ImageData` (with a `Uint32Array` view
+ * for fast whole-frame clears). Returns `null` when the canvas context is a
+ * mock stub lacking real `Uint8ClampedArray`-backed `ImageData`.
+ */
+export function createPixelBuffer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): PixelBuffer | null {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    typeof ctx.createImageData !== "function" ||
+    typeof ctx.putImageData !== "function"
+  ) {
+    return null;
+  }
+  const image = ctx.createImageData(width, height);
+  if (
+    !image ||
+    !(image.data instanceof Uint8ClampedArray) ||
+    image.data.length !== width * height * 4
+  ) {
+    return null;
+  }
+  const data = image.data;
+  const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
+  return {
+    width,
+    height,
+    clear() {
+      words.fill(0);
+    },
+    blend(x: number, y: number, r: number, g: number, b: number, alpha: number) {
+      if (x < 0 || x >= width || y < 0 || y >= height || !(alpha > 0)) return;
+      const sa = alpha >= 1 ? 1 : alpha;
+      const idx = (y * width + x) * 4;
+      const dstA = data[idx + 3];
+      if (dstA === 0) {
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = Math.round(sa * 255);
+        return;
+      }
+      const da = dstA / 255;
+      const inv = da * (1 - sa);
+      const outA = sa + inv;
+      if (outA <= 0) return;
+      data[idx] = Math.round((r * sa + data[idx] * inv) / outA);
+      data[idx + 1] = Math.round((g * sa + data[idx + 1] * inv) / outA);
+      data[idx + 2] = Math.round((b * sa + data[idx + 2] * inv) / outA);
+      data[idx + 3] = Math.round(outA * 255);
+    },
+    flush(target: CanvasRenderingContext2D) {
+      target.putImageData(image, 0, 0);
+    },
+  };
+}
+
 export function paintColumn(
   octx: CanvasRenderingContext2D,
   x: number,
@@ -58,18 +127,27 @@ export function paintColumn(
   floor: number,
   seed: Seed,
   { variant, intensity, dim, stacked, sparse = 0 }: PaintOpts,
+  buffer?: PixelBuffer | null,
 ) {
   const t = Math.round(top);
   const f = Math.round(floor);
   const depth = f - t;
+  const [rawR, rawG, rawB] = seed.fill;
+  const r = Math.round(rawR);
+  const g = Math.round(rawG);
+  const b = Math.round(rawB);
+  const borderAlpha = clamp01(BORDER_ALPHA * dim);
   if (depth <= 0) {
-    octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * dim);
-    octx.fillRect(x, t, 1, 1);
+    if (buffer) {
+      buffer.blend(x, t, r, g, b, borderAlpha);
+    } else {
+      octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * dim);
+      octx.fillRect(x, t, 1, 1);
+    }
     return;
   }
   const bias = (variant === "dotted" ? 0.12 : 0) + (stacked ? 0.2 : 0) - sparse;
-  const [r, g, b] = seed.fill;
-  const color = `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},`;
+  const color = buffer ? "" : `rgba(${r},${g},${b},`;
   for (let y = t; y < f; y++) {
     // Inverted falloff: 0 at the top line, 1 at the floor — dense at the
     // bottom, thinning as it rises toward the outline.
@@ -84,17 +162,28 @@ export function paintColumn(
     // Density → alpha (see the colour-vs-opacity note above).
     const k = (0.3 + density * 0.7) * (1 + 0.22 * intensity);
     const alpha = clamp01((lit ? k : k * OFF_TIER) * dim);
-    octx.fillStyle = `${color}${alpha})`;
-    octx.fillRect(x, y, 1, 1);
+    if (buffer) {
+      buffer.blend(x, y, r, g, b, alpha);
+    } else {
+      octx.fillStyle = `${color}${alpha})`;
+      octx.fillRect(x, y, 1, 1);
+    }
   }
   // Top border outline — the shape's edge now that the fill fades out here.
   // Kept just under full opacity, with a faint feather row beneath, so it reads
   // as a soft edge rather than a hard line floating over the fade.
-  octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * dim);
-  octx.fillRect(x, t, 1, 1);
-  if (depth > 1) {
-    octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * 0.5 * dim);
-    octx.fillRect(x, t + 1, 1, 1);
+  if (buffer) {
+    buffer.blend(x, t, r, g, b, borderAlpha);
+    if (depth > 1) {
+      buffer.blend(x, t + 1, r, g, b, clamp01(BORDER_ALPHA * 0.5 * dim));
+    }
+  } else {
+    octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * dim);
+    octx.fillRect(x, t, 1, 1);
+    if (depth > 1) {
+      octx.fillStyle = rgb(seed.fill, 1, BORDER_ALPHA * 0.5 * dim);
+      octx.fillRect(x, t + 1, 1, 1);
+    }
   }
 }
 

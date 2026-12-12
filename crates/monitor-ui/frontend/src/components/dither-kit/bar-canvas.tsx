@@ -6,6 +6,7 @@ import {
   backingSize,
   bloomLayerStyle,
   clamp01,
+  createPixelBuffer,
   easeOutCubic,
   paintColumn,
   prefersReducedMotion,
@@ -78,6 +79,8 @@ export function BarCanvas() {
     canvas.width = cols;
     canvas.height = rows;
 
+    const buffer = createPixelBuffer(c, cols, rows);
+
     const bloomCanvas = bloomRef.current;
     const bloomCtx = bloomCanvas?.getContext("2d") ?? null;
     if (bloomCanvas) {
@@ -99,7 +102,8 @@ export function BarCanvas() {
 
     const paint = (prog: number) => {
       const s = state.current;
-      c.clearRect(0, 0, cols, rows);
+      if (buffer) buffer.clear();
+      else c.clearRect(0, 0, cols, rows);
       const stacked = s.stackType === "stacked" || s.stackType === "percent";
       const keys = s.configKeys;
       keys.forEach((key, si) => {
@@ -124,15 +128,24 @@ export function BarCanvas() {
           const c0 = Math.round(slot.x * fx);
           const c1 = Math.round((slot.x + slot.width) * fx);
           for (let x = c0; x < c1; x++) {
-            paintColumn(c, x, top, bottom, seed, {
-              variant,
-              intensity: intensity + (active ? 0.4 : 0),
-              dim: selDim * hoverDim,
-              stacked,
-            });
+            paintColumn(
+              c,
+              x,
+              top,
+              bottom,
+              seed,
+              {
+                variant,
+                intensity: intensity + (active ? 0.4 : 0),
+                dim: selDim * hoverDim,
+                stacked,
+              },
+              buffer,
+            );
           }
         }
       });
+      if (buffer) buffer.flush(c);
     };
 
     let raf = 0;
@@ -141,6 +154,7 @@ export function BarCanvas() {
     let lastRevision = state.current.revision;
     let intensity = 0;
     let needsFill = true;
+    let bloomWasActive = false;
     let lastPaintSig = "";
     let lastSelected: string | null | undefined = Symbol() as never;
     let lastHover: number | null | undefined = Symbol() as never;
@@ -198,15 +212,22 @@ export function BarCanvas() {
         needsFill = true;
       }
 
+      const bloomActive = s.bloom !== "off" && (!s.bloomOnHover || s.isMouseInChart || s.hovered);
       const keepAlive = prog < 1 || Math.abs(intensity - itTarget) > 0.001;
       if (needsFill) {
         paint(prog);
-        if (bloomCtx) {
+      }
+      if (bloomCtx && (needsFill || bloomActive !== bloomWasActive)) {
+        if (bloomActive) {
           bloomCtx.clearRect(0, 0, cols, rows);
           bloomCtx.drawImage(canvas, 0, 0);
+          bloomWasActive = true;
+        } else if (bloomWasActive) {
+          bloomCtx.clearRect(0, 0, cols, rows);
+          bloomWasActive = false;
         }
-        needsFill = false;
       }
+      needsFill = false;
       if (keepAlive) requestDraw();
     };
 

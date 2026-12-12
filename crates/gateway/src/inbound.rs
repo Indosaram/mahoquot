@@ -101,7 +101,9 @@ impl ApiKeys {
     }
 
     pub fn accepts(&self, presented: &str) -> bool {
-        self.overrides.iter().any(|key| key == presented)
+        self.overrides
+            .iter()
+            .fold(false, |acc, key| acc | constant_time_eq(key, presented))
             || self
                 .settings
                 .as_ref()
@@ -110,7 +112,7 @@ impl ApiKeys {
                         .current()
                         .api_keys
                         .iter()
-                        .any(|key| key == presented)
+                        .fold(false, |acc, key| acc | constant_time_eq(key, presented))
                 })
                 .unwrap_or(false)
     }
@@ -141,18 +143,28 @@ impl ApiKeys {
                 let identifier = crate::request_history::stable_key_identifier(presented);
                 if let Some(key) = scoped_keys
                     .iter()
-                    .find(|key| key.key_identifier == identifier && key.is_usable_at(now_ms))
+                    .find(|key| key.key_identifier == identifier)
                 {
-                    return Some(AuthIdentity::Scoped(Arc::new(key.clone())));
+                    return key
+                        .is_usable_at(now_ms)
+                        .then(|| AuthIdentity::Scoped(Arc::new(key.clone())));
+                }
+                if scoped_keys
+                    .iter()
+                    .any(|key| key.id == presented || key.key_identifier == presented)
+                {
+                    return None;
                 }
             }
             return Some(AuthIdentity::Master);
         }
 
         let presented = presented?;
-        if self.overrides.iter().any(|accepted| accepted == presented)
-            || live_keys.iter().any(|accepted| accepted == presented)
-        {
+        if self.overrides.iter().fold(false, |acc, accepted| {
+            acc | constant_time_eq(accepted, presented)
+        }) || live_keys.iter().fold(false, |acc, accepted| {
+            acc | constant_time_eq(accepted, presented)
+        }) {
             return Some(AuthIdentity::Master);
         }
 
@@ -170,6 +182,19 @@ impl ApiKeys {
             .find(|key| key.key_identifier == identifier && key.is_usable_at(now_ms))
             .map(|key| AuthIdentity::Scoped(Arc::new(key.clone())))
     }
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let lhs = a.get(i).copied().unwrap_or(0);
+        let rhs = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(lhs ^ rhs);
+    }
+    diff == 0
 }
 
 /// Nesting rewrites the inner request URI, so under `/v0/management` this

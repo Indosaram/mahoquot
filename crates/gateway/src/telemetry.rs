@@ -54,6 +54,8 @@ struct TelemetryDocument {
 pub struct TelemetryStore {
     path: PathBuf,
     buckets: Mutex<Vec<TelemetryBucket>>,
+    flush_lock: Mutex<()>,
+    dirty: std::sync::atomic::AtomicBool,
     flush_requested: tokio::sync::Notify,
     #[cfg(test)]
     flush_started: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
@@ -107,6 +109,8 @@ impl TelemetryStore {
         Self {
             path,
             buckets: Mutex::new(buckets),
+            flush_lock: Mutex::new(()),
+            dirty: std::sync::atomic::AtomicBool::new(false),
             flush_requested: tokio::sync::Notify::new(),
             #[cfg(test)]
             flush_started: Mutex::new(None),
@@ -184,6 +188,7 @@ impl TelemetryStore {
         }
         let earliest = minute_unix - RETENTION_MINUTES * 60;
         buckets.retain(|item| item.minute_unix >= earliest);
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
         self.flush_requested.notify_one();
     }
 
@@ -221,19 +226,67 @@ impl TelemetryStore {
     }
 
     pub fn remove_history_groups(&self, groups: &[crate::request_history::HistoryGroup]) -> usize {
-        let mut buckets = self
-            .buckets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let before = buckets.len();
-        for group in groups {
+        self.remove_bucket_deltas(groups.iter().filter_map(|group| {
             let (Some(bucket_start_ms), Some(provider), Some(account)) = (
                 group.key.bucket_start_ms,
                 group.key.provider.as_deref(),
                 group.key.account.as_deref(),
             ) else {
-                continue;
+                return None;
             };
+            Some((
+                bucket_start_ms,
+                provider,
+                account,
+                group.totals.requests,
+                group.totals.successful_requests,
+                group.totals.failed_requests,
+                group.totals.input_tokens,
+                group.totals.output_tokens,
+            ))
+        }))
+    }
+
+    pub fn remove_telemetry_groups(
+        &self,
+        groups: &[crate::request_history::TelemetryRemovalGroup],
+    ) -> usize {
+        self.remove_bucket_deltas(groups.iter().map(|group| {
+            (
+                group.bucket_start_ms,
+                group.provider.as_str(),
+                group.account.as_str(),
+                group.requests,
+                group.successful_requests,
+                group.failed_requests,
+                group.input_tokens,
+                group.output_tokens,
+            )
+        }))
+    }
+
+    fn remove_bucket_deltas<'a>(
+        &self,
+        groups: impl Iterator<Item = (i64, &'a str, &'a str, u64, u64, u64, u64, u64)>,
+    ) -> usize {
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = buckets.len();
+        let mut any_group = false;
+        for (
+            bucket_start_ms,
+            provider,
+            account,
+            requests,
+            successful_requests,
+            failed_requests,
+            input_tokens,
+            output_tokens,
+        ) in groups
+        {
+            any_group = true;
             let minute_unix = bucket_start_ms.div_euclid(1_000);
             let Some(bucket) = buckets
                 .iter_mut()
@@ -241,49 +294,39 @@ impl TelemetryStore {
             else {
                 continue;
             };
-            let totals = &group.totals;
-            bucket.requests = bucket.requests.saturating_sub(totals.requests);
-            bucket.successes = bucket.successes.saturating_sub(totals.successful_requests);
-            bucket.failures = bucket.failures.saturating_sub(totals.failed_requests);
-            bucket.input_tokens = bucket.input_tokens.saturating_sub(totals.input_tokens);
-            bucket.output_tokens = bucket.output_tokens.saturating_sub(totals.output_tokens);
+            bucket.requests = bucket.requests.saturating_sub(requests);
+            bucket.successes = bucket.successes.saturating_sub(successful_requests);
+            bucket.failures = bucket.failures.saturating_sub(failed_requests);
+            bucket.input_tokens = bucket.input_tokens.saturating_sub(input_tokens);
+            bucket.output_tokens = bucket.output_tokens.saturating_sub(output_tokens);
             if let Some(provider_bucket) = bucket
                 .providers
                 .iter_mut()
                 .find(|item| item.provider == provider)
             {
-                provider_bucket.requests = provider_bucket.requests.saturating_sub(totals.requests);
+                provider_bucket.requests = provider_bucket.requests.saturating_sub(requests);
                 provider_bucket.successes = provider_bucket
                     .successes
-                    .saturating_sub(totals.successful_requests);
-                provider_bucket.failures = provider_bucket
-                    .failures
-                    .saturating_sub(totals.failed_requests);
-                provider_bucket.input_tokens = provider_bucket
-                    .input_tokens
-                    .saturating_sub(totals.input_tokens);
-                provider_bucket.output_tokens = provider_bucket
-                    .output_tokens
-                    .saturating_sub(totals.output_tokens);
+                    .saturating_sub(successful_requests);
+                provider_bucket.failures = provider_bucket.failures.saturating_sub(failed_requests);
+                provider_bucket.input_tokens =
+                    provider_bucket.input_tokens.saturating_sub(input_tokens);
+                provider_bucket.output_tokens =
+                    provider_bucket.output_tokens.saturating_sub(output_tokens);
             }
             if let Some(account_bucket) = bucket
                 .accounts
                 .iter_mut()
                 .find(|item| item.account == account)
             {
-                account_bucket.requests = account_bucket.requests.saturating_sub(totals.requests);
-                account_bucket.successes = account_bucket
-                    .successes
-                    .saturating_sub(totals.successful_requests);
-                account_bucket.failures = account_bucket
-                    .failures
-                    .saturating_sub(totals.failed_requests);
-                account_bucket.input_tokens = account_bucket
-                    .input_tokens
-                    .saturating_sub(totals.input_tokens);
-                account_bucket.output_tokens = account_bucket
-                    .output_tokens
-                    .saturating_sub(totals.output_tokens);
+                account_bucket.requests = account_bucket.requests.saturating_sub(requests);
+                account_bucket.successes =
+                    account_bucket.successes.saturating_sub(successful_requests);
+                account_bucket.failures = account_bucket.failures.saturating_sub(failed_requests);
+                account_bucket.input_tokens =
+                    account_bucket.input_tokens.saturating_sub(input_tokens);
+                account_bucket.output_tokens =
+                    account_bucket.output_tokens.saturating_sub(output_tokens);
             }
         }
         for bucket in buckets.iter_mut() {
@@ -311,7 +354,8 @@ impl TelemetryStore {
                 || !bucket.providers.is_empty()
                 || !bucket.accounts.is_empty()
         });
-        if !groups.is_empty() {
+        if any_group {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
             self.flush_requested.notify_one();
         }
         before.saturating_sub(buckets.len())
@@ -371,6 +415,7 @@ impl TelemetryStore {
         };
         account_bucket.input_tokens = account_bucket.input_tokens.saturating_add(input_tokens);
         account_bucket.output_tokens = account_bucket.output_tokens.saturating_add(output_tokens);
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
         self.flush_requested.notify_one();
     }
 
@@ -390,19 +435,75 @@ impl TelemetryStore {
     }
 
     pub fn flush(&self) -> std::io::Result<()> {
-        let document = TelemetryDocument {
-            buckets: self.snapshot(),
-        };
-        let rendered = serde_json::to_vec(&document)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        const MAX_TEMP_ATTEMPTS: usize = 32;
+
+        let _flush_guard = self
+            .flush_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
         }
-        let temporary = self
-            .path
-            .with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&temporary, rendered)?;
-        std::fs::rename(temporary, &self.path)
+        let result = (|| -> std::io::Result<()> {
+            let document = TelemetryDocument {
+                buckets: self.snapshot(),
+            };
+            let rendered = serde_json::to_vec(&document)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            if let Some(parent) = self.path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            let mut opened = None;
+            let mut last_err = None;
+            for _ in 0..MAX_TEMP_ATTEMPTS {
+                let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let temporary = self
+                    .path
+                    .with_extension(format!("tmp-{}-{seq}", std::process::id()));
+                match options.open(&temporary) {
+                    Ok(file) => {
+                        opened = Some((temporary, file));
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        last_err = Some(err);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            let (temporary, mut file) = match opened {
+                Some(pair) => pair,
+                None => {
+                    return Err(last_err.unwrap_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "exhausted temp file attempts",
+                        )
+                    }));
+                }
+            };
+            let write_result = (|| -> std::io::Result<()> {
+                file.write_all(&rendered)?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&temporary, &self.path)
+            })();
+            if write_result.is_err() {
+                let _ = std::fs::remove_file(&temporary);
+            }
+            write_result
+        })();
+        if result.is_err() {
+            self.dirty.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub fn spawn_flush_worker(
@@ -417,24 +518,50 @@ impl TelemetryStore {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let mut stopping = false;
+                let mut should_flush = true;
                 tokio::select! {
-                    _ = ticker.tick() => {}
-                    _ = store.flush_requested.notified() => {}
+                    _ = ticker.tick() => {
+                        should_flush = store.dirty.load(std::sync::atomic::Ordering::Acquire);
+                    }
+                    _ = store.flush_requested.notified() => {
+                        if store.dirty.load(std::sync::atomic::Ordering::Acquire) {
+                            let debounce = interval.min(std::time::Duration::from_millis(500));
+                            tokio::select! {
+                                _ = tokio::time::sleep(debounce) => {}
+                                _ = stop_signal.notified() => { stopping = true; }
+                            }
+                            should_flush = stopping
+                                || store.dirty.load(std::sync::atomic::Ordering::Acquire);
+                        } else {
+                            should_flush = false;
+                        }
+                    }
                     _ = stop_signal.notified() => { stopping = true; }
                 }
-                let flush_store = std::sync::Arc::clone(&store);
-                #[cfg(test)]
-                if let Some(started) = store
-                    .flush_started
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone()
-                {
-                    started.notify_one();
-                }
-                let result = tokio::task::spawn_blocking(move || flush_store.flush()).await;
-                if let Ok(Err(error)) = result {
-                    tracing::warn!(%error, "failed to flush telemetry history");
+                if should_flush {
+                    let flush_store = std::sync::Arc::clone(&store);
+                    #[cfg(test)]
+                    if let Some(started) = store
+                        .flush_started
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clone()
+                    {
+                        started.notify_one();
+                    }
+                    let result = tokio::task::spawn_blocking(move || flush_store.flush()).await;
+                    match result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "failed to flush telemetry history");
+                        }
+                        Err(error) => {
+                            store
+                                .dirty
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            tracing::warn!(%error, "telemetry flush task failed");
+                        }
+                    }
                 }
                 if stopping {
                     break;

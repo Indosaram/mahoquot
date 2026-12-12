@@ -460,19 +460,28 @@ export function SettingsSurface({
       }
       if (current) setActiveSection(current.id);
     };
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        sync();
+      });
+    };
     sync();
-    scroller?.addEventListener("scroll", sync, { passive: true });
-    window.addEventListener("scroll", sync, { passive: true });
-    window.addEventListener("resize", sync, { passive: true });
+    scroller?.addEventListener("scroll", scheduleSync, { passive: true });
+    window.addEventListener("scroll", scheduleSync, { passive: true });
+    window.addEventListener("resize", scheduleSync, { passive: true });
     const observer =
       typeof IntersectionObserver !== "undefined"
-        ? new IntersectionObserver(sync, { threshold: [0, 0.01, 0.25, 0.5, 0.75, 1] })
+        ? new IntersectionObserver(scheduleSync, { threshold: [0, 0.01, 0.25, 0.5, 0.75, 1] })
         : null;
     for (const section of sections) observer?.observe(section);
     return () => {
-      scroller?.removeEventListener("scroll", sync);
-      window.removeEventListener("scroll", sync);
-      window.removeEventListener("resize", sync);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      scroller?.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
       observer?.disconnect();
     };
   }, [jumpSignature]);
@@ -522,8 +531,10 @@ export function SettingsSurface({
     const scroller = bodyRef.current?.closest("main");
     if (!scroller) return;
     const saved = rememberedScrollTop;
+    let restoreRaf = 0;
     if (saved !== null) {
-      requestAnimationFrame(() => {
+      restoreRaf = window.requestAnimationFrame(() => {
+        restoreRaf = 0;
         scroller.scrollTop = saved;
       });
     }
@@ -532,6 +543,7 @@ export function SettingsSurface({
     };
     scroller.addEventListener("scroll", save, { passive: true });
     return () => {
+      if (restoreRaf !== 0) window.cancelAnimationFrame(restoreRaf);
       // No save() here: React removes these nodes before this cleanup runs, so
       // the scroller has already collapsed to 0 and would overwrite the real
       // position the scroll listener captured.

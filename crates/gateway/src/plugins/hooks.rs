@@ -180,6 +180,38 @@ pub struct WebSocketResponseEvent {
     pub metadata: HashMap<String, serde_json::Value>,
 }
 
+#[derive(Serialize)]
+struct RequestTransformPayload<'a> {
+    #[serde(rename = "FromFormat")]
+    from_format: &'a str,
+    #[serde(rename = "ToFormat")]
+    to_format: &'a str,
+    #[serde(rename = "Model")]
+    model: &'a str,
+    #[serde(rename = "Stream")]
+    stream: bool,
+    #[serde(rename = "Body")]
+    body: &'a [u8],
+}
+
+#[derive(Serialize)]
+struct ResponseTransformPayload<'a> {
+    #[serde(rename = "FromFormat")]
+    from_format: &'a str,
+    #[serde(rename = "ToFormat")]
+    to_format: &'a str,
+    #[serde(rename = "Model")]
+    model: &'a str,
+    #[serde(rename = "Stream")]
+    stream: bool,
+    #[serde(rename = "OriginalRequest")]
+    original_request: &'a [u8],
+    #[serde(rename = "TranslatedRequest")]
+    translated_request: &'a [u8],
+    #[serde(rename = "Body")]
+    body: &'a [u8],
+}
+
 pub struct PluginHookRegistry {
     host: Arc<PluginHost>,
 }
@@ -189,10 +221,21 @@ impl PluginHookRegistry {
         Self { host }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.host.is_empty()
+    }
+
     pub fn intercept_request_before_auth(
         &self,
         mut req: RequestInterceptRequest,
     ) -> RequestInterceptResponse {
+        if self.is_empty() {
+            return RequestInterceptResponse {
+                headers: req.headers,
+                body: req.body,
+                ..Default::default()
+            };
+        }
         let mut final_resp = RequestInterceptResponse {
             headers: req.headers.clone(),
             body: req.body.clone(),
@@ -237,6 +280,13 @@ impl PluginHookRegistry {
         &self,
         mut req: RequestInterceptRequest,
     ) -> RequestInterceptResponse {
+        if self.is_empty() {
+            return RequestInterceptResponse {
+                headers: req.headers,
+                body: req.body,
+                ..Default::default()
+            };
+        }
         let mut final_resp = RequestInterceptResponse {
             headers: req.headers.clone(),
             body: req.body.clone(),
@@ -285,19 +335,22 @@ impl PluginHookRegistry {
         body: &[u8],
         stream: bool,
     ) -> Vec<u8> {
+        if self.is_empty() {
+            return body.to_vec();
+        }
         let mut current = body.to_vec();
         let plugins = self.host.list_plugins();
         for p in plugins {
             if !has_capability(&p, "request_normalizer") {
                 continue;
             }
-            let payload = json!({
-                "FromFormat": from,
-                "ToFormat": to,
-                "Model": model,
-                "Stream": stream,
-                "Body": current,
-            });
+            let payload = RequestTransformPayload {
+                from_format: from,
+                to_format: to,
+                model,
+                stream,
+                body: &current,
+            };
             if let Ok(bytes) = p.client.call(
                 METHOD_REQUEST_NORMALIZE,
                 &serde_json::to_vec(&payload).unwrap_or_default(),
@@ -326,6 +379,9 @@ impl PluginHookRegistry {
         body: &[u8],
         stream: bool,
     ) -> (Vec<u8>, bool) {
+        if self.is_empty() {
+            return (body.to_vec(), false);
+        }
         let plugins = self.host.list_plugins();
         let mut payload_bytes = None;
         for p in plugins {
@@ -333,13 +389,13 @@ impl PluginHookRegistry {
                 continue;
             }
             let payload_bytes = payload_bytes.get_or_insert_with(|| {
-                let payload = json!({
-                    "FromFormat": from,
-                    "ToFormat": to,
-                    "Model": model,
-                    "Stream": stream,
-                    "Body": body,
-                });
+                let payload = RequestTransformPayload {
+                    from_format: from,
+                    to_format: to,
+                    model,
+                    stream,
+                    body,
+                };
                 serde_json::to_vec(&payload).unwrap_or_default()
             });
             if let Ok(bytes) = p.client.call(METHOD_REQUEST_TRANSLATE, payload_bytes) {
@@ -370,21 +426,24 @@ impl PluginHookRegistry {
         body: &[u8],
         stream: bool,
     ) -> Vec<u8> {
+        if self.is_empty() {
+            return body.to_vec();
+        }
         let mut current = body.to_vec();
         let plugins = self.host.list_plugins();
         for p in plugins {
             if !has_capability(&p, "response_before_translator") {
                 continue;
             }
-            let payload = json!({
-                "FromFormat": from,
-                "ToFormat": to,
-                "Model": model,
-                "Stream": stream,
-                "OriginalRequest": original_req,
-                "TranslatedRequest": request_raw,
-                "Body": current,
-            });
+            let payload = ResponseTransformPayload {
+                from_format: from,
+                to_format: to,
+                model,
+                stream,
+                original_request: original_req,
+                translated_request: request_raw,
+                body: &current,
+            };
             if let Ok(bytes) = p.client.call(
                 METHOD_RESPONSE_NORMALIZE_BEFORE,
                 &serde_json::to_vec(&payload).unwrap_or_default(),
@@ -416,6 +475,9 @@ impl PluginHookRegistry {
         body: &[u8],
         stream: bool,
     ) -> (Vec<u8>, bool) {
+        if self.is_empty() {
+            return (body.to_vec(), false);
+        }
         let plugins = self.host.list_plugins();
         let mut payload_bytes = None;
         for p in plugins {
@@ -423,15 +485,15 @@ impl PluginHookRegistry {
                 continue;
             }
             let payload_bytes = payload_bytes.get_or_insert_with(|| {
-                let payload = json!({
-                    "FromFormat": from,
-                    "ToFormat": to,
-                    "Model": model,
-                    "Stream": stream,
-                    "OriginalRequest": original_req,
-                    "TranslatedRequest": request_raw,
-                    "Body": body,
-                });
+                let payload = ResponseTransformPayload {
+                    from_format: from,
+                    to_format: to,
+                    model,
+                    stream,
+                    original_request: original_req,
+                    translated_request: request_raw,
+                    body,
+                };
                 serde_json::to_vec(&payload).unwrap_or_default()
             });
             if let Ok(bytes) = p.client.call(METHOD_RESPONSE_TRANSLATE, payload_bytes) {
@@ -462,21 +524,24 @@ impl PluginHookRegistry {
         body: &[u8],
         stream: bool,
     ) -> Vec<u8> {
+        if self.is_empty() {
+            return body.to_vec();
+        }
         let mut current = body.to_vec();
         let plugins = self.host.list_plugins();
         for p in plugins {
             if !has_capability(&p, "response_after_translator") {
                 continue;
             }
-            let payload = json!({
-                "FromFormat": from,
-                "ToFormat": to,
-                "Model": model,
-                "Stream": stream,
-                "OriginalRequest": original_req,
-                "TranslatedRequest": request_raw,
-                "Body": current,
-            });
+            let payload = ResponseTransformPayload {
+                from_format: from,
+                to_format: to,
+                model,
+                stream,
+                original_request: original_req,
+                translated_request: request_raw,
+                body: &current,
+            };
             if let Ok(bytes) = p.client.call(
                 METHOD_RESPONSE_NORMALIZE_AFTER,
                 &serde_json::to_vec(&payload).unwrap_or_default(),
@@ -498,6 +563,13 @@ impl PluginHookRegistry {
     }
 
     pub fn intercept_response(&self, req: ResponseInterceptRequest) -> ResponseInterceptResponse {
+        if self.is_empty() {
+            return ResponseInterceptResponse {
+                headers: req.response_headers,
+                body: req.body,
+                ..Default::default()
+            };
+        }
         let mut final_resp = ResponseInterceptResponse {
             headers: req.response_headers.clone(),
             body: req.body.clone(),
@@ -541,6 +613,13 @@ impl PluginHookRegistry {
         &self,
         req: StreamChunkInterceptRequest,
     ) -> StreamChunkInterceptResponse {
+        if self.is_empty() {
+            return StreamChunkInterceptResponse {
+                headers: req.response_headers,
+                body: req.body,
+                ..Default::default()
+            };
+        }
         let plugins = self.host.list_plugins();
         self.intercept_stream_chunk_for_plugins(req, plugins)
     }
@@ -550,6 +629,13 @@ impl PluginHookRegistry {
         req: StreamChunkInterceptRequest,
         plugins: Vec<std::sync::Arc<LoadedPlugin>>,
     ) -> StreamChunkInterceptResponse {
+        if plugins.is_empty() {
+            return StreamChunkInterceptResponse {
+                headers: req.response_headers,
+                body: req.body,
+                ..Default::default()
+            };
+        }
         let mut final_resp = StreamChunkInterceptResponse {
             headers: req.response_headers.clone(),
             body: req.body.clone(),

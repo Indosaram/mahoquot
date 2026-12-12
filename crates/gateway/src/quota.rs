@@ -565,6 +565,7 @@ async fn refresh_json_usage(
         request = request.header(name, value);
     }
     let response = request
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|error| QuotaError::Upstream(error.to_string()))?;
@@ -572,6 +573,9 @@ async fn refresh_json_usage(
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         let body = response.text().await.unwrap_or_default();
         return Err(rejected_usage_error(status, &body));
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(QuotaError::RateLimited);
     }
     if !status.is_success() {
         return Err(QuotaError::Upstream(format!(
@@ -680,16 +684,21 @@ async fn try_claude_usage(state: &AppState, member: &Arc<AccountMember>) -> Resu
                 QuotaError::Upstream("usage payload had no cumulative counters".into())
             })?;
             let now = now_unix();
-            let samples = state.usage_samples.push(
-                &member.id,
-                crate::usage::UsageSample {
-                    unix: now,
-                    requests: totals.requests,
-                    tokens: totals.tokens,
-                    cost_usd: totals.total_cost_usd,
-                },
-            );
-            let mut usage = crate::usage::parse_relay_account_usage(&payload, totals, samples, now);
+            let usage_samples = state.usage_samples.clone();
+            let member_id = member.id.clone();
+            let sample = crate::usage::UsageSample {
+                unix: now,
+                requests: totals.requests,
+                tokens: totals.tokens,
+                cost_usd: totals.total_cost_usd,
+            };
+            let windows = tokio::task::spawn_blocking(move || {
+                usage_samples.push_and_deltas(&member_id, sample)
+            })
+            .await
+            .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+            let mut usage =
+                crate::usage::parse_relay_account_usage_with_deltas(&payload, totals, windows, now);
             // Without these, `set_usage` inherits the previous failure's status
             // and error text, so one transient send error stays on screen forever.
             usage.refreshed_at_unix = Some(now);
@@ -852,6 +861,9 @@ async fn try_antigravity_quota(
             tracing::debug!(%status, detail = %snippet(detail, 240), "antigravity quota rejected");
             return Err(QuotaError::Unauthorized);
         }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(QuotaError::RateLimited);
+        }
         return Err(QuotaError::Upstream(format!(
             "quota http {status}: {}",
             snippet(detail, 160)
@@ -863,125 +875,127 @@ async fn try_antigravity_quota(
         .map_err(|e| QuotaError::Upstream(e.to_string()))?;
     let mut usage = crate::usage::parse_antigravity_quota_summary(&body, now_unix());
 
-    // Fetch plan tier from loadCodeAssist using the same token
+    // Fetch plan tier (loadCodeAssist) and dynamic model discovery
+    // (fetchAvailableModels) concurrently once retrieveUserQuotaSummary
+    // has validated the token.
     let load_base = override_base.unwrap_or(mahoquot_providers::ANTIGRAVITY_LOAD_BASE);
     let load_url = format!(
         "{}/v1internal:loadCodeAssist",
         load_base.trim_end_matches('/')
     );
-    if let Ok(load_resp) = client
-        .post(&load_url)
-        .header("Authorization", format!("Bearer {token}"))
-        .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
-        .header("Content-Type", "application/json")
-        .json(&serde_json::json!({}))
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-    {
-        if load_resp.status().is_success() {
-            if let Ok(load_data) = load_resp.json::<serde_json::Value>().await {
-                let paid = load_data.get("paidTier");
-                let tid = paid
-                    .and_then(|p| p.get("id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let tname = paid
-                    .and_then(|p| p.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if tid.contains("ultra") || tname.to_lowercase().contains("ultra") {
-                    usage.plan_type = Some("Ultra".to_string());
-                } else if tid.contains("pro") || tname.to_lowercase().contains("pro") {
-                    usage.plan_type = Some("Pro".to_string());
-                } else if !tname.is_empty() {
-                    usage.plan_type = Some(tname.to_string());
-                } else {
-                    let curr = load_data.get("currentTier");
-                    let cid = curr
-                        .and_then(|c| c.get("id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_lowercase();
-                    let cname = curr
-                        .and_then(|c| c.get("name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if cid.contains("ultra") || cname.to_lowercase().contains("ultra") {
-                        usage.plan_type = Some("Ultra".to_string());
-                    } else if cid.contains("pro") || cname.to_lowercase().contains("pro") {
-                        usage.plan_type = Some("Pro".to_string());
-                    } else if cid == "free-tier" {
-                        usage.plan_type = Some("Free".to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    // Dynamic model discovery from fetchAvailableModels
     let models_base = override_base.unwrap_or(mahoquot_providers::ANTIGRAVITY_UPSTREAM_BASE);
     let models_url = format!(
         "{}/v1internal:fetchAvailableModels",
         models_base.trim_end_matches('/')
     );
-    let models_resp = client
-        .post(&models_url)
-        .header("Authorization", format!("Bearer {token}"))
-        .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
-        .header("Content-Type", "application/json")
-        .json(&serde_json::json!({ "project": project }))
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await;
+    let load_fut = async {
+        let resp = client
+            .post(&load_url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({}))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().await.ok()
+    };
+    let models_fut = async {
+        let resp = client
+            .post(&models_url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("User-Agent", mahoquot_providers::ANTIGRAVITY_USER_AGENT)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({ "project": &project }))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().await.ok()
+    };
+    let (load_data, models_data) = tokio::join!(load_fut, models_fut);
 
-    usage.model_availability = previous_availability.clone();
-    match models_resp {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(models_data) = resp.json::<serde_json::Value>().await {
-                let mut models_map = std::collections::BTreeMap::new();
-                if let Some(models_obj) = models_data.get("models").and_then(|v| v.as_object()) {
-                    for (model_id, details) in models_obj {
-                        // Upstream advertises variants the account is not entitled to
-                        // with a `-disabled` suffix; requests to them answer 404, so
-                        // they must never reach the published catalog.
-                        if crate::usage::is_disabled_variant_id(model_id) {
-                            continue;
-                        }
-                        let text = |key: &str| {
-                            details
-                                .get(key)
-                                .and_then(|v| v.as_str())
-                                .filter(|v| !v.is_empty())
-                                .map(str::to_string)
-                        };
-                        models_map.insert(
-                            model_id.clone(),
-                            crate::usage::ModelAvailability {
-                                available: Some(true),
-                                available_at: None,
-                                credits_would_enable: None,
-                                // `ModelDetails.model` is the enum the client
-                                // echoes in `labels.model_enum`. Keeping it
-                                // keyed by the variant id is what makes the
-                                // lookup variant-accurate.
-                                model_enum: text("model"),
-                                api_provider: text("apiProvider"),
-                                model_provider: text("modelProvider"),
-                                display_name: text("displayName"),
-                            },
-                        );
-                    }
-                    usage.model_availability = Some(models_map);
-                }
-            } else {
-                usage.model_availability = previous_availability.clone();
+    if let Some(load_data) = load_data {
+        let paid = load_data.get("paidTier");
+        let tid = paid
+            .and_then(|p| p.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let tname = paid
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if tid.contains("ultra") || tname.to_lowercase().contains("ultra") {
+            usage.plan_type = Some("Ultra".to_string());
+        } else if tid.contains("pro") || tname.to_lowercase().contains("pro") {
+            usage.plan_type = Some("Pro".to_string());
+        } else if !tname.is_empty() {
+            usage.plan_type = Some(tname.to_string());
+        } else {
+            let curr = load_data.get("currentTier");
+            let cid = curr
+                .and_then(|c| c.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let cname = curr
+                .and_then(|c| c.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if cid.contains("ultra") || cname.to_lowercase().contains("ultra") {
+                usage.plan_type = Some("Ultra".to_string());
+            } else if cid.contains("pro") || cname.to_lowercase().contains("pro") {
+                usage.plan_type = Some("Pro".to_string());
+            } else if cid == "free-tier" {
+                usage.plan_type = Some("Free".to_string());
             }
         }
-        _ => {
-            // Transient fetch failure: retain last good snapshot
-            usage.model_availability = previous_availability.clone();
+    }
+
+    usage.model_availability = previous_availability.clone();
+    if let Some(models_data) = models_data {
+        let mut models_map = std::collections::BTreeMap::new();
+        if let Some(models_obj) = models_data.get("models").and_then(|v| v.as_object()) {
+            for (model_id, details) in models_obj {
+                // Upstream advertises variants the account is not entitled to
+                // with a `-disabled` suffix; requests to them answer 404, so
+                // they must never reach the published catalog.
+                if crate::usage::is_disabled_variant_id(model_id) {
+                    continue;
+                }
+                let text = |key: &str| {
+                    details
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                };
+                models_map.insert(
+                    model_id.clone(),
+                    crate::usage::ModelAvailability {
+                        available: Some(true),
+                        available_at: None,
+                        credits_would_enable: None,
+                        // `ModelDetails.model` is the enum the client
+                        // echoes in `labels.model_enum`. Keeping it
+                        // keyed by the variant id is what makes the
+                        // lookup variant-accurate.
+                        model_enum: text("model"),
+                        api_provider: text("apiProvider"),
+                        model_provider: text("modelProvider"),
+                        display_name: text("displayName"),
+                    },
+                );
+            }
+            usage.model_availability = Some(models_map);
         }
     }
 
@@ -992,9 +1006,15 @@ async fn try_antigravity_quota(
     member.set_usage(usage);
 
     if availability_changed {
-        state.runtime.trigger_coalesced_refresh().map_err(|error| {
-            QuotaError::Upstream(format!("model catalog publication failed: {error}"))
-        })?;
+        let runtime = Arc::clone(&state.runtime);
+        tokio::task::spawn_blocking(move || runtime.trigger_coalesced_refresh())
+            .await
+            .map_err(|error| {
+                QuotaError::Upstream(format!("model catalog publication failed: {error}"))
+            })?
+            .map_err(|error| {
+                QuotaError::Upstream(format!("model catalog publication failed: {error}"))
+            })?;
     }
     Ok(())
 }
@@ -1521,42 +1541,19 @@ pub fn reset_error_status(error: &QuotaError) -> reqwest::StatusCode {
 }
 
 fn uuid_v4() -> String {
-    let mut b = [0u8; 16];
-    getrandom(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
-
-fn getrandom(buf: &mut [u8]) {
-    // Nanosecond-seeded xorshift: the redeem id only needs to be unique per
-    // request, not cryptographically strong.
-    let mut s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E3779B97F4A7C15)
-        | 1;
-    for byte in buf.iter_mut() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        *byte = (s >> 24) as u8;
-    }
+    uuid::Uuid::new_v4().to_string()
 }
 
 pub async fn refresh_all_usage(state: &Arc<AppState>) {
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks = Vec::new();
     for m in state.pool.load().members.clone() {
         let state = Arc::clone(state);
+        let semaphore = Arc::clone(&semaphore);
         tasks.push(tokio::spawn(async move {
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return;
+            };
             // Logged rather than discarded: a silently failing quota poll is
             // indistinguishable from a provider that reports no quota.
             let result = refresh_account_usage(&state, &m).await;
@@ -1565,16 +1562,21 @@ pub async fn refresh_all_usage(state: &Arc<AppState>) {
             // logged, so a transient provider gap cannot bury the log and a
             // recovery is still visible.
             let fingerprint = match &result {
-                Ok(()) | Err(QuotaError::Unsupported) => String::new(),
-                Err(e) => format!("{}: {e}", m.kind().as_str()),
+                Ok(()) | Err(QuotaError::Unsupported) => None,
+                Err(e) => Some(format!("{}: {e}", m.kind().as_str())),
             };
-            let previous = state
-                .quota_poll_failures
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(m.id.clone(), fingerprint.clone());
-            if let Err(e) = &result {
-                if previous.as_deref() != Some(fingerprint.as_str()) {
+            let previous = {
+                let mut failures = state
+                    .quota_poll_failures
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                match &fingerprint {
+                    Some(fp) => failures.insert(m.id.clone(), fp.clone()),
+                    None => failures.remove(&m.id),
+                }
+            };
+            if let (Err(e), Some(fp)) = (&result, fingerprint.as_deref()) {
+                if previous.as_deref() != Some(fp) {
                     tracing::warn!(
                         account = %m.id,
                         provider = ?m.kind(),
@@ -1582,7 +1584,7 @@ pub async fn refresh_all_usage(state: &Arc<AppState>) {
                         "quota refresh failed"
                     );
                 }
-            } else if previous.is_some_and(|p| !p.is_empty()) {
+            } else if result.is_ok() && previous.is_some_and(|p| !p.is_empty()) {
                 tracing::info!(account = %m.id, provider = ?m.kind(), "quota refresh recovered");
             }
         }));
@@ -1596,7 +1598,9 @@ pub async fn refresh_all_usage(state: &Arc<AppState>) {
     for m in state.pool.load().members.iter() {
         snapshots.insert(m.id.clone(), m.usage_snapshot());
     }
-    state.usage_state.save(&snapshots, now_unix());
+    let state = Arc::clone(state);
+    let saved_at = now_unix();
+    let _ = tokio::task::spawn_blocking(move || state.usage_state.save(&snapshots, saved_at)).await;
 }
 
 /// Owns the usage poller task so shutdown cancels it instead of detaching it.

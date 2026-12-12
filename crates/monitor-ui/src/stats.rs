@@ -495,6 +495,8 @@ pub fn build_view(stats: &AdminStats, now_unix_ms: i64) -> MonitorView {
 /// snapshot without bucket history. Unbounded history made every native poll
 /// serialise the gateway's whole month of per-minute buckets, which is tens of
 /// megabytes over the remote tunnel.
+const MAX_STATS_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 pub async fn fetch_stats(
     client: &reqwest::Client,
     base_url: &str,
@@ -504,7 +506,7 @@ pub async fn fetch_stats(
         "{}/admin/stats?history_minutes=0",
         base_url.trim_end_matches('/')
     );
-    let resp = client
+    let mut resp = client
         .get(&url)
         .bearer_auth(api_key)
         .send()
@@ -512,11 +514,31 @@ pub async fn fetch_stats(
         .map_err(|e| format!("request failed: {e}"))?;
 
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| format!("read failed: {e}"))?;
+    if let Some(len) = resp.content_length() {
+        if len > MAX_STATS_RESPONSE_BYTES as u64 {
+            return Err(format!(
+                "response exceeds {MAX_STATS_RESPONSE_BYTES} byte limit"
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("read failed: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_STATS_RESPONSE_BYTES {
+            return Err(format!(
+                "response exceeds {MAX_STATS_RESPONSE_BYTES} byte limit"
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     if !status.is_success() {
+        let body = String::from_utf8_lossy(&bytes);
         return Err(format!("gateway returned {}: {}", status.as_u16(), body));
     }
-    serde_json::from_str(&body).map_err(|e| format!("parse failed: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("parse failed: {e}"))
 }
 
 #[cfg(test)]

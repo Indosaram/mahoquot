@@ -6,6 +6,7 @@ import {
   OFF_TIER,
   backingSize,
   bloomLayerStyle,
+  createPixelBuffer,
   easeInOutCubic,
   prefersReducedMotion,
 } from "./dither-paint";
@@ -56,6 +57,8 @@ export function PieCanvas() {
     canvas.width = cols;
     canvas.height = rows;
 
+    const buffer = createPixelBuffer(c, cols, rows);
+
     const bloomCanvas = bloomRef.current;
     const bloomCtx = bloomCanvas?.getContext("2d") ?? null;
     if (bloomCanvas) {
@@ -73,6 +76,7 @@ export function PieCanvas() {
     let intensity = 0;
     let popEase = 0; // eases the hovered slice's outward bulge
     let needsFill = true;
+    let bloomWasActive = false;
     let lastPaintSig = "";
     let lastSelected: string | null | undefined = Symbol() as never;
     let lastHover: number | null | undefined = Symbol() as never;
@@ -81,7 +85,8 @@ export function PieCanvas() {
       const s = state.current;
       const slices = s.pie;
       if (!slices) return;
-      c.clearRect(0, 0, cols, rows);
+      if (buffer) buffer.clear();
+      else c.clearRect(0, 0, cols, rows);
       const cx = s.center.x;
       const cy = s.center.y;
       const outerR = s.outerRadius;
@@ -116,8 +121,19 @@ export function PieCanvas() {
 
           // Bright rim on the outer edge — thicker on the hovered slice.
           if (localOuter - r < (active ? 1.4 + popEase : 1.4)) {
-            c.fillStyle = rgb(seed.fill, 1, selDim);
-            c.fillRect(x, y, 1, 1);
+            if (buffer) {
+              buffer.blend(
+                x,
+                y,
+                Math.round(seed.fill[0]),
+                Math.round(seed.fill[1]),
+                Math.round(seed.fill[2]),
+                selDim,
+              );
+            } else {
+              c.fillStyle = rgb(seed.fill, 1, selDim);
+              c.fillRect(x, y, 1, 1);
+            }
             continue;
           }
           const density = (r - innerR) / Math.max(localOuter - innerR, 1);
@@ -129,10 +145,22 @@ export function PieCanvas() {
           // off cells drop to a faint tier, never a hole to the background.
           const k = (0.35 + density * 0.65) * (1 + 0.22 * it);
           const alpha = Math.min(1, (lit ? k : k * OFF_TIER) * selDim);
-          c.fillStyle = rgb(seed.fill, 1, alpha);
-          c.fillRect(x, y, 1, 1);
+          if (buffer) {
+            buffer.blend(
+              x,
+              y,
+              Math.round(seed.fill[0]),
+              Math.round(seed.fill[1]),
+              Math.round(seed.fill[2]),
+              alpha,
+            );
+          } else {
+            c.fillStyle = rgb(seed.fill, 1, alpha);
+            c.fillRect(x, y, 1, 1);
+          }
         }
       }
+      if (buffer) buffer.flush(c);
     };
 
     const requestDraw = () => {
@@ -188,16 +216,23 @@ export function PieCanvas() {
         needsFill = true;
       }
 
+      const bloomActive = s.bloom !== "off" && (!s.bloomOnHover || s.isMouseInChart);
       const keepAlive =
         prog < 1 || Math.abs(intensity - itTarget) > 0.001 || Math.abs(popEase - popTarget) > 0.001;
       if (needsFill) {
         paint(prog);
-        if (bloomCtx) {
+      }
+      if (bloomCtx && (needsFill || bloomActive !== bloomWasActive)) {
+        if (bloomActive) {
           bloomCtx.clearRect(0, 0, cols, rows);
           bloomCtx.drawImage(canvas, 0, 0);
+          bloomWasActive = true;
+        } else if (bloomWasActive) {
+          bloomCtx.clearRect(0, 0, cols, rows);
+          bloomWasActive = false;
         }
-        needsFill = false;
       }
+      needsFill = false;
       if (keepAlive) requestDraw();
     };
 

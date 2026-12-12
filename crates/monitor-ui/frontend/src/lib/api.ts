@@ -184,13 +184,20 @@ export class GatewayError extends Error {
   }
 }
 
+export interface RequestOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface GatewayClients {
   readonly admin: {
     /** `historyMinutes` bounds the `history` array the gateway renders: omit it
      * for the full retained range, or pass `0` to skip the buckets entirely and
      * receive live counters only. */
-    stats(options?: { readonly historyMinutes?: number }): Promise<AdminStats>;
-    health(): Promise<GatewayHealth>;
+    stats(options?: {
+      readonly historyMinutes?: number;
+      readonly signal?: AbortSignal;
+    }): Promise<AdminStats>;
+    health(options?: RequestOptions): Promise<GatewayHealth>;
     warm(id: string): Promise<WarmupResult>;
     reset(id: string): Promise<void>;
   };
@@ -202,8 +209,8 @@ export interface GatewayClients {
       policy: WarmupProviderPolicy,
     ): Promise<WarmupProviderPolicy>;
     saveWarmupAccount(id: string, policy: WarmupAccountPolicy): Promise<WarmupAccountPolicy>;
-    credentials(): Promise<readonly AuthFileItem[]>;
-    logs(limit?: number): Promise<LogsResponse>;
+    credentials(options?: RequestOptions): Promise<readonly AuthFileItem[]>;
+    logs(limit?: number, options?: RequestOptions): Promise<LogsResponse>;
     /** Live gateway log lines. Returns an unsubscribe callback. `onError`
      * receives `closed: true` when the stream gave up (e.g. 401) rather than
      * reconnecting. */
@@ -215,8 +222,14 @@ export interface GatewayClients {
     schedulerStatus(): Promise<SchedulerStatus>;
     saveSchedulerSettings(patch: Partial<SchedulerSettings>): Promise<SchedulerStatus>;
     saveSchedulerOrder(order: readonly string[]): Promise<readonly string[]>;
-    historyStats(query?: HistoryStatsQuery): Promise<HistoryStatsResponse>;
-    historyEvents(query?: HistoryStatsQuery): Promise<HistoryEventsResponse>;
+    historyStats(
+      query?: HistoryStatsQuery,
+      options?: RequestOptions,
+    ): Promise<HistoryStatsResponse>;
+    historyEvents(
+      query?: HistoryStatsQuery,
+      options?: RequestOptions,
+    ): Promise<HistoryEventsResponse>;
     historyEvent(eventId: string): Promise<HistoryEvent>;
     historyCount(query?: HistoryStatsQuery): Promise<number>;
     clearHistory(query?: HistoryStatsQuery): Promise<number>;
@@ -225,7 +238,7 @@ export interface GatewayClients {
       query: HistoryStatsQuery,
       authorization: string,
     ): Promise<Blob | undefined>;
-    historyHealth(): Promise<HistoryHealth>;
+    historyHealth(options?: RequestOptions): Promise<HistoryHealth>;
     modelPrices(): Promise<readonly ModelPrice[]>;
     saveModelPrice(price: ModelPrice): Promise<ModelPrice>;
     configYaml(): Promise<string>;
@@ -271,13 +284,13 @@ export interface GatewayClients {
     providerAuthStatus(state: string): Promise<ProviderAuthStatus>;
     /** Completes a session whose provider shows the authorization code on screen. */
     submitProviderAuthCode(state: string, code: string): Promise<void>;
-    scalar(path: string): Promise<Record<string, unknown>>;
+    scalar(path: string, options?: RequestOptions): Promise<Record<string, unknown>>;
     saveScalar(path: string, value: ScalarValue): Promise<void>;
-    models(): Promise<readonly GatewayModelEntry[]>;
+    models(options?: RequestOptions): Promise<readonly GatewayModelEntry[]>;
     modelDetail(id: string): Promise<GatewayModelEntry>;
-    modelRegistryStatus(): Promise<ModelRegistryStatus>;
+    modelRegistryStatus(options?: RequestOptions): Promise<ModelRegistryStatus>;
     refreshModelRegistry(): Promise<ModelRegistryRefreshResponse>;
-    scopedKeys(): Promise<readonly ScopedApiKey[]>;
+    scopedKeys(options?: RequestOptions): Promise<readonly ScopedApiKey[]>;
     createScopedKey(payload: {
       readonly name: string;
       readonly allowed_providers?: readonly string[];
@@ -366,6 +379,49 @@ const toHeaderRecord = (init?: HeadersInit): Record<string, string> => {
   return out;
 };
 
+const SECRET_CACHE_TTL_MS = 30_000;
+const PARSED_CACHE_MAX = 64;
+const PARSED_CACHE_MAX_RAW_LENGTH = 512 * 1024;
+
+const isUncacheableParsedUrl = (url: string): boolean =>
+  url.includes("/history/stats") &&
+  (url.includes("start-ms=") ||
+    url.includes("end-ms=") ||
+    url.includes("start_ms=") ||
+    url.includes("end_ms="));
+
+const tauriInternalsSchema = z.object({
+  invoke: z.custom<(command: string, args: Record<string, unknown>) => Promise<unknown>>(
+    (value) => typeof value === "function",
+  ),
+});
+const nullableSecretSchema = z.string().nullable();
+const scalarRecordSchema = z.record(z.unknown());
+
+type CachedSecret = { readonly value: string | null; readonly expiresAt: number };
+const secretCacheByInvoke = new WeakMap<object, Map<string, CachedSecret>>();
+let secretCacheEpoch = 0;
+
+export const clearCachedManagementSecret = (endpoint?: string) => {
+  secretCacheEpoch += 1;
+  if (typeof window === "undefined") return;
+  const bridge = tauriInternalsSchema.safeParse(Reflect.get(window, "__TAURI_INTERNALS__"));
+  if (!bridge.success) return;
+  if (endpoint === undefined) {
+    secretCacheByInvoke.delete(bridge.data.invoke);
+    return;
+  }
+  const bridgeCache = secretCacheByInvoke.get(bridge.data.invoke);
+  if (!bridgeCache) return;
+  const normalized = endpoint.replace(/\/+$/, "");
+  for (const key of bridgeCache.keys()) {
+    const cachedEndpoint = key.split("\0", 1)[0] ?? "";
+    if (cachedEndpoint === endpoint || cachedEndpoint.replace(/\/+$/, "") === normalized) {
+      bridgeCache.delete(key);
+    }
+  }
+};
+
 const managementHeaders = async (url: string, headers: HeadersInit): Promise<HeadersInit> => {
   let target: URL;
   try {
@@ -390,7 +446,14 @@ const managementHeaders = async (url: string, headers: HeadersInit): Promise<Hea
   const native = window.__MAHOQUOT_MANAGEMENT__;
   // The mobile shell injects no bridge, so fall back to the committed endpoint.
   const endpoint = native?.endpoint ?? storedGatewayEndpoint();
-  if (!endpoint || target.origin !== new URL(endpoint).origin) return headers;
+  let endpointOrigin: string;
+  try {
+    if (!endpoint) return headers;
+    endpointOrigin = new URL(endpoint).origin;
+  } catch {
+    return headers;
+  }
+  if (target.origin !== endpointOrigin) return headers;
   const stripAuth = (): Record<string, string> => {
     const {
       Authorization: _upperAuth,
@@ -406,22 +469,32 @@ const managementHeaders = async (url: string, headers: HeadersInit): Promise<Hea
     resolved.Authorization = `Bearer ${native.key}`;
     return resolved;
   }
-  const bridge = z
-    .object({
-      invoke: z.custom<(command: string, args: Record<string, unknown>) => Promise<unknown>>(
-        (value) => typeof value === "function",
-      ),
-    })
-    .safeParse(Reflect.get(window, "__TAURI_INTERNALS__"));
+  const bridge = tauriInternalsSchema.safeParse(Reflect.get(window, "__TAURI_INTERNALS__"));
   if (!bridge.success) return headers;
-  const result = z
-    .string()
-    .nullable()
-    .parse(
+  const profile = "default";
+  const cacheKey = `${endpoint}\0${profile}`;
+  const now = Date.now();
+  const epoch = secretCacheEpoch;
+  let bridgeCache = secretCacheByInvoke.get(bridge.data.invoke);
+  const cached = bridgeCache?.get(cacheKey);
+  let result: string | null;
+  if (cached && cached.expiresAt > now) {
+    result = cached.value;
+  } else {
+    result = nullableSecretSchema.parse(
       await bridge.data.invoke("read_secret", {
-        request: { endpoint, profile: "default", kind: "management_key" },
+        request: { endpoint, profile, kind: "management_key" },
       }),
     );
+    if (epoch === secretCacheEpoch) {
+      bridgeCache = secretCacheByInvoke.get(bridge.data.invoke);
+      if (!bridgeCache) {
+        bridgeCache = new Map();
+        secretCacheByInvoke.set(bridge.data.invoke, bridgeCache);
+      }
+      bridgeCache.set(cacheKey, { value: result, expiresAt: Date.now() + SECRET_CACHE_TTL_MS });
+    }
+  }
   if (!result) return native ? stripAuth() : headers;
   const resolved = stripAuth();
   resolved.Authorization = `Bearer ${result}`;
@@ -459,6 +532,7 @@ const requestBody = async <T>(
       headers: await managementHeaders(url, mergedHeaders),
     });
     if (!response.ok) {
+      if (response.status === 401) clearCachedManagementSecret();
       throw new GatewayError(await describeFailure(response), response.status);
     }
     return await read(response);
@@ -495,26 +569,60 @@ const requestJson = (
 export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayClients => {
   const base = baseUrl.replace(/\/$/, "");
   const authHeaders: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  const parsedCache = new Map<string, { readonly raw: string; readonly parsed: unknown }>();
+  const requestParsed = <T>(
+    url: string,
+    parse: (payload: unknown) => T,
+    options?: RequestOptions,
+    timeoutMs?: number,
+  ): Promise<T> =>
+    requestBody(
+      url,
+      authHeaders,
+      options?.signal ? { signal: options.signal } : undefined,
+      async (response) => {
+        const raw = response.status === 204 ? "" : await response.text();
+        const cacheable = !isUncacheableParsedUrl(url) && raw.length <= PARSED_CACHE_MAX_RAW_LENGTH;
+        if (cacheable) {
+          const cached = parsedCache.get(url);
+          if (cached && cached.raw === raw) {
+            parsedCache.delete(url);
+            parsedCache.set(url, cached);
+            return cached.parsed as T;
+          }
+        }
+        const payload = raw.trim() === "" ? null : (JSON.parse(raw) as unknown);
+        const parsed = parse(payload);
+        if (cacheable) {
+          parsedCache.delete(url);
+          if (parsedCache.size >= PARSED_CACHE_MAX) {
+            const oldest = parsedCache.keys().next().value;
+            if (oldest !== undefined) parsedCache.delete(oldest);
+          }
+          parsedCache.set(url, { raw, parsed });
+        } else {
+          parsedCache.delete(url);
+        }
+        return parsed;
+      },
+      timeoutMs,
+    );
   return {
     admin: {
-      stats: async (options?: { readonly historyMinutes?: number }) =>
-        parseAdminStats(
-          await requestJson(
-            options?.historyMinutes === undefined
-              ? `${base}/admin/stats`
-              : `${base}/admin/stats?history_minutes=${options.historyMinutes}`,
-            authHeaders,
-            undefined,
-            STATS_TIMEOUT_MS,
-          ),
+      stats: async (options?: {
+        readonly historyMinutes?: number;
+        readonly signal?: AbortSignal;
+      }) =>
+        requestParsed(
+          options?.historyMinutes === undefined
+            ? `${base}/admin/stats`
+            : `${base}/admin/stats?history_minutes=${options.historyMinutes}`,
+          parseAdminStats,
+          options,
+          STATS_TIMEOUT_MS,
         ),
-      health: async () => {
-        const result = (await requestJson(`${base}/healthz`, authHeaders)) as Record<
-          string,
-          unknown
-        >;
-        return GatewayHealthSchema.parse(result);
-      },
+      health: async (options?: RequestOptions) =>
+        requestParsed(`${base}/healthz`, (payload) => GatewayHealthSchema.parse(payload), options),
       warm: async (id) => {
         return WarmupResultSchema.parse(
           await requestJson(
@@ -565,14 +673,17 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
             },
           ),
         ),
-      credentials: async () =>
-        parseAuthFiles(await requestJson(`${base}/v0/management/auth-files`, authHeaders)).files,
-      logs: async (limit) =>
-        parseLogs(
-          await requestJson(
-            `${base}/v0/management/logs${limit === undefined ? "" : `?limit=${limit}`}`,
-            authHeaders,
-          ),
+      credentials: async (options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/auth-files`,
+          (payload) => parseAuthFiles(payload).files,
+          options,
+        ),
+      logs: async (limit, options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/logs${limit === undefined ? "" : `?limit=${limit}`}`,
+          parseLogs,
+          options,
         ),
       subscribeLogs: (onRecord, onError) => {
         const controller = new AbortController();
@@ -586,8 +697,10 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
             if (controller.signal.aborted) return;
             const response = await fetch(url, { headers, signal: controller.signal });
             if (controller.signal.aborted) return;
-            if (!response.ok)
+            if (!response.ok) {
+              if (response.status === 401) clearCachedManagementSecret();
               throw new GatewayError(await describeFailure(response), response.status);
+            }
             const reader = response.body?.getReader();
             if (!reader) return;
             const decoder = new TextDecoder();
@@ -625,7 +738,7 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
                 retryTimer = setTimeout(() => void connect(), retryDelay);
                 retryDelay = Math.min(retryDelay * 2, 30_000);
               }
-              onError?.(true);
+              onError?.(terminal);
             }
           }
         };
@@ -659,19 +772,17 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
         });
         return schedulerOrderResponseSchema.parse(response).order;
       },
-      historyStats: async (query = {}) =>
-        HistoryStatsResponseSchema.parse(
-          await requestJson(
-            `${base}/v0/management/history/stats${historyQueryString(query)}`,
-            authHeaders,
-          ),
+      historyStats: async (query = {}, options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/history/stats${historyQueryString(query)}`,
+          (payload) => HistoryStatsResponseSchema.parse(payload),
+          options,
         ),
-      historyEvents: async (query = {}) =>
-        HistoryEventsResponseSchema.parse(
-          await requestJson(
-            `${base}/v0/management/history/events${historyQueryString(query)}`,
-            authHeaders,
-          ),
+      historyEvents: async (query = {}, options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/history/events${historyQueryString(query)}`,
+          (payload) => HistoryEventsResponseSchema.parse(payload),
+          options,
         ),
       historyEvent: async (eventId) =>
         HistoryEventDetailResponseSchema.parse(
@@ -722,9 +833,11 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           },
         );
       },
-      historyHealth: async () =>
-        HistoryHealthSchema.parse(
-          await requestJson(`${base}/v0/management/history/health`, authHeaders),
+      historyHealth: async (options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/history/health`,
+          (payload) => HistoryHealthSchema.parse(payload),
+          options,
         ),
       modelPrices: async () =>
         ModelPricesResponseSchema.parse(
@@ -948,10 +1061,12 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           async () => undefined,
         );
       },
-      scalar: async (path) =>
-        z
-          .record(z.unknown())
-          .parse(await requestJson(`${base}/v0/management/${scalarPath(path)}`, authHeaders)),
+      scalar: async (path, options?: RequestOptions) =>
+        requestParsed(
+          `${base}/v0/management/${scalarPath(path)}`,
+          (payload) => scalarRecordSchema.parse(payload),
+          options,
+        ),
       saveScalar: async (path, value) => {
         await requestJson(`${base}/v0/management/${scalarPath(path)}`, authHeaders, {
           method: "PUT",
@@ -959,10 +1074,8 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           body: JSON.stringify({ value }),
         });
       },
-      models: async () => {
-        const response = await requestJson(`${base}/v1/models`, authHeaders);
-        return parseGatewayModels(response).data;
-      },
+      models: async (options?: RequestOptions) =>
+        requestParsed(`${base}/v1/models`, (payload) => parseGatewayModels(payload).data, options),
       modelDetail: async (id: string) => {
         const response = await requestJson(
           `${base}/v1/models/${encodeURIComponent(id)}`,
@@ -970,18 +1083,16 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
         );
         return GatewayModelEntrySchema.parse(response);
       },
-      modelRegistryStatus: async () =>
-        parseModelRegistryStatus(
-          await requestJson(`${base}/v0/management/model-registry`, authHeaders),
-        ),
+      modelRegistryStatus: async (options?: RequestOptions) =>
+        requestParsed(`${base}/v0/management/model-registry`, parseModelRegistryStatus, options),
       refreshModelRegistry: async () =>
         ModelRegistryRefreshResponseSchema.parse(
           await requestJson(`${base}/v0/management/model-registry`, authHeaders, {
             method: "POST",
           }),
         ),
-      scopedKeys: async () =>
-        parseScopedKeys(await requestJson(`${base}/v0/management/scoped-keys`, authHeaders)),
+      scopedKeys: async (options?: RequestOptions) =>
+        requestParsed(`${base}/v0/management/scoped-keys`, parseScopedKeys, options),
       createScopedKey: async (payload) =>
         CreateScopedKeyResponseSchema.parse(
           await requestJson(`${base}/v0/management/scoped-keys`, authHeaders, {

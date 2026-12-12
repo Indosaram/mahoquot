@@ -80,9 +80,9 @@ pub enum RefreshEnqueue {
 /// embedded -> LKG disk cache -> background remote signed update.
 pub struct CatalogManager {
     config: CatalogConfig,
-    active_snapshot: ArcSwap<RegistrySnapshot>,
-    settings: RwLock<Option<std::sync::Weak<crate::management::store::SettingsStore>>>,
-    apply_lock: std::sync::Mutex<()>,
+    active_snapshot: Arc<ArcSwap<RegistrySnapshot>>,
+    settings: Arc<RwLock<Option<std::sync::Weak<crate::management::store::SettingsStore>>>>,
+    apply_lock: Arc<std::sync::Mutex<()>>,
     lkg_cache: LkgCache,
     status: Arc<RwLock<CatalogStatus>>,
     http_client: reqwest::Client,
@@ -95,6 +95,121 @@ pub struct CatalogManager {
     refresh_completion_seq: AtomicU64,
     refresh_completed: tokio::sync::Notify,
     metrics: Arc<GatewayMetrics>,
+}
+
+/// Cloneable handle carrying only the fields needed to verify, persist to LKG,
+/// and publish a catalog update on a blocking thread pool worker.
+#[derive(Clone)]
+struct ApplyHandle {
+    config: CatalogConfig,
+    active_snapshot: Arc<ArcSwap<RegistrySnapshot>>,
+    settings: Arc<RwLock<Option<std::sync::Weak<crate::management::store::SettingsStore>>>>,
+    apply_lock: Arc<std::sync::Mutex<()>>,
+    lkg_cache: LkgCache,
+    status: Arc<RwLock<CatalogStatus>>,
+    unified_runtime:
+        Arc<RwLock<Option<std::sync::Weak<crate::runtime_state::UnifiedRuntimeState>>>>,
+}
+
+impl ApplyHandle {
+    fn apply_verified_update(
+        &self,
+        envelope: &CatalogEnvelope,
+        canonical_payload: &[u8],
+        now: u64,
+    ) -> Result<Arc<RegistrySnapshot>, CatalogError> {
+        let result = self.apply_update_inner(envelope, canonical_payload, now);
+        if let Err(err) = &result {
+            let mut status = self.status.write().unwrap();
+            status.stale = true;
+            status.last_refresh_at = Some(now);
+            status.last_refresh_success = false;
+            status.last_error = Some(err.to_string());
+            status.last_rejection_reason = Some(rejection_reason(err).to_string());
+        }
+        result
+    }
+
+    fn apply_update_inner(
+        &self,
+        envelope: &CatalogEnvelope,
+        canonical_payload: &[u8],
+        now: u64,
+    ) -> Result<Arc<RegistrySnapshot>, CatalogError> {
+        let _apply = self.apply_lock.lock().unwrap();
+        let settings = self
+            .settings
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| s.upgrade());
+        let _settings_write = settings.as_ref().map(|s| s.composition_lock());
+        let current_active = self.active_snapshot.load();
+        let lkg_ver = self.status.read().ok().and_then(|s| s.lkg_version);
+
+        let mut verified_snapshot = verify_catalog_envelope(
+            envelope,
+            canonical_payload,
+            &self.config.keyring,
+            Some(current_active.version()),
+            lkg_ver,
+            now,
+            self.config.allowed_clock_skew_secs,
+        )?;
+
+        verified_snapshot.source = CatalogSource::RemoteSigned;
+        let new_snapshot = Arc::new(verified_snapshot);
+        let composed = match settings.as_ref() {
+            Some(settings) => Arc::new(
+                settings
+                    .current()
+                    .validate_against_registry(&new_snapshot)
+                    .map_err(|err| CatalogError::InvalidState(err.to_string()))?,
+            ),
+            None => new_snapshot.clone(),
+        };
+        let commit = || -> anyhow::Result<()> {
+            self.lkg_cache
+                .write_atomically(envelope, canonical_payload)?;
+            self.active_snapshot.store(new_snapshot.clone());
+            Ok(())
+        };
+        let runtime = self
+            .unified_runtime
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|r| r.upgrade());
+        if let Some(runtime) = runtime {
+            runtime
+                .update_registry_with_created_and_commit(
+                    composed,
+                    envelope.generated_at as i64,
+                    commit,
+                )
+                .map_err(|err| CatalogError::InvalidState(err.to_string()))?;
+        } else {
+            commit().map_err(|err| CatalogError::InvalidState(err.to_string()))?;
+        }
+
+        // Update status
+        if let Ok(mut status) = self.status.write() {
+            status.active_version = new_snapshot.version();
+            status.active_source = CatalogSource::RemoteSigned;
+            status.lkg_version = Some(new_snapshot.version());
+            status.generated_at = Some(envelope.generated_at);
+            status.loaded_at = now;
+            status.stale = false;
+            status.last_refresh_at = Some(now);
+            status.last_refresh_success = true;
+            status.last_rejection_reason = None;
+            status.last_error = None;
+            status.model_count = new_snapshot.models().len();
+            status.provider_count = new_snapshot.providers().len();
+        }
+
+        Ok(new_snapshot)
+    }
 }
 
 pub type RuntimeCatalog = CatalogManager;
@@ -186,9 +301,9 @@ impl CatalogManager {
 
         Self {
             config,
-            active_snapshot: ArcSwap::from_pointee(active),
-            settings: RwLock::new(None),
-            apply_lock: std::sync::Mutex::new(()),
+            active_snapshot: Arc::new(ArcSwap::from_pointee(active)),
+            settings: Arc::new(RwLock::new(None)),
+            apply_lock: Arc::new(std::sync::Mutex::new(())),
             lkg_cache,
             status: Arc::new(RwLock::new(status)),
             http_client,
@@ -281,6 +396,18 @@ impl CatalogManager {
             && refresh_is_due(self.status().last_refresh_at, now, interval_secs)
     }
 
+    fn apply_handle(&self) -> ApplyHandle {
+        ApplyHandle {
+            config: self.config.clone(),
+            active_snapshot: Arc::clone(&self.active_snapshot),
+            settings: Arc::clone(&self.settings),
+            apply_lock: Arc::clone(&self.apply_lock),
+            lkg_cache: self.lkg_cache.clone(),
+            status: Arc::clone(&self.status),
+            unified_runtime: Arc::clone(&self.unified_runtime),
+        }
+    }
+
     /// Apply a verified remote catalog update:
     /// 1. Cryptographically verify signature, anti-downgrade threshold, timestamp skew, and domain invariants.
     /// 2. Write verified payload and envelope atomically to LKG disk cache via tempfile + sync + rename with 0600 mode.
@@ -294,97 +421,8 @@ impl CatalogManager {
         canonical_payload: &[u8],
         now: u64,
     ) -> Result<Arc<RegistrySnapshot>, CatalogError> {
-        let result = self.apply_update_inner(envelope, canonical_payload, now);
-        if let Err(err) = &result {
-            let mut status = self.status.write().unwrap();
-            status.stale = true;
-            status.last_refresh_at = Some(now);
-            status.last_refresh_success = false;
-            status.last_error = Some(err.to_string());
-            status.last_rejection_reason = Some(rejection_reason(err).to_string());
-        }
-        result
-    }
-
-    fn apply_update_inner(
-        &self,
-        envelope: &CatalogEnvelope,
-        canonical_payload: &[u8],
-        now: u64,
-    ) -> Result<Arc<RegistrySnapshot>, CatalogError> {
-        let _apply = self.apply_lock.lock().unwrap();
-        let settings = self
-            .settings
-            .read()
-            .unwrap()
-            .as_ref()
-            .and_then(|s| s.upgrade());
-        let _settings_write = settings.as_ref().map(|s| s.composition_lock());
-        let current_active = self.active_snapshot.load();
-        let lkg_ver = self.status().lkg_version;
-
-        let mut verified_snapshot = verify_catalog_envelope(
-            envelope,
-            canonical_payload,
-            &self.config.keyring,
-            Some(current_active.version()),
-            lkg_ver,
-            now,
-            self.config.allowed_clock_skew_secs,
-        )?;
-
-        verified_snapshot.source = CatalogSource::RemoteSigned;
-        let new_snapshot = Arc::new(verified_snapshot);
-        let composed = match settings.as_ref() {
-            Some(settings) => Arc::new(
-                settings
-                    .current()
-                    .validate_against_registry(&new_snapshot)
-                    .map_err(|err| CatalogError::InvalidState(err.to_string()))?,
-            ),
-            None => new_snapshot.clone(),
-        };
-        let commit = || -> anyhow::Result<()> {
-            self.lkg_cache
-                .write_atomically(envelope, canonical_payload)?;
-            self.active_snapshot.store(new_snapshot.clone());
-            Ok(())
-        };
-        let runtime = self
-            .unified_runtime
-            .read()
-            .unwrap()
-            .as_ref()
-            .and_then(|r| r.upgrade());
-        if let Some(runtime) = runtime {
-            runtime
-                .update_registry_with_created_and_commit(
-                    composed,
-                    envelope.generated_at as i64,
-                    commit,
-                )
-                .map_err(|err| CatalogError::InvalidState(err.to_string()))?;
-        } else {
-            commit().map_err(|err| CatalogError::InvalidState(err.to_string()))?;
-        }
-
-        // Update status
-        if let Ok(mut status) = self.status.write() {
-            status.active_version = new_snapshot.version();
-            status.active_source = CatalogSource::RemoteSigned;
-            status.lkg_version = Some(new_snapshot.version());
-            status.generated_at = Some(envelope.generated_at);
-            status.loaded_at = now;
-            status.stale = false;
-            status.last_refresh_at = Some(now);
-            status.last_refresh_success = true;
-            status.last_rejection_reason = None;
-            status.last_error = None;
-            status.model_count = new_snapshot.models().len();
-            status.provider_count = new_snapshot.providers().len();
-        }
-
-        Ok(new_snapshot)
+        self.apply_handle()
+            .apply_verified_update(envelope, canonical_payload, now)
     }
 
     pub fn refresh_in_flight(&self) -> bool {
@@ -422,14 +460,19 @@ impl CatalogManager {
             return RefreshEnqueue::Coalesced;
         }
 
+        struct RefreshInFlightGuard(Arc<CatalogManager>);
+        impl Drop for RefreshInFlightGuard {
+            fn drop(&mut self) {
+                self.0.refresh_in_flight.store(false, Ordering::SeqCst);
+                self.0.refresh_completion_seq.fetch_add(1, Ordering::SeqCst);
+                self.0.refresh_completed.notify_waiters();
+            }
+        }
+
         let manager = Arc::clone(self);
         tokio::spawn(async move {
+            let _guard = RefreshInFlightGuard(Arc::clone(&manager));
             let _ = manager.fetch_and_update().await;
-            manager.refresh_in_flight.store(false, Ordering::SeqCst);
-            manager
-                .refresh_completion_seq
-                .fetch_add(1, Ordering::SeqCst);
-            manager.refresh_completed.notify_waiters();
         });
         RefreshEnqueue::Accepted
     }
@@ -641,7 +684,12 @@ impl CatalogManager {
             return Ok(self.current_snapshot());
         }
 
-        let result = self.apply_verified_update(&envelope, &payload_bytes, now);
+        let handle = self.apply_handle();
+        let result = tokio::task::spawn_blocking(move || {
+            handle.apply_verified_update(&envelope, &payload_bytes, now)
+        })
+        .await
+        .map_err(|err| CatalogError::InvalidState(format!("catalog apply task failed: {err}")))?;
         if result.is_ok() {
             if let (Ok(mut s_guard), Ok(mut c_guard)) =
                 (self.last_sig_etag.write(), self.last_cat_etag.write())

@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use windows::Win32::{
@@ -12,7 +12,11 @@ use windows::Win32::{
 
 use crate::notch::{CursorPoint, Rect, Size, VerticalAnchor};
 
-const HOVER_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
+const HOVER_ACTIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+const HOVER_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const HOVER_HIDDEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+static HOVER_WATCH_STOP: AtomicBool = AtomicBool::new(false);
 
 pub fn ensure_session_supported(
 ) -> Result<crate::notch::DesktopSession, crate::notch::UnsupportedSession> {
@@ -59,6 +63,7 @@ pub fn set_notch_window_frame<R: Runtime>(
         VerticalAnchor::Middle => rect.top - (height - current_height) / 2,
         VerticalAnchor::Bottom => rect.top - (height - current_height),
     };
+    crate::note_internal_notch_resize(size.width, size.height);
     unsafe {
         SetWindowPos(
             handle,
@@ -103,17 +108,27 @@ pub fn apply_menu_bar_level<R: Runtime>(window: &WebviewWindow<R>) {
     }
 }
 
-pub fn notch_screen_rect<R: Runtime>(window: &WebviewWindow<R>) -> Option<Rect> {
+fn notch_screen_rect_with_scale<R: Runtime>(window: &WebviewWindow<R>) -> Option<(Rect, f64)> {
     let handle = hwnd(window).ok()?;
     let scale = window.scale_factor().ok()?;
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
+    }
     let mut rect = RECT::default();
     unsafe { GetWindowRect(handle, &mut rect) }.ok()?;
-    Some(Rect {
-        x: f64::from(rect.left) / scale,
-        y: f64::from(rect.top) / scale,
-        width: f64::from(rect.right - rect.left) / scale,
-        height: f64::from(rect.bottom - rect.top) / scale,
-    })
+    Some((
+        Rect {
+            x: f64::from(rect.left) / scale,
+            y: f64::from(rect.top) / scale,
+            width: f64::from(rect.right - rect.left) / scale,
+            height: f64::from(rect.bottom - rect.top) / scale,
+        },
+        scale,
+    ))
+}
+
+pub fn notch_screen_rect<R: Runtime>(window: &WebviewWindow<R>) -> Option<Rect> {
+    notch_screen_rect_with_scale(window).map(|(rect, _)| rect)
 }
 
 pub fn native_notch_attributes<R: Runtime>(window: &WebviewWindow<R>) -> Option<(i64, bool)> {
@@ -150,46 +165,65 @@ fn cursor_location(scale: f64) -> Option<CursorPoint> {
 }
 
 pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) {
+    HOVER_WATCH_STOP.store(false, Ordering::SeqCst);
     let handle = app.clone();
     let expanded = state.expanded.clone();
     let generation = state.generation.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(HOVER_SAMPLE_INTERVAL);
-        let Some(window) = handle.get_webview_window(crate::NOTCH_WINDOW_LABEL) else {
-            break;
-        };
-        if !window.is_visible().unwrap_or(false) {
-            continue;
+    let mut last_cursor: Option<CursorPoint> = None;
+    let mut sleep_duration = HOVER_ACTIVE_INTERVAL;
+    std::thread::spawn(move || {
+        while !HOVER_WATCH_STOP.load(Ordering::SeqCst) {
+            std::thread::sleep(sleep_duration);
+            if HOVER_WATCH_STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            let Some(window) = handle.get_webview_window(crate::NOTCH_WINDOW_LABEL) else {
+                break;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                sleep_duration = HOVER_HIDDEN_INTERVAL;
+                continue;
+            }
+            let Some((rect, scale)) = notch_screen_rect_with_scale(&window) else {
+                sleep_duration = HOVER_IDLE_INTERVAL;
+                continue;
+            };
+            let Some(cursor) = cursor_location(scale) else {
+                sleep_duration = HOVER_IDLE_INTERVAL;
+                continue;
+            };
+            let moved = last_cursor != Some(cursor);
+            last_cursor = Some(cursor);
+            let was_open = expanded.load(Ordering::Relaxed);
+            let inside = crate::notch::hover_cursor_inside(&rect, None, &cursor, was_open);
+            sleep_duration = if moved || was_open || inside {
+                HOVER_ACTIVE_INTERVAL
+            } else {
+                HOVER_IDLE_INTERVAL
+            };
+            if inside == was_open {
+                continue;
+            }
+            let foreground_before = unsafe { GetForegroundWindow() };
+            generation.fetch_add(1, Ordering::Relaxed);
+            expanded.store(inside, Ordering::Relaxed);
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('mahoquot:notch-hover',{{detail:{inside}}}));"
+            ));
+            let target = if inside {
+                crate::notch::EXPANDED
+            } else {
+                crate::notch::COMPACT
+            };
+            let _ = set_notch_window_frame(&handle, &window, crate::NOTCH_WINDOW_LABEL, target);
+            debug_assert_eq!(foreground_before, unsafe { GetForegroundWindow() });
         }
-        let Some(rect) = notch_screen_rect(&window) else {
-            continue;
-        };
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let Some(cursor) = cursor_location(scale) else {
-            continue;
-        };
-        let was_open = expanded.load(Ordering::Relaxed);
-        let inside = crate::notch::hover_cursor_inside(&rect, None, &cursor, was_open);
-        if inside == was_open {
-            continue;
-        }
-        let foreground_before = unsafe { GetForegroundWindow() };
-        generation.fetch_add(1, Ordering::Relaxed);
-        expanded.store(inside, Ordering::Relaxed);
-        let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent('mahoquot:notch-hover',{{detail:{inside}}}));"
-        ));
-        let target = if inside {
-            crate::notch::EXPANDED
-        } else {
-            crate::notch::COMPACT
-        };
-        let _ = set_notch_window_frame(&handle, &window, crate::NOTCH_WINDOW_LABEL, target);
-        debug_assert_eq!(foreground_before, unsafe { GetForegroundWindow() });
     });
 }
 
-pub fn cleanup_notch_hover_watch(_app: &AppHandle) {}
+pub fn cleanup_notch_hover_watch(_app: &AppHandle) {
+    HOVER_WATCH_STOP.store(true, Ordering::SeqCst);
+}
 
 pub fn notch_right_anchored<R: Runtime>(_window: &tauri::WebviewWindow<R>) -> bool {
     false

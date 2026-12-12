@@ -317,11 +317,28 @@ fn is_inference_surface(method: &Method, path: &str) -> bool {
 /// downstream read does. Exhaustion answers immediately with a retryable 503:
 /// there is no queue and no timeout. The 512 MiB body ceiling is unchanged —
 /// this bounds concurrency, never request size.
+#[derive(Clone)]
+pub struct WsAdmissionPermit(Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>);
+
+impl WsAdmissionPermit {
+    pub(crate) fn take(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
 async fn inference_admission(
     State(state): State<Arc<AppState>>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    if !request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|peer| peer.0.ip().is_loopback())
+    {
+        request.headers_mut().remove("x-test-preflight-deadline-ms");
+    }
+
     if !is_inference_surface(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
@@ -353,7 +370,27 @@ async fn inference_admission(
         }
     };
 
+    let is_ws_upgrade = request
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    let shared_permit = if is_ws_upgrade {
+        let shared = WsAdmissionPermit(Arc::new(std::sync::Mutex::new(Some(permit))));
+        request.extensions_mut().insert(shared.clone());
+        Ok(shared)
+    } else {
+        Err(permit)
+    };
+
     let response = next.run(request).await;
+    let remaining_permit = match shared_permit {
+        Ok(shared) => shared.take(),
+        Err(permit) => Some(permit),
+    };
+    let Some(permit) = remaining_permit else {
+        return response;
+    };
     response.map(|body| {
         axum::body::Body::new(PermitBody {
             inner: body,
@@ -406,10 +443,7 @@ async fn models_handler(
         .as_ref()
         .map(|profile| profile.remove.iter().cloned().collect())
         .unwrap_or_default();
-    models.retain(|entry| {
-        !removed.contains(&entry.id)
-            && !crate::relay::eligible_account_ids_for_model(&state, &entry.id, now_ms).is_empty()
-    });
+    crate::relay::filter_eligible_models(&state, &pool, &mut models, &removed, now_ms);
 
     let aistudio_models = state.aistudio.visible_models(scoped_key.map(|v| &**v));
     for m in aistudio_models {
@@ -730,8 +764,12 @@ async fn codex_responses_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let mode = if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-        let model = crate::capability::model_of(&parsed);
+    #[derive(serde::Deserialize)]
+    struct ModelOnly {
+        model: Option<String>,
+    }
+    let mode = if let Ok(parsed) = serde_json::from_slice::<ModelOnly>(&body) {
+        let model = parsed.model.as_deref().unwrap_or("");
         if crate::cp_routes::owner_of(&state, model).as_deref() == Some("devin") {
             RelayMode::Responses
         } else {

@@ -197,9 +197,23 @@ pub async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let permit = match state.inference_gate().try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "websocket_admission_full"),
+    upgrade_with_permit(state, auth, uri, headers, ws, None).await
+}
+
+pub(crate) async fn upgrade_with_permit(
+    state: Arc<AppState>,
+    auth: ResolvedAuth,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    existing_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Response {
+    let permit = match existing_permit {
+        Some(permit) => permit,
+        None => match state.inference_gate().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "websocket_admission_full"),
+        },
     };
     let surface = if uri.path() == "/v1/realtime" {
         Surface::Realtime
@@ -425,9 +439,9 @@ fn prepare_create(
     member: &AccountMember,
     selected_model: Option<&str>,
     headers: &HeaderMap,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     if value.get("type").and_then(Value::as_str) != Some("response.create") {
-        return Ok(());
+        return Ok(false);
     }
     let requested = value
         .get("model")
@@ -441,12 +455,12 @@ fn prepare_create(
             .ok()
             .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
             .unwrap_or(0);
-        if !scope.is_usable_at(now_ms)
-            || !crate::models_route::allow_list_admits(&scope.allowed_models, &requested)
-            || state
-                .scoped_keys
-                .get(&scope.key_identifier)
-                .is_some_and(|entry| entry.is_exhausted())
+        let Some(entry) = state.scoped_keys.get(&scope.key_identifier) else {
+            return Err("websocket_scope_denied");
+        };
+        if !entry.key.is_usable_at(now_ms)
+            || !crate::models_route::allow_list_admits(&entry.key.allowed_models, &requested)
+            || entry.is_exhausted()
         {
             return Err("websocket_scope_denied");
         }
@@ -459,7 +473,8 @@ fn prepare_create(
         return Err("websocket_pinned_account_model_mismatch");
     }
     let mapped = upstream_model(pool, member, &requested).ok_or("websocket_model_not_found")?;
-    let original = value.clone();
+    let settings = state.settings.current();
+    let original = (!settings.payload.extra.is_empty()).then(|| value.clone());
     let object = value.as_object_mut().ok_or("invalid_response_create")?;
     object.insert("model".into(), json!(mapped));
     if member.provider_name() == "xai" {
@@ -478,23 +493,23 @@ fn prepare_create(
     }
     // Native upstream owns previous_response_id, cancellation, reset and prewarm.
     // No synthetic completion or local history substitutes for a native turn.
-    state
-        .settings
-        .current()
-        .payload
-        .apply(
-            value,
-            &crate::management::settings::PayloadContext {
-                model: &mapped,
-                requested_model: &requested,
-                protocol: "responses",
-                from_protocol: "responses",
-                headers,
-                original: &original,
-            },
-        )
-        .map_err(|_| "websocket_payload_invalid")?;
-    Ok(())
+    if let Some(original) = original.as_ref() {
+        settings
+            .payload
+            .apply(
+                value,
+                &crate::management::settings::PayloadContext {
+                    model: &mapped,
+                    requested_model: &requested,
+                    protocol: "responses",
+                    from_protocol: "responses",
+                    headers,
+                    original,
+                },
+            )
+            .map_err(|_| "websocket_payload_invalid")?;
+    }
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -531,7 +546,7 @@ async fn relay(
                     };
                     match surface {
                         Surface::Responses => {
-                            if prepare_create(
+                            match prepare_create(
                                 &mut value,
                                 &state,
                                 &auth,
@@ -539,12 +554,11 @@ async fn relay(
                                 &member,
                                 selected_model.as_deref(),
                                 &headers,
-                            )
-                            .is_err()
-                            {
-                                return 1008;
+                            ) {
+                                Ok(true) => message = Message::Text(value.to_string().into()),
+                                Ok(false) => {}
+                                Err(_) => return 1008,
                             }
-                            message = Message::Text(value.to_string().into());
                         }
                         Surface::Realtime => {
                             if let Some(model) = value
@@ -583,16 +597,19 @@ async fn relay(
                         if let Some(id) = value["response"]["id"].as_str() {
                             match value["type"].as_str() {
                                 Some("response.created") => {
-                                    turns.entry(id.to_owned()).or_insert_with(|| {
-                                        (
-                                            value["response"]["model"]
-                                                .as_str()
-                                                .or(selected_model.as_deref())
-                                                .unwrap_or("unknown")
-                                                .to_owned(),
-                                            std::time::Instant::now(),
-                                        )
-                                    });
+                                    const MAX_TRACKED_TURNS: usize = 4096;
+                                    if turns.len() < MAX_TRACKED_TURNS || turns.contains_key(id) {
+                                        turns.entry(id.to_owned()).or_insert_with(|| {
+                                            (
+                                                value["response"]["model"]
+                                                    .as_str()
+                                                    .or(selected_model.as_deref())
+                                                    .unwrap_or("unknown")
+                                                    .to_owned(),
+                                                std::time::Instant::now(),
+                                            )
+                                        });
+                                    }
                                 }
                                 Some(
                                     "response.completed"
@@ -699,19 +716,23 @@ async fn record_turn(
         .record_usage(auth.key_identifier.as_deref(), total_tokens)
     {
         if let Some(scope) = auth.identity.scoped() {
-            let settings = state.settings.clone();
-            let id = scope.id.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                settings.mutate(|settings| {
-                    if let Some(key) = settings.scoped_api_keys.iter_mut().find(|key| key.id == id)
-                    {
-                        key.token_used = charged;
-                    }
+            let already_persisted = state
+                .settings
+                .current()
+                .scoped_api_keys
+                .iter()
+                .find(|key| key.id == scope.id)
+                .map(|key| key.token_used);
+            if matches!(already_persisted, Some(persisted) if persisted < charged) {
+                let settings = state.settings.clone();
+                let id = scope.id.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    settings.record_scoped_key_usage(&id, charged)
                 })
-            })
-            .await;
-            if !matches!(result, Ok(Ok(_))) {
-                tracing::warn!("WebSocket scoped usage persistence failed");
+                .await;
+                if !matches!(result, Ok(Ok(_))) {
+                    tracing::warn!("WebSocket scoped usage persistence failed");
+                }
             }
         }
     }
@@ -1058,15 +1079,36 @@ pub mod aistudio_worker {
                 }
                 pending.insert(id.clone(), Pending { response: sender });
             }
+            struct PendingGuard<'a> {
+                pending: &'a Mutex<HashMap<String, Pending>>,
+                id: String,
+                disarmed: bool,
+            }
+            impl Drop for PendingGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.disarmed {
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .remove(&self.id);
+                    }
+                }
+            }
+            let mut guard = PendingGuard {
+                pending: &self.pending,
+                id: id.clone(),
+                disarmed: false,
+            };
             if self.outbound.send(request).is_err() {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .remove(&id);
                 return Err(RelayError::Unavailable);
             }
-            let result = receiver.await.unwrap_or(Err(RelayError::Unavailable));
-            result
+            match receiver.await {
+                Ok(result) => {
+                    guard.disarmed = true;
+                    result
+                }
+                Err(_) => Err(RelayError::Unavailable),
+            }
         }
 
         pub fn receive(&self, response: WorkerFrame) -> Result<(), RelayError> {

@@ -172,12 +172,16 @@ fn provider_view(provider_id: &str, files: &[(String, Value)]) -> Value {
     })
 }
 
-fn provider_ids(dir: &std::path::Path) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
+fn grouped_provider_files(dir: &std::path::Path) -> BTreeMap<String, Vec<(String, Value)>> {
+    let mut grouped: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return ids;
+        return grouped;
     };
     for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_ascii_lowercase().ends_with(".json") {
+            continue;
+        }
         let Ok(raw) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
@@ -186,19 +190,25 @@ fn provider_ids(dir: &std::path::Path) -> BTreeSet<String> {
         };
         if value.get("type").and_then(Value::as_str) == Some("generic") {
             if let Some(provider) = value.get("provider").and_then(Value::as_str) {
-                ids.insert(provider.to_string());
+                grouped
+                    .entry(provider.to_string())
+                    .or_default()
+                    .push((name, value));
             }
         }
     }
-    ids
+    for files in grouped.values_mut() {
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+    grouped
 }
 
 async fn list_providers(State(state): State<Arc<AppState>>) -> Response {
     let dir = auth_dir(&state);
     match tokio::task::spawn_blocking(move || {
-        let providers: Vec<Value> = provider_ids(&dir)
+        let providers: Vec<Value> = grouped_provider_files(&dir)
             .into_iter()
-            .map(|id| provider_view(&id, &provider_files(&dir, &id)))
+            .map(|(id, files)| provider_view(&id, &files))
             .collect();
         json_status(StatusCode::OK, json!({ "providers": providers }))
     })
@@ -723,6 +733,16 @@ async fn import_auth_files(
     }
 }
 
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right.iter())
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
 pub(crate) fn export_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let expected = state
         .settings
@@ -734,7 +754,7 @@ pub(crate) fn export_authorized(state: &AppState, headers: &HeaderMap) -> bool {
         && headers
             .get(EXPORT_AUTHORIZATION_HEADER)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|presented| presented == expected)
+            .is_some_and(|presented| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
 }
 
 pub(crate) fn export_refusal() -> Response {
@@ -975,10 +995,12 @@ async fn put_binding(State(state): State<Arc<AppState>>, Json(body): Json<Value>
 }
 
 pub fn binding_for_key(state: &AppState, raw_key: Option<&str>) -> Option<ApiKeyBinding> {
+    let settings = state.settings.current();
+    if settings.api_key_bindings.is_empty() {
+        return None;
+    }
     let identifier = raw_key.map(crate::request_history::stable_key_identifier)?;
-    state
-        .settings
-        .current()
+    settings
         .api_key_bindings
         .iter()
         .find(|binding| binding.key_identifier == identifier)

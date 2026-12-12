@@ -3,7 +3,7 @@ pub mod algorithm;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -193,6 +193,7 @@ impl Default for SchedulerSnapshot {
 #[derive(Debug)]
 pub struct SchedulerRegistry {
     settings: ArcSwap<SchedulerSettings>,
+    settings_write_lock: std::sync::Mutex<()>,
     snapshot: ArcSwap<SchedulerSnapshot>,
     runtime: std::sync::Mutex<PersistedState>,
     settings_path: PathBuf,
@@ -201,6 +202,7 @@ pub struct SchedulerRegistry {
     persisted_generation: Arc<std::sync::Mutex<u64>>,
     state_parse_failed: AtomicBool,
     reservations: std::sync::Mutex<ReservationState>,
+    reservation_count: AtomicUsize,
 }
 
 /// Guarded reservation table. The live-id allowlist and the reservations share
@@ -222,6 +224,7 @@ impl SchedulerRegistry {
         let (runtime, state_failed) = load_json::<PersistedState>(&state_path);
         let registry = Self {
             settings: ArcSwap::from_pointee(settings.unwrap_or_default()),
+            settings_write_lock: std::sync::Mutex::new(()),
             snapshot: ArcSwap::from_pointee(SchedulerSnapshot::default()),
             runtime: std::sync::Mutex::new(runtime.unwrap_or_default()),
             settings_path,
@@ -230,6 +233,7 @@ impl SchedulerRegistry {
             persisted_generation: Arc::new(std::sync::Mutex::new(0)),
             state_parse_failed: AtomicBool::new(settings_failed || state_failed),
             reservations: std::sync::Mutex::new(ReservationState::default()),
+            reservation_count: AtomicUsize::new(0),
         };
         registry.reconcile(members);
         registry
@@ -244,13 +248,14 @@ impl SchedulerRegistry {
     }
 
     pub fn permits(&self, account: &str) -> bool {
-        if self
-            .reservations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reservations
-            .values()
-            .any(|reserved| reserved == account)
+        if self.reservation_count.load(Ordering::Acquire) > 0
+            && self
+                .reservations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .reservations
+                .values()
+                .any(|reserved| reserved == account)
         {
             return false;
         }
@@ -283,16 +288,20 @@ impl SchedulerRegistry {
         state
             .reservations
             .insert(instance_id.to_string(), account_id.to_string());
+        self.reservation_count
+            .store(state.reservations.len(), Ordering::Release);
         Ok(())
     }
 
     pub fn release(&self, instance_id: &str) -> bool {
-        self.reservations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let mut state = self
             .reservations
-            .remove(instance_id)
-            .is_some()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = state.reservations.remove(instance_id).is_some();
+        self.reservation_count
+            .store(state.reservations.len(), Ordering::Release);
+        removed
     }
 
     pub fn reservations(&self) -> BTreeMap<String, String> {
@@ -320,10 +329,12 @@ impl SchedulerRegistry {
                 false
             }
         });
+        self.reservation_count
+            .store(state.reservations.len(), Ordering::Release);
         released
     }
 
-    pub fn update_settings(
+    fn apply_settings_locked(
         &self,
         next: SchedulerSettings,
         members: &[Arc<AccountMember>],
@@ -335,11 +346,43 @@ impl SchedulerRegistry {
         Ok(self.snapshot())
     }
 
+    pub fn update_settings(
+        &self,
+        next: SchedulerSettings,
+        members: &[Arc<AccountMember>],
+    ) -> std::io::Result<Arc<SchedulerSnapshot>> {
+        let _write = self
+            .settings_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.apply_settings_locked(next, members)
+    }
+
+    pub fn patch_settings(
+        &self,
+        mutate: impl FnOnce(&mut SchedulerSettings),
+    ) -> Result<SchedulerSettings, String> {
+        let _write = self
+            .settings_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut next = (*self.settings()).clone();
+        mutate(&mut next);
+        persist_json(&self.settings_path, &next).map_err(|err| err.to_string())?;
+        self.settings.store(Arc::new(next.clone()));
+        self.state_parse_failed.store(false, Ordering::Release);
+        Ok(next)
+    }
+
     pub fn set_order(
         &self,
         order: &[String],
         members: &[Arc<AccountMember>],
     ) -> std::io::Result<Arc<SchedulerSnapshot>> {
+        let _write = self
+            .settings_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let known: BTreeSet<&str> = members.iter().map(|member| member.id.as_str()).collect();
         let mut next = (*self.settings()).clone();
         next.priorities.clear();
@@ -348,7 +391,7 @@ impl SchedulerRegistry {
                 next.priorities.insert(id.clone(), priority as u32);
             }
         }
-        self.update_settings(next, members)
+        self.apply_settings_locked(next, members)
     }
 
     pub fn reconcile(&self, members: &[Arc<AccountMember>]) {
@@ -604,9 +647,13 @@ fn persist_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     }
     let temp = path.with_extension(format!("tmp{}", uuid::Uuid::new_v4()));
     let mut file = std::fs::File::create(&temp)?;
-    file.write_all(&rendered)?;
-    file.sync_all()?;
-    std::fs::rename(&temp, path).inspect_err(|_| {
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&rendered)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    result.inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
 }

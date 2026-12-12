@@ -63,7 +63,9 @@ impl PluginClient for ManagedClient {
             fn drop(&mut self) {
                 let mut state = self.0.lifecycle.0.lock().unwrap();
                 state.active -= 1;
-                self.0.lifecycle.1.notify_all();
+                if state.closing && state.active == 0 {
+                    self.0.lifecycle.1.notify_all();
+                }
             }
         }
         let _admission = Admission(self);
@@ -311,7 +313,12 @@ unsafe extern "C" fn host_call_trampoline(
         &[]
     };
 
-    let result = (ctx.host)(&ctx.plugin_id, method_str, req_bytes);
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (ctx.host)(&ctx.plugin_id, method_str, req_bytes)
+    })) {
+        Ok(result) => result,
+        Err(_) => return 1,
+    };
     let out_bytes = match result {
         Ok(b) => b,
         Err(e) => {
@@ -338,7 +345,9 @@ unsafe extern "C" fn host_call_trampoline(
 
 unsafe extern "C" fn host_free_trampoline(ptr: *mut c_void, len: usize) {
     if !ptr.is_null() && len > 0 {
-        let layout = std::alloc::Layout::from_size_align(len, 1).unwrap();
+        let Ok(layout) = std::alloc::Layout::from_size_align(len, 1) else {
+            return;
+        };
         unsafe { std::alloc::dealloc(ptr as *mut u8, layout) };
     }
 }
@@ -360,6 +369,7 @@ pub type HostCallbackHandler =
 
 pub struct PluginHostInner {
     pub loaded: RwLock<HashMap<String, Arc<LoadedPlugin>>>,
+    plugin_count: AtomicUsize,
     pub active_versions: RwLock<HashMap<String, String>>,
     pub load_errors: RwLock<HashMap<String, (PathBuf, PluginError)>>,
     pub host_callback_handler: HostCallbackHandler,
@@ -369,6 +379,7 @@ impl PluginHostInner {
     pub fn new(handler: HostCallbackHandler) -> Self {
         Self {
             loaded: RwLock::new(HashMap::new()),
+            plugin_count: AtomicUsize::new(0),
             active_versions: RwLock::new(HashMap::new()),
             load_errors: RwLock::new(HashMap::new()),
             host_callback_handler: handler,
@@ -400,6 +411,7 @@ impl PluginHostInner {
                 return Ok(false);
             }
             loaded.remove(id);
+            self.plugin_count.store(loaded.len(), Ordering::Release);
             let mut versions = self.active_versions.write().unwrap();
             versions.remove(id);
             Ok(true)
@@ -451,6 +463,10 @@ impl PluginHost {
         Self {
             inner: Arc::new(PluginHostInner::new(handler)),
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.plugin_count.load(Ordering::Acquire) == 0
     }
 
     pub fn is_plugin_busy(&self, id: &str) -> bool {
@@ -685,11 +701,18 @@ impl PluginHost {
             active_calls,
         });
 
-        {
+        let displaced = {
             let mut loaded = self.inner.loaded.write().unwrap();
-            loaded.insert(id.to_string(), loaded_plugin.clone());
+            let previous = loaded.insert(id.to_string(), loaded_plugin.clone());
+            self.inner
+                .plugin_count
+                .store(loaded.len(), Ordering::Release);
             let mut versions = self.inner.active_versions.write().unwrap();
             versions.insert(id.to_string(), version.to_string());
+            previous
+        };
+        if let Some(previous) = displaced {
+            let _ = previous.client.try_shutdown();
         }
 
         Ok(loaded_plugin)
@@ -702,7 +725,9 @@ impl PluginHost {
 
     pub fn list_plugins(&self) -> Vec<Arc<LoadedPlugin>> {
         let loaded = self.inner.loaded.read().unwrap();
-        loaded.values().cloned().collect()
+        let mut plugins: Vec<Arc<LoadedPlugin>> = loaded.values().cloned().collect();
+        plugins.sort_by(|a, b| a.id.cmp(&b.id));
+        plugins
     }
 }
 

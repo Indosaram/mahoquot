@@ -2247,11 +2247,10 @@ pub fn window_deltas(samples: &[UsageSample], now_unix: i64) -> Vec<UsageWindowD
         .iter()
         .map(|(label, span)| {
             let cutoff = now_unix - span;
-            let baseline = samples
-                .iter()
-                .take_while(|sample| sample.unix <= cutoff)
-                .last()
-                .copied()
+            let idx = samples.partition_point(|sample| sample.unix <= cutoff);
+            let baseline = idx
+                .checked_sub(1)
+                .map(|i| samples[i])
                 .unwrap_or(UsageSample {
                     unix: cutoff,
                     requests: 0,
@@ -2332,12 +2331,12 @@ struct UsageSampleInner {
     migration_pending: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UsageSampleStore {
     path: std::path::PathBuf,
-    inner: std::sync::Mutex<UsageSampleInner>,
+    inner: std::sync::Arc<std::sync::Mutex<UsageSampleInner>>,
     /// Lines appended since the last full rewrite, used to bound compaction.
-    appended: std::sync::atomic::AtomicUsize,
+    appended: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Last observed quota snapshot per account, persisted so the console restores
@@ -2414,12 +2413,12 @@ impl UsageSampleStore {
         let appended = raw.lines().filter(|line| !line.trim().is_empty()).count();
         Self {
             path,
-            inner: std::sync::Mutex::new(UsageSampleInner {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(UsageSampleInner {
                 active: None,
                 entries,
                 migration_pending,
-            }),
-            appended: std::sync::atomic::AtomicUsize::new(appended),
+            })),
+            appended: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(appended)),
         }
     }
 
@@ -2457,9 +2456,13 @@ impl UsageSampleStore {
         entries
     }
 
-    /// Appends a sample, prunes anything older than the 7d quota horizon plus
-    /// margin, persists, and returns the retained window for delta computation.
-    pub fn push(&self, account_id: &str, sample: UsageSample) -> Vec<UsageSample> {
+    fn push_with<T>(
+        &self,
+        account_id: &str,
+        sample: UsageSample,
+        extract: impl FnOnce(&[UsageSample]) -> T,
+        default: T,
+    ) -> T {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         // Once membership is explicit, a sample for a departed account is
         // dropped instead of recreating its window.
@@ -2468,14 +2471,14 @@ impl UsageSampleStore {
             .as_ref()
             .is_some_and(|active| !active.contains(account_id))
         {
-            return Vec::new();
+            return default;
         }
         let window = inner.entries.entry(account_id.to_string()).or_default();
-        window.push(sample);
         let before = window.len();
+        window.push(sample);
         prune_window(window);
         let pruned = window.len() != before + 1;
-        let retained = window.clone();
+        let output = extract(window);
         if inner.migration_pending {
             match self.rewrite_log(&inner.entries) {
                 Ok(()) => {
@@ -2486,7 +2489,7 @@ impl UsageSampleStore {
                     tracing::warn!(path = %self.path.display(), %error, "usage sample migration failed; retaining legacy file for retry");
                 }
             }
-            return retained;
+            return output;
         }
         let record = SampleRecord {
             account_id: account_id.to_string(),
@@ -2508,7 +2511,25 @@ impl UsageSampleStore {
                 }
             }
         }
-        retained
+        output
+    }
+
+    /// Appends a sample, prunes anything older than the 7d quota horizon plus
+    /// margin, persists, and returns the retained window for delta computation.
+    pub fn push(&self, account_id: &str, sample: UsageSample) -> Vec<UsageSample> {
+        self.push_with(account_id, sample, <[UsageSample]>::to_vec, Vec::new())
+    }
+
+    /// Appends a sample, prunes anything older than the 7d quota horizon plus
+    /// margin, persists, and computes rolling window deltas in place without
+    /// cloning the retained sample ring.
+    pub fn push_and_deltas(&self, account_id: &str, sample: UsageSample) -> Vec<UsageWindowDelta> {
+        self.push_with(
+            account_id,
+            sample,
+            |window| window_deltas(window, sample.unix),
+            Vec::new(),
+        )
     }
 
     /// Publishes the live-id allowlist and drops every account id not in it,
@@ -2657,6 +2678,16 @@ pub fn parse_relay_account_usage(
     samples: Vec<UsageSample>,
     now_unix: i64,
 ) -> AccountUsage {
+    let windows = window_deltas(&samples, now_unix);
+    parse_relay_account_usage_with_deltas(payload, totals, windows, now_unix)
+}
+
+pub fn parse_relay_account_usage_with_deltas(
+    payload: &serde_json::Value,
+    totals: RelayUsageTotals,
+    windows: Vec<UsageWindowDelta>,
+    now_unix: i64,
+) -> AccountUsage {
     let mut buckets: Vec<QuotaBucket> = payload
         .get("limits")
         .and_then(|v| v.as_array())
@@ -2717,7 +2748,7 @@ pub fn parse_relay_account_usage(
         secondary,
         groups,
         totals: Some(totals),
-        windows: window_deltas(&samples, now_unix),
+        windows,
         observed_at_unix: Some(now_unix),
         ..Default::default()
     }

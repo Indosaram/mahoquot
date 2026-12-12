@@ -50,13 +50,12 @@ fn member_matches_provider_binding(
     binding: &mahoquot_registry::ProviderBinding,
     model_id: &mahoquot_registry::ModelId,
 ) -> bool {
-    if binding.policy == mahoquot_registry::ProviderPolicy::Open
-        && member.kind() == ProviderKind::Codex
-    {
+    let kind = member.kind();
+    if binding.policy == mahoquot_registry::ProviderPolicy::Open && kind == ProviderKind::Codex {
         return true;
     }
 
-    let kind_match = match member.kind() {
+    let kind_match = match kind {
         ProviderKind::Codex => provider_id.as_str() == "codex",
         ProviderKind::Antigravity => provider_id.as_str() == "antigravity",
         ProviderKind::Claude => provider_id.as_str() == "claude",
@@ -72,26 +71,20 @@ fn member_matches_provider_binding(
         return false;
     }
 
-    if member.kind() == ProviderKind::Generic {
-        if let Some((_, models)) = member.generic_models() {
-            if !models.is_empty() {
-                let upstream = binding.effective_upstream_id(model_id);
-                return models
-                    .iter()
-                    .any(|m| m == model_id.as_str() || m == upstream);
-            }
-        }
+    if kind == ProviderKind::Generic {
+        let upstream = binding.effective_upstream_id(model_id);
+        return member.generic_supports_model(model_id.as_str(), upstream);
     }
 
-    if member.kind() == ProviderKind::Devin {
+    if kind == ProviderKind::Devin {
         let upstream = binding.effective_upstream_id(model_id);
         return member.supports_devin_model(model_id.as_str(), model_id.as_str(), upstream);
     }
 
-    if member.kind() == ProviderKind::Antigravity {
+    if kind == ProviderKind::Antigravity {
         let upstream = binding.effective_upstream_id(model_id);
-        return match member.antigravity_discovered_models() {
-            Some(models) => models.get(upstream).and_then(|m| m.available) == Some(true),
+        return match member.antigravity_model_available(upstream) {
+            Some(available) => available,
             None => binding.source != mahoquot_registry::CatalogSource::Discovered,
         };
     }
@@ -342,14 +335,20 @@ pub fn scoped_model_entries(
     let visible = expand_prefixed_models(visible, &permitted, &pool.registry);
     // Keep the published entry order and any account-contributed models that
     // projection alone would not reproduce.
+    let visible_ids: std::collections::HashSet<&str> = visible
+        .iter()
+        .map(|candidate| candidate.id.as_str())
+        .collect();
     let mut entries: Vec<ModelEntry> = pool
         .models
         .iter()
-        .filter(|entry| visible.iter().any(|candidate| candidate.id == entry.id))
+        .filter(|entry| visible_ids.contains(entry.id.as_str()))
         .cloned()
         .collect();
+    let mut kept_ids: std::collections::HashSet<String> =
+        entries.iter().map(|kept| kept.id.clone()).collect();
     for entry in visible {
-        if !entries.iter().any(|kept| kept.id == entry.id) {
+        if kept_ids.insert(entry.id.clone()) {
             entries.push(entry);
         }
     }
@@ -442,11 +441,12 @@ pub fn find_model_entry(
     scoped_key: Option<&std::sync::Arc<crate::management::settings::ScopedApiKey>>,
     id: &str,
 ) -> Option<ModelEntry> {
-    let mut seen = std::collections::HashSet::new();
-    resolve_visible_models(pool, scoped_key)
-        .into_iter()
-        .filter(|entry| seen.insert(entry.id.clone()))
-        .find(|entry| entry.id == id)
+    match scoped_key {
+        Some(scoped) => scoped_model_entries(pool, scoped)
+            .into_iter()
+            .find(|entry| entry.id == id),
+        None => pool.models.iter().find(|entry| entry.id == id).cloned(),
+    }
 }
 
 pub fn single_model_payload(entry: &ModelEntry, created_unix: i64) -> Value {

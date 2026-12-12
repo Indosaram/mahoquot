@@ -552,7 +552,7 @@ pub fn build_with_native_profile(
     let fingerprint_text = first_user_text(obj);
     let mut billing = format!(
         "{BILLING_PREFIX} cc_version={version}.{}; cc_entrypoint={entrypoint}; cch=00000;",
-        fingerprint(&fingerprint_text, &version)
+        fingerprint(fingerprint_text, &version)
     );
     if subagent {
         billing.push_str(" cc_is_subagent=true;");
@@ -881,11 +881,15 @@ fn is_probe(body: &Value) -> bool {
 }
 
 pub fn fingerprint(text: &str, version: &str) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let sampled: Vec<u16> = [4usize, 7, 20]
-        .iter()
-        .map(|&i| units.get(i).copied().unwrap_or(b'0' as u16))
-        .collect();
+    let mut sampled = [b'0' as u16; 3];
+    for (i, unit) in text.encode_utf16().take(21).enumerate() {
+        match i {
+            4 => sampled[0] = unit,
+            7 => sampled[1] = unit,
+            20 => sampled[2] = unit,
+            _ => {}
+        }
+    }
     let picked = String::from_utf16_lossy(&sampled);
     let digest =
         crate::request_history::sha256(format!("{FINGERPRINT_SALT}{picked}{version}").as_bytes());
@@ -916,20 +920,19 @@ fn first_user_index(obj: &Map<String, Value>) -> Option<usize> {
         .position(|m| m["role"] == "user")
 }
 
-fn first_user_text(obj: &Map<String, Value>) -> String {
+fn first_user_text(obj: &Map<String, Value>) -> &str {
     let Some(idx) = first_user_index(obj) else {
-        return String::new();
+        return "";
     };
     match &obj["messages"][idx]["content"] {
-        Value::String(s) => s.clone(),
+        Value::String(s) => s.as_str(),
         Value::Array(parts) => parts
             .iter()
             .filter(|p| p["type"] == "text")
             .filter_map(|p| p["text"].as_str())
             .find(|t| !is_reminder(t))
-            .unwrap_or_default()
-            .to_string(),
-        _ => String::new(),
+            .unwrap_or_default(),
+        _ => "",
     }
 }
 
@@ -995,17 +998,17 @@ fn enforce_cache_limit(body: &mut Value, max: usize) {
     });
 }
 
-fn key_rank(key: &str, top: bool) -> (usize, String) {
+fn key_rank(key: &str, top: bool) -> (usize, &str) {
     if top {
         return (
             BODY_ORDER
                 .iter()
                 .position(|k| *k == key)
                 .unwrap_or(BODY_ORDER.len()),
-            key.to_string(),
+            key,
         );
     }
-    let nested = [
+    const NESTED: [&str; 10] = [
         "type",
         "role",
         "id",
@@ -1017,24 +1020,24 @@ fn key_rank(key: &str, top: bool) -> (usize, String) {
         "description",
         "input_schema",
     ];
-    match nested.iter().position(|k| *k == key) {
-        Some(p) => (p, String::new()),
-        None if key == "cache_control" => (usize::MAX, String::new()),
-        None => (nested.len(), key.to_string()),
+    match NESTED.iter().position(|k| *k == key) {
+        Some(p) => (p, ""),
+        None if key == "cache_control" => (usize::MAX, ""),
+        None => (NESTED.len(), key),
     }
 }
 
 fn write_value(out: &mut Vec<u8>, value: &Value, top: bool) {
     match value {
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by_key(|k| key_rank(k, top));
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_by_key(|&k| key_rank(k, top));
             out.push(b'{');
             for (i, key) in keys.into_iter().enumerate() {
                 if i > 0 {
                     out.push(b',');
                 }
-                out.extend(serde_json::to_vec(key).expect("string"));
+                serde_json::to_writer(&mut *out, key).expect("string");
                 out.push(b':');
                 write_value(out, &map[key], false);
             }
@@ -1050,12 +1053,12 @@ fn write_value(out: &mut Vec<u8>, value: &Value, top: bool) {
             }
             out.push(b']');
         }
-        other => out.extend(serde_json::to_vec(other).expect("scalar")),
+        other => serde_json::to_writer(&mut *out, other).expect("scalar"),
     }
 }
 
 fn serialize_ordered(body: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(256);
     write_value(&mut out, body, true);
     out
 }
@@ -1083,8 +1086,7 @@ pub fn sign_cch(body: &mut [u8]) -> Result<(), String> {
         return Ok(());
     };
     body[offset..offset + 5].copy_from_slice(b"00000");
-    let normalized = normalize_cch(body)?;
-    let hash = xxhash_rust::xxh64::xxh64(&normalized, CCH_SEED);
+    let hash = hash_normalized_cch(body)?;
     body[offset..offset + 5].copy_from_slice(format!("{:05x}", hash & 0xFFFFF).as_bytes());
     Ok(())
 }
@@ -1103,7 +1105,7 @@ struct Member {
     excluded: bool,
 }
 
-fn normalize_cch(body: &[u8]) -> Result<Vec<u8>, String> {
+fn hash_normalized_cch(body: &[u8]) -> Result<u64, String> {
     let mut s = Scanner {
         b: body,
         pos: 0,
@@ -1115,17 +1117,21 @@ fn normalize_cch(body: &[u8]) -> Result<Vec<u8>, String> {
         return Err(format!("unexpected JSON data at byte {}", s.pos));
     }
     s.edits.sort();
-    let mut out = Vec::with_capacity(body.len());
+    let mut hasher = xxhash_rust::xxh64::Xxh64::new(CCH_SEED);
     let mut last = 0;
     for (start, end) in s.edits {
         if start < last {
             return Err("overlapping CCH edit".into());
         }
-        out.extend_from_slice(&body[last..start]);
+        if last < start {
+            hasher.update(&body[last..start]);
+        }
         last = end;
     }
-    out.extend_from_slice(&body[last..]);
-    Ok(out)
+    if last < body.len() {
+        hasher.update(&body[last..]);
+    }
+    Ok(hasher.digest())
 }
 
 impl Scanner<'_> {

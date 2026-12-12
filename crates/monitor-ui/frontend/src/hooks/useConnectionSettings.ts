@@ -69,6 +69,7 @@ interface ConnectionSettingsArgs {
   clients: GatewayClients;
   loadState: LoadState;
   surface: string;
+  enabled?: boolean;
   setNotice: SetText;
   setPending: SetText;
 }
@@ -82,6 +83,7 @@ export function useConnectionSettings({
   clients,
   loadState,
   surface,
+  enabled = true,
   setNotice,
   setPending,
 }: ConnectionSettingsArgs) {
@@ -117,7 +119,30 @@ export function useConnectionSettings({
     if (wasOnline && loadState !== "online" && settingsLoaded) setSettingsLoaded(false);
   }, [loadState, setSettingsLoaded, settingsLoaded]);
 
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const setNoticeRef = useRef(setNotice);
+  setNoticeRef.current = setNotice;
+  const inFlightRef = useRef<{
+    readonly clients: GatewayClients;
+    readonly controller: AbortController;
+  } | null>(null);
+
+  useEffect(
+    () => () => {
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
+    void surface;
+    if (!enabled) {
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+      return;
+    }
     // Start the scalar read at mount (H1): the Save gate must be armed before
     // the settings card first renders, so reads cannot wait for a settings
     // visit or for loadState to settle. A failure stays silent off-surface and
@@ -128,24 +153,39 @@ export function useConnectionSettings({
     // A prior run may have populated the form while this run was orphaned by a
     // dep change; reconcile the store instead of leaving it on "loading".
     if (settingsLoaded) {
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
       if (getSettingsScalarsStatus() !== "error") setSettingsScalarsStatus("loaded");
       return;
     }
-    if (loadState === "relay-locked") return;
-    let active = true;
+    if (loadState === "relay-locked") {
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+      return;
+    }
+    // Keep an in-flight batch for the same gateway client instead of restarting
+    // all six GETs solely because loadState moved from "loading" to "online".
+    if (inFlightRef.current && inFlightRef.current.clients === clients) return;
+    inFlightRef.current?.controller.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    inFlightRef.current = { clients, controller };
     setSettingsScalarsStatus("loading");
     void Promise.all([
-      clients.management.scalar("proxy-url"),
-      clients.management.scalar("routing/strategy"),
-      clients.management.scalar("request-retry"),
-      clients.management.scalar("logging-to-file"),
-      clients.management.scalar("codex-fast-mode"),
-      clients.management.scalar("proxy-providers").then(parseLoadedProxyProviders, () => null),
+      clients.management.scalar("proxy-url", { signal }),
+      clients.management.scalar("routing/strategy", { signal }),
+      clients.management.scalar("request-retry", { signal }),
+      clients.management.scalar("logging-to-file", { signal }),
+      clients.management.scalar("codex-fast-mode", { signal }),
+      clients.management
+        .scalar("proxy-providers", { signal })
+        .then(parseLoadedProxyProviders, () => null),
     ])
       .then(([proxy, routing, retry, logging, fastMode, providers]) => {
-        if (!active) return;
+        if (inFlightRef.current?.controller !== controller || signal.aborted) return;
         const [proxyValue, routingValue, retryValue, loggingValue, fastModeValue] =
           ScalarsSchema.parse([proxy, routing, retry, logging, fastMode]);
+        inFlightRef.current = null;
         setProxyUrl(proxyValue["proxy-url"]);
         setRoutingStrategy(routingValue.strategy);
         setRequestRetry(String(retryValue["request-retry"]));
@@ -156,28 +196,27 @@ export function useConnectionSettings({
         setProvidersLoaded(providers !== null);
       })
       .catch((error: unknown) => {
-        if (active) {
-          setSettingsScalarsStatus("error");
-          // Only surface the failure while the settings card is visible; elsewhere
-          // the Save gate + inline alert cover it when the user arrives.
-          if (surface === "settings") {
-            setNotice(actionFailed(error));
-          }
+        if (inFlightRef.current?.controller !== controller || signal.aborted) return;
+        inFlightRef.current = null;
+        setSettingsScalarsStatus("error");
+        // Only surface the failure while the settings card is visible; elsewhere
+        // the Save gate + inline alert cover it when the user arrives.
+        if (surfaceRef.current === "settings") {
+          setNoticeRef.current(actionFailed(error));
         }
       });
-    return () => {
-      active = false;
-    };
-  }, [clients, loadState, setNotice, settingsLoaded, setSettingsLoaded, surface]);
+  }, [clients, enabled, loadState, settingsLoaded, setSettingsLoaded, surface]);
 
   // The provider table failed while the other scalars loaded: retry just that
   // read on the same triggers (gateway back online, settings reopened) so the
   // provider Save gate can open without re-reading the whole batch.
   useEffect(() => {
-    if (!settingsLoaded || providersLoaded || loadState === "relay-locked") return;
+    void surface;
+    if (!enabled || !settingsLoaded || providersLoaded || loadState === "relay-locked") return;
     let active = true;
+    const controller = new AbortController();
     void clients.management
-      .scalar("proxy-providers")
+      .scalar("proxy-providers", { signal: controller.signal })
       .then(parseLoadedProxyProviders, () => null)
       .then((providers) => {
         if (!active || !providers) return;
@@ -186,8 +225,9 @@ export function useConnectionSettings({
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [clients, loadState, providersLoaded, settingsLoaded]);
+  }, [clients, enabled, loadState, providersLoaded, settingsLoaded, surface]);
 
   const saveProxySettings = useCallback(async () => {
     const retry = Number(requestRetry);

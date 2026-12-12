@@ -69,6 +69,14 @@ const emptyStats: AdminStats = {
  * for the charts. It follows the chart's selected range so the opening request
  * never drags the gateway's whole month-long retention across the wire.
  */
+export interface UseGatewayPollingOptions {
+  readonly includeTelemetry?: boolean;
+  readonly includeModels?: boolean;
+  readonly paused?: boolean;
+  /** Runs one initial round while paused (e.g. collapsed notch hydration) without arming the repeat timer. */
+  readonly allowInitialWhenPaused?: boolean;
+}
+
 export function useGatewayPolling(
   clients: GatewayClients,
   historyMinutes: number = DEFAULT_HISTORY_MINUTES,
@@ -76,7 +84,14 @@ export function useGatewayPolling(
    * round (measured 137KB), so a background poll must not ship it while that
    * surface is closed. */
   includeLogTail = true,
+  options: UseGatewayPollingOptions = {},
 ) {
+  const {
+    includeTelemetry = true,
+    includeModels = true,
+    paused = false,
+    allowInitialWhenPaused = false,
+  } = options;
   const [stats, setStats] = useState<AdminStats>(emptyStats);
   const [credentials, setCredentials] = useState<readonly AuthFileItem[]>([]);
   const [logs, setLogs] = useState<readonly LogRecord[]>([]);
@@ -93,7 +108,21 @@ export function useGatewayPolling(
   const [modelRegistryError, setModelRegistryError] = useState("");
   const [gatewayModels, setGatewayModels] = useState<readonly GatewayModelEntry[]>([]);
   const firstLoad = useRef(true);
+  const hasAttemptedInitialLoad = useRef(false);
   const hasSucceeded = useRef(false);
+  const relayLockedRef = useRef(false);
+  const activeRoundRef = useRef(false);
+  const initialPausedDoneRef = useRef(false);
+  const roundAbortRef = useRef<AbortController | null>(null);
+  const resumePollRef = useRef<(() => void) | null>(null);
+  const pausedRef = useRef(paused);
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+  const allowInitialWhenPausedRef = useRef(allowInitialWhenPaused);
+  useEffect(() => {
+    allowInitialWhenPausedRef.current = allowInitialWhenPaused;
+  }, [allowInitialWhenPaused]);
   // Read through a ref so a chart range change does not invalidate `runRound`, which
   // would restart the poll loop and abort the round already in flight.
   const historyMinutesRef = useRef(historyMinutes);
@@ -110,13 +139,20 @@ export function useGatewayPolling(
     mounted.current = true;
     return () => {
       mounted.current = false;
+      activeRoundRef.current = false;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
     };
   }, []);
   if (prevClientsRef.current !== clients) {
     prevClientsRef.current = clients;
     pollGeneration.current += 1;
     firstLoad.current = true;
+    hasAttemptedInitialLoad.current = false;
     hasSucceeded.current = false;
+    relayLockedRef.current = false;
+    activeRoundRef.current = false;
+    initialPausedDoneRef.current = false;
     usageRefreshAt.current = 0;
   }
 
@@ -162,8 +198,9 @@ export function useGatewayPolling(
   useEffect(() => {
     if (loadState !== "online") return;
     let active = true;
+    const controller = new AbortController();
     void clients.admin
-      .health()
+      .health({ signal: controller.signal })
       .then((health) => {
         if (!active) return;
         if (health.api_schema !== EXPECTED_API_SCHEMA) {
@@ -179,6 +216,7 @@ export function useGatewayPolling(
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [clients, loadState]);
 
@@ -208,112 +246,126 @@ export function useGatewayPolling(
   const runRound = useCallback(async (): Promise<RoundOutcome> => {
     if (!mounted.current || prevClientsRef.current !== clients) return "superseded";
     const generation = ++pollGeneration.current;
-    if (firstLoad.current) setLoadState("loading");
-    // One round is a stats snapshot plus four independent reads. They used to
-    // run in sequence, so a slow snapshot also held back credentials and logs:
-    // the gateway answered both in under a second, yet the Accounts and Logs
-    // surfaces stayed empty until the whole snapshot finished. Start the
-    // snapshot now, but never let it gate the reads.
-    //
-    // Only the first round carries the bucket history that backfills the
-    // charts; every later round asks for the live counters alone.
-    //
-    // That history is the expensive half of the response -- the gateway
-    // serializes one bucket per minute of every minute it is asked for,
-    // measured at 556KB/5.3s for a day and 21.6MB/82s for its full month of
-    // retention -- and the console only reads it when the dedicated
-    // `history/stats` source fails, so the stored chart range must not size the
-    // opening request. A day keeps the fallback charts useful and lands well
-    // inside the stats deadline whichever range the switcher has stored.
-    const wantsHistory = firstLoad.current;
-    const statsAttempt = clients.admin
-      .stats(
-        wantsHistory
-          ? { historyMinutes: Math.min(historyMinutesRef.current, MAX_BACKFILL_MINUTES) }
-          : { historyMinutes: 0 },
-      )
-      .then(
-        (stats) => ({ stats }) as const,
-        (error: unknown) => ({ error }) as const,
-      );
-    hasSucceeded.current = true;
-    // These are independent so failures in optional services do not strip credentials.
-    const [credentialResult, logResult, registryResult, modelsResult] = await Promise.allSettled([
-      clients.management.credentials(),
-      // Undefined means this round skipped the tail: the previous records stay
-      // as they are instead of being replaced with an empty list.
-      includeLogTail ? clients.management.logs(LOG_TAIL_LIMIT) : Promise.resolve(undefined),
-      clients.management.modelRegistryStatus(),
-      clients.management.models(),
-    ]);
-    if (generation !== pollGeneration.current) return "superseded";
-    // A transient rejection keeps the last good inventory/models (unknown is
-    // not empty); the [clients] reset effect clears them on a gateway switch.
-    if (credentialResult.status === "fulfilled") {
-      setCredentials(credentialResult.value);
-      setCredentialsError("");
-      setInventoryState("ready");
-    } else {
-      setInventoryState("error");
-      setCredentialsError(
-        credentialResult.reason instanceof Error
-          ? credentialResult.reason.message
-          : "unknown error",
-      );
+    roundAbortRef.current?.abort();
+    const controller = new AbortController();
+    roundAbortRef.current = controller;
+    const { signal } = controller;
+    activeRoundRef.current = true;
+    if (!hasAttemptedInitialLoad.current) {
+      hasAttemptedInitialLoad.current = true;
+      setLoadState("loading");
     }
-    if (logResult.status === "fulfilled") {
-      if (logResult.value) {
-        setLogs(logResult.value.records);
-        setLogsError("");
+    try {
+      const wantsHistory = firstLoad.current;
+      const statsAttempt = clients.admin
+        .stats(
+          wantsHistory
+            ? { historyMinutes: Math.min(historyMinutesRef.current, MAX_BACKFILL_MINUTES), signal }
+            : { historyMinutes: 0, signal },
+        )
+        .then(
+          (stats) => ({ stats }) as const,
+          (error: unknown) => ({ error }) as const,
+        );
+      // These are independent so failures in optional services do not strip credentials.
+      const [credentialResult, logResult, registryResult, modelsResult] = await Promise.allSettled([
+        clients.management.credentials({ signal }),
+        // Undefined means this round skipped the tail: the previous records stay
+        // as they are instead of being replaced with an empty list.
+        includeLogTail
+          ? clients.management.logs(LOG_TAIL_LIMIT, { signal })
+          : Promise.resolve(undefined),
+        includeModels
+          ? clients.management.modelRegistryStatus({ signal })
+          : Promise.resolve(undefined),
+        includeModels ? clients.management.models({ signal }) : Promise.resolve(undefined),
+      ]);
+      if (generation !== pollGeneration.current) return "superseded";
+      // A transient rejection keeps the last good inventory/models (unknown is
+      // not empty); the [clients] reset effect clears them on a gateway switch.
+      if (credentialResult.status === "fulfilled") {
+        setCredentials(credentialResult.value);
+        setCredentialsError("");
+        setInventoryState("ready");
+      } else {
+        setInventoryState("error");
+        setCredentialsError(
+          credentialResult.reason instanceof Error
+            ? credentialResult.reason.message
+            : "unknown error",
+        );
       }
-    } else {
-      setLogs([]);
-      setLogsError(logResult.reason instanceof Error ? logResult.reason.message : "unknown error");
-    }
-    if (registryResult.status === "fulfilled") {
-      setModelRegistryStatus(registryResult.value);
-      setModelRegistryError("");
-    } else {
-      setModelRegistryStatus(null);
-      setModelRegistryError(
-        registryResult.reason instanceof Error ? registryResult.reason.message : "unknown error",
-      );
-    }
-    if (modelsResult.status === "fulfilled") {
-      setGatewayModels(modelsResult.value);
-    }
-    // The snapshot finishes last because it is by far the slowest read; the
-    // gateway serializes its whole telemetry store with it.
-    const attempt = await statsAttempt;
-    if (generation !== pollGeneration.current) return "superseded";
-    if ("stats" in attempt) {
-      const nextStats = attempt.stats;
-      setStats(nextStats);
-      const now = Date.now();
-      setTelemetry((samples) => {
-        // A round that asked for history owns the chart state, including an
-        // empty one: that is how a gateway switch clears the previous samples.
-        // A live-only round carries no buckets, so append it to keep the
-        // charts moving between full reads.
-        if (wantsHistory && Array.isArray(nextStats.history)) {
-          return persistedTelemetrySamples(nextStats.history);
+      if (logResult.status === "fulfilled") {
+        if (logResult.value) {
+          setLogs(logResult.value.records);
+          setLogsError("");
         }
-        return appendTelemetrySample(samples, nextStats, now);
-      });
-      setLoadState("online");
-      setFetchedAt(now);
-      setGatewayLifecycle("running");
-      firstLoad.current = false;
-      return "ok";
+      } else {
+        setLogs([]);
+        setLogsError(
+          logResult.reason instanceof Error ? logResult.reason.message : "unknown error",
+        );
+      }
+      if (registryResult.status === "fulfilled") {
+        if (registryResult.value !== undefined) {
+          setModelRegistryStatus(registryResult.value);
+          setModelRegistryError("");
+        }
+      } else {
+        setModelRegistryStatus(null);
+        setModelRegistryError(
+          registryResult.reason instanceof Error ? registryResult.reason.message : "unknown error",
+        );
+      }
+      if (modelsResult.status === "fulfilled" && modelsResult.value !== undefined) {
+        setGatewayModels(modelsResult.value);
+      }
+      // The snapshot finishes last because it is by far the slowest read; the
+      // gateway serializes its whole telemetry store with it.
+      const attempt = await statsAttempt;
+      if (generation !== pollGeneration.current) return "superseded";
+      if ("stats" in attempt) {
+        const nextStats = attempt.stats;
+        setStats(nextStats);
+        const now = Date.now();
+        if (includeTelemetry) {
+          setTelemetry((samples) => {
+            // A round that asked for history owns the chart state, including an
+            // empty one: that is how a gateway switch clears the previous samples.
+            // A live-only round carries no buckets, so append it to keep the
+            // charts moving between full reads.
+            if (wantsHistory && Array.isArray(nextStats.history)) {
+              return persistedTelemetrySamples(nextStats.history);
+            }
+            return appendTelemetrySample(samples, nextStats, now);
+          });
+        }
+        setLoadState("online");
+        setFetchedAt(now);
+        setGatewayLifecycle("running");
+        hasSucceeded.current = true;
+        firstLoad.current = false;
+        relayLockedRef.current = false;
+        return "ok";
+      }
+      const error = attempt.error;
+      const locked = error instanceof GatewayError && error.status === 401;
+      relayLockedRef.current = locked;
+      setLoadState(
+        locked
+          ? "relay-locked"
+          : gatewayLifecycleRef.current === "stopped"
+            ? "stopped"
+            : "starting",
+      );
+      return locked ? "relay-locked" : "failed";
+    } finally {
+      if (generation === pollGeneration.current) {
+        activeRoundRef.current = false;
+        if (roundAbortRef.current === controller) roundAbortRef.current = null;
+      }
     }
-    const error = attempt.error;
-    const locked = error instanceof GatewayError && error.status === 401;
-    setLoadState(
-      locked ? "relay-locked" : gatewayLifecycleRef.current === "stopped" ? "stopped" : "starting",
-    );
-    firstLoad.current = false;
-    return locked ? "relay-locked" : "failed";
-  }, [clients, includeLogTail]);
+  }, [clients, includeLogTail, includeModels, includeTelemetry]);
 
   const refresh = useCallback(
     async (): Promise<boolean> => (await runRound()) === "ok",
@@ -360,34 +412,58 @@ export function useGatewayPolling(
 
   useEffect(() => {
     // Polls every 10s on a healthy gateway; each failed round doubles the
-    // delay (capped at 60s) so a down gateway is not hammered while hidden
-    // tabs stay paused.
+    // delay (capped at 60s) so a down gateway is not hammered. Stops arming
+    // timers while hidden or paused and restarts cleanly on resume.
+    const singleInitialOnly = paused && allowInitialWhenPaused;
+    if (paused && (!allowInitialWhenPaused || initialPausedDoneRef.current)) {
+      resumePollRef.current = null;
+      return () => {
+        pollGeneration.current += 1;
+        roundAbortRef.current?.abort();
+        roundAbortRef.current = null;
+        activeRoundRef.current = false;
+      };
+    }
     let timer = 0;
     let delay = POLL_INTERVAL_MS;
     let cancelled = false;
     const tick = async () => {
-      if (document.hidden) {
-        timer = window.setTimeout(tick, delay);
-        return;
-      }
+      timer = 0;
+      if (cancelled || document.hidden) return;
+      if (singleInitialOnly && initialPausedDoneRef.current) return;
       const outcome = await runRound();
       // A 401 means the gateway rejected our credentials. Five failed
       // management calls trip its brute-force guard and ban this machine for
       // 30 minutes, so stop polling until the key changes: a new key rebuilds
       // `clients`, which restarts this effect and polls at once.
+      relayLockedRef.current = outcome === "relay-locked";
       if (outcome === "relay-locked") return;
+      if (singleInitialOnly) {
+        if (outcome !== "superseded") initialPausedDoneRef.current = true;
+        return;
+      }
       if (outcome !== "superseded") {
         delay = nextPollDelayMs(outcome === "ok", hasSucceeded.current, delay);
       }
-      if (!cancelled) timer = window.setTimeout(tick, delay);
+      if (!cancelled && !document.hidden) timer = window.setTimeout(tick, delay);
+    };
+    resumePollRef.current = () => {
+      if (cancelled || document.hidden || relayLockedRef.current || activeRoundRef.current) return;
+      window.clearTimeout(timer);
+      timer = 0;
+      void tick();
     };
     void tick();
     return () => {
       cancelled = true;
+      resumePollRef.current = null;
       pollGeneration.current += 1;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
+      activeRoundRef.current = false;
       window.clearTimeout(timer);
     };
-  }, [runRound]);
+  }, [allowInitialWhenPaused, paused, runRound]);
 
   useEffect(() => {
     // The console window is created hidden; the moment the OS brings it to
@@ -411,7 +487,15 @@ export function useGatewayPolling(
     let disposed = false;
     void currentWindow
       .onFocusChanged((event) => {
-        if (event.payload && !document.hidden) void refresh();
+        if (
+          event.payload &&
+          !document.hidden &&
+          !pausedRef.current &&
+          !relayLockedRef.current &&
+          !activeRoundRef.current
+        ) {
+          resumePollRef.current?.();
+        }
       })
       .then((fn) => {
         if (disposed) fn?.();
@@ -424,17 +508,30 @@ export function useGatewayPolling(
       disposed = true;
       unlisten?.();
     };
-  }, [refresh]);
+  }, []);
 
   useEffect(() => {
     // hidden tray/notch windows skip the poll; the moment one becomes visible
     // it must show fresh quota instead of waiting for the next tick
+    const canResumeOnVisible = () =>
+      !document.hidden &&
+      !relayLockedRef.current &&
+      !activeRoundRef.current &&
+      (!pausedRef.current ||
+        (allowInitialWhenPausedRef.current &&
+          !initialPausedDoneRef.current &&
+          !hasSucceeded.current));
     const onVisibility = () => {
-      if (!document.hidden) void refreshUsage().finally(() => void refresh());
+      if (!canResumeOnVisible()) return;
+      void refreshUsage().finally(() => {
+        if (canResumeOnVisible()) {
+          resumePollRef.current?.();
+        }
+      });
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [refresh, refreshUsage]);
+  }, [refreshUsage]);
 
   return {
     stats,

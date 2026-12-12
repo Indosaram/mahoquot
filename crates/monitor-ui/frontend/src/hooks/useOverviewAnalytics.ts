@@ -150,78 +150,96 @@ export function useOverviewAnalytics({
   const cacheRef = useRef<Map<string, CachedRawResponses>>(new Map());
   const generationRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
+  const roundAbortRef = useRef<AbortController | null>(null);
   // Null means the current analytics object did not come from a cache build
   // (initial empty state or a telemetry fallback); every analytics replacement
   // must either record the inputs it was built from or null this out.
   const lastBuildRef = useRef<BuiltFrom | null>(null);
-
   const prevClientsRef = useRef(clients);
-  if (prevClientsRef.current !== clients) {
-    prevClientsRef.current = clients;
-    cacheRef.current.clear();
-    generationRef.current += 1;
-  }
+  const clientsSwitchedRef = useRef(false);
+  const analyticsSourceRef = useRef<OverviewAnalytics["source"]>("telemetry");
 
-  const [analytics, setAnalytics] = useState<OverviewAnalytics>(() =>
-    EMPTY_ANALYTICS(dimension, metric, range),
+  const emptyAnalytics = useMemo(
+    () => EMPTY_ANALYTICS(dimension, metric, range),
+    [dimension, metric, range],
   );
+  const [analytics, setAnalytics] = useState<OverviewAnalytics>(emptyAnalytics);
   const [isLoading, setIsLoading] = useState<boolean>(enabled);
   const [error, setError] = useState<string>("");
 
-  const [previousInputs, setPreviousInputs] = useState({
-    cacheKey,
-    metric,
-    accounts,
-    samples,
-    enabled,
-    nowMs,
-    clients,
-  });
-  if (
-    previousInputs.cacheKey !== cacheKey ||
-    previousInputs.metric !== metric ||
-    previousInputs.accounts !== accounts ||
-    previousInputs.samples !== samples ||
-    previousInputs.enabled !== enabled ||
-    previousInputs.nowMs !== nowMs ||
-    previousInputs.clients !== clients
-  ) {
-    setPreviousInputs({ cacheKey, metric, accounts, samples, enabled, nowMs, clients });
-    if (enabled) {
-      const cached = cacheRef.current.get(cacheKey);
-      if (cached) {
-        const built: BuiltFrom = {
-          cacheKey,
-          metric,
-          ranking: cached.ranking,
-          series: cached.series,
-          totalSeries: cached.totalSeries,
-          nowMs: cached.nowMs,
-          accountsKey: accountIdentityKey(accounts),
-        };
-        if (!buildsMatch(lastBuildRef.current, built)) {
-          const next = buildCachedAnalytics(cached, dimension, metric, range, accounts);
-          lastBuildRef.current = next.built;
-          setAnalytics(next.analytics);
-        }
-        setIsLoading(false);
-      } else if (analytics.source === "telemetry" && previousInputs.clients === clients) {
-        lastBuildRef.current = null;
-        setAnalytics(
-          telemetryAnalytics({
-            samples,
-            dimension,
-            metric,
-            range,
-            nowMs: nowMs ?? Date.now(),
-            accounts,
-          }),
-        );
-      } else {
-        setIsLoading(true);
-      }
+  const emptyAnalyticsRef = useRef(emptyAnalytics);
+  emptyAnalyticsRef.current = emptyAnalytics;
+  analyticsSourceRef.current = analytics.source;
+
+  useEffect(() => {
+    if (prevClientsRef.current !== clients) {
+      prevClientsRef.current = clients;
+      clientsSwitchedRef.current = true;
+      cacheRef.current.clear();
+      generationRef.current += 1;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
+      lastBuildRef.current = null;
+      analyticsSourceRef.current = emptyAnalyticsRef.current.source;
+      setAnalytics(emptyAnalyticsRef.current);
+      setError("");
+      setIsLoading(enabled);
+    } else if (!enabled) {
+      generationRef.current += 1;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
     }
-  }
+  }, [clients, enabled]);
+
+  const didMountInputsRef = useRef(false);
+  const prevRoundKeyRef = useRef(`${cacheKey}|${enabled}`);
+  useEffect(() => {
+    const roundKey = `${cacheKey}|${enabled}`;
+    const roundKeyChanged = prevRoundKeyRef.current !== roundKey;
+    prevRoundKeyRef.current = roundKey;
+    if (!didMountInputsRef.current) {
+      didMountInputsRef.current = true;
+      return;
+    }
+    if (clientsSwitchedRef.current) {
+      clientsSwitchedRef.current = false;
+      return;
+    }
+    if (!enabled) return;
+    const cached = cacheRef.current.get(cacheKey);
+    if (cached) {
+      const built: BuiltFrom = {
+        cacheKey,
+        metric,
+        ranking: cached.ranking,
+        series: cached.series,
+        totalSeries: cached.totalSeries,
+        nowMs: cached.nowMs,
+        accountsKey: accountIdentityKey(accounts),
+      };
+      if (!buildsMatch(lastBuildRef.current, built)) {
+        const next = buildCachedAnalytics(cached, dimension, metric, range, accounts);
+        lastBuildRef.current = next.built;
+        analyticsSourceRef.current = next.analytics.source;
+        setAnalytics(next.analytics);
+      }
+      setIsLoading(false);
+    } else if (analyticsSourceRef.current === "telemetry" && prevClientsRef.current === clients) {
+      const next = telemetryAnalytics({
+        samples,
+        dimension,
+        metric,
+        range,
+        nowMs: nowMs ?? Date.now(),
+        accounts,
+      });
+      lastBuildRef.current = null;
+      analyticsSourceRef.current = next.source;
+      setAnalytics(next);
+    } else if (roundKeyChanged) {
+      setIsLoading(true);
+    }
+  }, [accounts, cacheKey, clients, dimension, enabled, metric, nowMs, range, samples]);
 
   // Keep latest values in refs for async callbacks
   const metricRef = useRef(metric);
@@ -240,6 +258,8 @@ export function useOverviewAnalytics({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
     };
   }, []);
 
@@ -255,6 +275,10 @@ export function useOverviewAnalytics({
       }
 
       const generation = ++generationRef.current;
+      roundAbortRef.current?.abort();
+      const controller = new AbortController();
+      roundAbortRef.current = controller;
+      const { signal } = controller;
       const roundNow = nowMsRef.current ?? Date.now();
 
       try {
@@ -264,21 +288,16 @@ export function useOverviewAnalytics({
           nowMs: roundNow,
         });
 
-        const rankingResp = await clients.management.historyStats(initialQueries.ranking);
-
-        if (!mountedRef.current || generation !== generationRef.current) {
-          return;
-        }
-
         // The series query stays unfiltered on purpose: filtering it to the
         // fetch-time top-N keys froze the cached series to whichever metric
         // was selected during that round, so a later metric switch rendered
         // the previous metric's key set instead of the selected metric's
         // amounts. Full-key series let every metric switch recompute
         // truthfully from the cached raw responses without a refetch.
-        const [seriesResp, totalSeriesResp] = await Promise.all([
-          clients.management.historyStats(initialQueries.series),
-          clients.management.historyStats(initialQueries.totalSeries),
+        const [rankingResp, seriesResp, totalSeriesResp] = await Promise.all([
+          clients.management.historyStats(initialQueries.ranking, { signal }),
+          clients.management.historyStats(initialQueries.series, { signal }),
+          clients.management.historyStats(initialQueries.totalSeries, { signal }),
         ]);
 
         if (!mountedRef.current || generation !== generationRef.current) {
@@ -302,6 +321,7 @@ export function useOverviewAnalytics({
         );
 
         lastBuildRef.current = built;
+        analyticsSourceRef.current = nextAnalytics.source;
         setAnalytics(nextAnalytics);
         setError("");
       } catch (err) {
@@ -331,8 +351,12 @@ export function useOverviewAnalytics({
         });
 
         lastBuildRef.current = null;
+        analyticsSourceRef.current = fallback.source;
         setAnalytics(fallback);
       } finally {
+        if (roundAbortRef.current === controller) {
+          roundAbortRef.current = null;
+        }
         if (mountedRef.current && generation === generationRef.current) {
           setIsLoading(false);
         }
@@ -347,9 +371,13 @@ export function useOverviewAnalytics({
   // Trigger a round on mount when enabled is true, and whenever range, dimension, clients, or enabled change
   useEffect(() => {
     if (!enabled) return;
-    void executeRound();
+    if (typeof document === "undefined" || !document.hidden) {
+      void executeRound();
+    }
     return () => {
       generationRef.current += 1;
+      roundAbortRef.current?.abort();
+      roundAbortRef.current = null;
     };
   }, [enabled, executeRound]);
 
@@ -393,7 +421,7 @@ export function useOverviewAnalytics({
 
   if (!enabled) {
     return {
-      analytics: EMPTY_ANALYTICS(dimension, metric, range),
+      analytics: emptyAnalytics,
       isLoading: false,
       error: "",
       refresh,

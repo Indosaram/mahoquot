@@ -261,7 +261,11 @@ pub fn build_http_client(proxy_url: Option<&str>) -> anyhow::Result<reqwest::Cli
         // The native client negotiates HTTP/2 over ALPN. An HTTP/1.1-only
         // gateway reaches the same endpoints with a different transport shape,
         // which is observable upstream even when the request body matches.
+        .connect_timeout(std::time::Duration::from_secs(15))
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(std::time::Duration::from_secs(30)))
+        .http2_keep_alive_timeout(std::time::Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .tcp_nodelay(true)
         .pool_idle_timeout(std::time::Duration::from_secs(90))
         .pool_max_idle_per_host(32)
@@ -295,7 +299,11 @@ pub fn build_decompressing_http_client(proxy_url: Option<&str>) -> anyhow::Resul
         // The native client negotiates HTTP/2 over ALPN. An HTTP/1.1-only
         // gateway reaches the same endpoints with a different transport shape,
         // which is observable upstream even when the request body matches.
+        .connect_timeout(std::time::Duration::from_secs(15))
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(std::time::Duration::from_secs(30)))
+        .http2_keep_alive_timeout(std::time::Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .tcp_nodelay(true)
         .pool_idle_timeout(std::time::Duration::from_secs(90))
         .pool_max_idle_per_host(32)
@@ -334,6 +342,9 @@ pub fn build_devin_http_client(
     let mut builder = reqwest::Client::builder()
         .http1_only()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(Some(std::time::Duration::from_secs(60)))
+        .pool_max_idle_per_host(32)
         .tcp_nodelay(true);
     match proxy_url {
         Some(url) if !url.trim().is_empty() && !is_direct_or_none(url) => {

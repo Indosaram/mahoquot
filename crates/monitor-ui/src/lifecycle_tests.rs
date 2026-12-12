@@ -504,7 +504,7 @@ async fn configured_status_uses_configured_http_endpoint_not_local_port() {
     let request = request_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    assert!(request.starts_with("GET /remote/admin/stats HTTP/1.1\r\n"));
+    assert!(request.starts_with("GET /remote/admin/stats?history_minutes=0 HTTP/1.1\r\n"));
     assert!(request
         .to_ascii_lowercase()
         .contains("authorization: bearer fixture-key\r\n"));

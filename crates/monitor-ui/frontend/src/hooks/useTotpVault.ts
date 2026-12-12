@@ -21,7 +21,7 @@ const PROFILE = "default";
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : "Desktop TOTP vault failed.";
 
-export const useTotpVault = (endpoint: string, enabled: boolean) => {
+export const useTotpVault = (endpoint: string, enabled: boolean, tickEnabled = enabled) => {
   const store = useMemo<TotpSecretStore>(
     () => ({
       read: () => readDesktopSecret(endpoint, PROFILE, "totp"),
@@ -142,29 +142,62 @@ export const useTotpVault = (endpoint: string, enabled: boolean) => {
     if (!enabled) return;
     let dispose: (() => void) | undefined;
     let cancelled = false;
-    void listenTotpVaultChanged(() => void reload()).then((unlisten) => {
-      if (cancelled) unlisten();
-      else dispose = unlisten;
-    });
+    void listenTotpVaultChanged(() => void reload())
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else dispose = unlisten;
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       dispose?.();
     };
   }, [enabled, reload]);
 
+  const hasEntries = entries.length > 0;
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !tickEnabled || !hasEntries) return;
     let timer = 0;
-    const tick = () => {
-      setNow(Date.now());
+    const schedule = () => {
       timer = window.setTimeout(tick, 1000 - (Date.now() % 1000));
     };
-    timer = window.setTimeout(tick, 1000 - (Date.now() % 1000));
-    return () => window.clearTimeout(timer);
-  }, [enabled]);
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        timer = 0;
+        return;
+      }
+      setNow(Date.now());
+      schedule();
+    };
+    if (typeof document === "undefined" || !document.hidden) {
+      setNow(Date.now());
+      schedule();
+    }
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      timer = 0;
+      if (!document.hidden) {
+        setNow(Date.now());
+        schedule();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [enabled, tickEnabled, hasEntries]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !tickEnabled) return;
+    if (entries.length === 0) {
+      setCodes((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
     let active = true;
     void generateCodes(entries, now)
       .then((generated) => {
@@ -176,7 +209,7 @@ export const useTotpVault = (endpoint: string, enabled: boolean) => {
     return () => {
       active = false;
     };
-  }, [enabled, entries, generateCodes, now]);
+  }, [enabled, tickEnabled, entries, generateCodes, now]);
 
   const changed = useCallback(async () => {
     if (isCurrent()) {

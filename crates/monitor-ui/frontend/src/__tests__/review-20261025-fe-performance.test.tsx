@@ -50,6 +50,7 @@ const credential = (name: string, type = "codex", email = name): AuthFileItem =>
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -279,7 +280,13 @@ function CartesianFixture({
   kind,
   hover,
   marker = 0,
-}: { kind: "bar" | "area"; hover: boolean; marker?: number }) {
+  bloom = "low",
+}: {
+  kind: "bar" | "area";
+  hover: boolean;
+  marker?: number;
+  bloom?: "off" | "low";
+}) {
   const ctx = useChartController({
     chartType: kind,
     data,
@@ -290,7 +297,7 @@ function CartesianFixture({
     animationDuration: 100,
     hovered: hover,
     markerIndex: marker,
-    bloom: "off",
+    bloom,
   });
   return (
     <ChartContext value={{ ...ctx, isMouseInChart: hover, hoverIndex: hover ? marker : null }}>
@@ -299,7 +306,7 @@ function CartesianFixture({
   );
 }
 const pieData = [{ name: "value", value: 2 }];
-function PieFixture({ hover }: { hover: boolean }) {
+function PieFixture({ hover, bloom = "low" }: { hover: boolean; bloom?: "off" | "low" }) {
   const ctx = usePolarController({
     chartType: "pie",
     data: pieData,
@@ -310,6 +317,7 @@ function PieFixture({ hover }: { hover: boolean }) {
     nameKey: "name",
     innerRadiusRatio: 0,
     animationDuration: 100,
+    bloom,
   });
   return (
     <PolarChartContext value={{ ...ctx, isMouseInChart: hover, hoverIndex: hover ? 0 : null }}>
@@ -322,6 +330,7 @@ describe("settled canvas frame ownership", () => {
   it.each(["bar", "pie", "reduced-area", "area"] as const)(
     "settles or intentionally twinkles: %s",
     (kind) => {
+      vi.useFakeTimers();
       const pending = new Map<number, FrameRequestCallback>();
       let sequence = 0;
       vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -363,10 +372,27 @@ describe("settled canvas frame ownership", () => {
           });
       };
       advance(0);
-      expect(pending.size).toBe(kind === "area" ? 1 : 0);
+      expect(pending.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(kind === "area" ? 1 : 0);
       expect(draws).toContain("paint");
       expect(draws.at(-1)).toBe("bloom");
+      if (kind === "area") {
+        const beforeWink = draws.length;
+        act(() => {
+          vi.advanceTimersByTime(99);
+        });
+        expect(pending.size).toBe(0);
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(pending.size).toBe(1);
+        advance(4000);
+        expect(draws.length).toBeGreaterThan(beforeWink);
+        expect(pending.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(1);
+      }
       mounted.rerender(view(false));
+      expect(vi.getTimerCount()).toBe(0);
       expect(pending.size).toBe(1);
       vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
       advance(4000);
@@ -378,10 +404,138 @@ describe("settled canvas frame ownership", () => {
       expect(pending.size).toBe(0);
       mounted.unmount();
       expect(pending.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
       for (const [event, listener] of add.mock.calls.filter(
         ([event]) => event === "visibilitychange",
       ))
         expect(remove).toHaveBeenCalledWith(event, listener);
+    },
+  );
+
+  it("cancels the 100ms area wink timer when hidden or unmounted and resumes when visible", () => {
+    vi.useFakeTimers();
+    const pending = new Map<number, FrameRequestCallback>();
+    let sequence = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      pending.set(++sequence, callback);
+      return sequence;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const draws: string[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return {
+        clearRect: () => {},
+        fillRect: () => draws.push("paint"),
+        drawImage: (source: unknown) =>
+          draws.push(source === this.previousElementSibling ? "bloom" : "copy"),
+        set fillStyle(_value: string) {},
+      } as unknown as CanvasRenderingContext2D;
+    });
+    const mounted = render(<CartesianFixture kind="area" hover={true} />);
+    const advance = (start: number) => {
+      for (let i = 1; i <= 240; i++)
+        act(() => {
+          const batch = [...pending.values()];
+          pending.clear();
+          for (const callback of batch) callback(start + i * 16);
+        });
+    };
+    advance(0);
+    expect(pending.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const hiddenSpy = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pending.size).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(pending.size).toBe(0);
+
+    hiddenSpy.mockReturnValue("visible");
+    const drawsBeforeResume = draws.length;
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(pending.size).toBe(1);
+    advance(5000);
+    expect(draws.length).toBeGreaterThan(drawsBeforeResume);
+    expect(pending.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    mounted.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(pending.size).toBe(0);
+  });
+
+  it.each(["area", "bar", "pie"] as const)(
+    "skips bloom blits when bloom is off and clears once when disabled dynamically: %s",
+    (kind) => {
+      vi.useFakeTimers();
+      const pending = new Map<number, FrameRequestCallback>();
+      let sequence = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        pending.set(++sequence, callback);
+        return sequence;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+      vi.stubGlobal("matchMedia", () => ({ matches: true }));
+      const draws: string[] = [];
+      let bloomClears = 0;
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+        this: HTMLCanvasElement,
+      ) {
+        return {
+          clearRect: () => {
+            if (this.previousElementSibling) bloomClears += 1;
+          },
+          fillRect: () => draws.push("paint"),
+          drawImage: (source: unknown) =>
+            draws.push(source === this.previousElementSibling ? "bloom" : "copy"),
+          set fillStyle(_value: string) {},
+        } as unknown as CanvasRenderingContext2D;
+      });
+      const advance = (start: number) => {
+        for (let i = 1; i <= 16; i++)
+          act(() => {
+            const batch = [...pending.values()];
+            pending.clear();
+            for (const callback of batch) callback(start + i * 16);
+          });
+      };
+      const fixture = (hover: boolean, bloom: "off" | "low") =>
+        kind === "pie" ? (
+          <PieFixture hover={hover} bloom={bloom} />
+        ) : (
+          <CartesianFixture kind={kind} hover={hover} bloom={bloom} />
+        );
+
+      const mounted = render(fixture(true, "off"));
+      advance(0);
+      expect(draws).toContain("paint");
+      expect(draws).not.toContain("bloom");
+      expect(bloomClears).toBe(0);
+
+      mounted.rerender(fixture(true, "low"));
+      advance(500);
+      expect(draws).toContain("bloom");
+
+      const clearsBeforeOff = bloomClears;
+      const bloomDrawsBeforeOff = draws.filter((entry) => entry === "bloom").length;
+      mounted.rerender(fixture(true, "off"));
+      advance(1000);
+      expect(bloomClears).toBe(clearsBeforeOff + 1);
+      expect(draws.filter((entry) => entry === "bloom")).toHaveLength(bloomDrawsBeforeOff);
+
+      mounted.rerender(fixture(false, "off"));
+      advance(1500);
+      expect(bloomClears).toBe(clearsBeforeOff + 1);
+      expect(draws.filter((entry) => entry === "bloom")).toHaveLength(bloomDrawsBeforeOff);
     },
   );
 });

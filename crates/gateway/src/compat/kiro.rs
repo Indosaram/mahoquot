@@ -922,9 +922,11 @@ impl KiroDecoder {
             self.decode_json(&bytes, out);
             return;
         }
-        while self.wire.len() >= 12 && !self.completed {
-            let total = u32::from_be_bytes(self.wire[..4].try_into().unwrap()) as usize;
-            let headers = u32::from_be_bytes(self.wire[4..8].try_into().unwrap()) as usize;
+        let mut consumed = 0usize;
+        while !self.completed && self.wire.len().saturating_sub(consumed) >= 12 {
+            let slice = &self.wire[consumed..];
+            let total = u32::from_be_bytes(slice[..4].try_into().unwrap()) as usize;
+            let headers = u32::from_be_bytes(slice[4..8].try_into().unwrap()) as usize;
             if total > MAX_KIRO_FRAME_BYTES {
                 self.fail("Kiro frame exceeds the size limit".to_string(), out);
                 return;
@@ -933,47 +935,84 @@ impl KiroDecoder {
                 self.fail("Invalid Kiro event-stream framing".to_string(), out);
                 return;
             }
-            if self.wire.len() < total {
-                return;
+            if slice.len() < total {
+                break;
             }
-            let frame: Vec<u8> = self.wire.drain(..total).collect();
+            let frame = &slice[..total];
             let mut cursor = 12;
             let header_end = 12 + headers;
             let mut error_type = None;
             while cursor < header_end {
                 let name_len = frame[cursor] as usize;
                 cursor += 1;
-                if cursor + name_len + 3 > header_end || frame[cursor + name_len] != 7 {
+                if cursor + name_len >= header_end {
                     self.fail("Invalid Kiro event-stream headers".to_string(), out);
                     return;
                 }
                 let name = &frame[cursor..cursor + name_len];
+                let value_type = frame[cursor + name_len];
                 cursor += name_len + 1;
-                let len =
-                    u16::from_be_bytes(frame[cursor..cursor + 2].try_into().unwrap()) as usize;
-                cursor += 2;
-                if cursor + len > header_end {
+                let value_len = match value_type {
+                    0 | 1 => 0,
+                    2 => 1,
+                    3 => 2,
+                    4 => 4,
+                    5 | 8 => 8,
+                    9 => 16,
+                    6 | 7 => {
+                        if cursor + 2 > header_end {
+                            self.fail("Invalid Kiro event-stream headers".to_string(), out);
+                            return;
+                        }
+                        let len = u16::from_be_bytes(frame[cursor..cursor + 2].try_into().unwrap())
+                            as usize;
+                        cursor += 2;
+                        len
+                    }
+                    _ => {
+                        self.fail("Invalid Kiro event-stream headers".to_string(), out);
+                        return;
+                    }
+                };
+                if cursor + value_len > header_end {
                     self.fail("Invalid Kiro event-stream headers".to_string(), out);
                     return;
                 }
-                let value = &frame[cursor..cursor + len];
-                if name == b":message-type" && (value == b"exception" || value == b"error") {
-                    error_type = Some(String::from_utf8_lossy(value).into_owned());
+                if value_type == 7 && name == b":message-type" {
+                    let value = &frame[cursor..cursor + value_len];
+                    if value == b"exception" || value == b"error" {
+                        error_type = Some(String::from_utf8_lossy(value).into_owned());
+                    }
                 }
-                cursor += len;
+                cursor += value_len;
             }
-            let payload = &frame[header_end..total - 4];
+            let payload_start = consumed + header_end;
+            let payload_end = consumed + total - 4;
+            consumed += total;
             if let Some(error_type) = error_type {
-                let value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+                let value = serde_json::from_slice(&self.wire[payload_start..payload_end])
+                    .unwrap_or(Value::Null);
                 self.fail(kiro_error_message(&value).unwrap_or(error_type), out);
+                return;
             } else {
-                self.decode_json(payload, out);
+                self.pending
+                    .extend_from_slice(&self.wire[payload_start..payload_end]);
+                self.decode_json(&[], out);
+                if self.completed {
+                    break;
+                }
             }
+        }
+        if consumed > 0 && consumed <= self.wire.len() {
+            self.wire.drain(..consumed);
         }
     }
 
     fn fail(&mut self, message: String, out: &mut Vec<CodexEvent>) {
         self.completed = true;
+        let _ = std::mem::take(&mut self.wire);
+        let _ = std::mem::take(&mut self.pending);
+        let _ = std::mem::take(&mut self.buffer);
         out.push(CodexEvent::Failed { message });
     }
 
@@ -993,41 +1032,54 @@ impl KiroDecoder {
         // trailing partial character with U+FFFD before the next chunk can
         // complete it.
         self.pending.extend_from_slice(bytes);
-        let decoded = match std::str::from_utf8(&self.pending) {
-            Ok(text) => {
-                let text = text.to_string();
-                self.pending.clear();
-                text
-            }
-            Err(error) => {
-                let valid_upto = error.valid_up_to();
-                // A genuine invalid sequence (not a split character) would
-                // otherwise wedge the buffer forever, so only a trailing
-                // incomplete character is held back.
-                if error.error_len().is_some() {
-                    let text = String::from_utf8_lossy(&self.pending).to_string();
-                    self.pending.clear();
-                    text
-                } else {
-                    let text = String::from_utf8_lossy(&self.pending[..valid_upto]).to_string();
-                    self.pending.drain(..valid_upto);
-                    text
+        let mut pending_consumed = 0usize;
+        loop {
+            match std::str::from_utf8(&self.pending[pending_consumed..]) {
+                Ok(text) => {
+                    self.buffer.push_str(text);
+                    pending_consumed = self.pending.len();
+                    break;
+                }
+                Err(error) => {
+                    let valid_upto = error.valid_up_to();
+                    if valid_upto > 0 {
+                        self.buffer.push_str(
+                            std::str::from_utf8(
+                                &self.pending[pending_consumed..pending_consumed + valid_upto],
+                            )
+                            .expect("valid_up_to bounds a valid prefix"),
+                        );
+                        pending_consumed += valid_upto;
+                    }
+                    // Advance past a genuine invalid sequence while keeping any
+                    // trailing incomplete multi-byte character buffered.
+                    match error.error_len() {
+                        Some(err_len) => {
+                            self.buffer.push('\u{FFFD}');
+                            pending_consumed += err_len;
+                        }
+                        None => break,
+                    }
                 }
             }
-        };
-        self.buffer.push_str(&decoded);
-        while let Some((start, end)) = next_json_object(&self.buffer) {
-            let candidate = self.buffer[start..=end].to_string();
-            self.buffer.drain(..=end);
-            let Ok(value) = serde_json::from_str::<Value>(&candidate) else {
+        }
+        if pending_consumed > 0 {
+            self.pending.drain(..pending_consumed);
+        }
+        let mut offset = 0usize;
+        while let Some((rel_start, rel_end)) = next_json_object(&self.buffer[offset..]) {
+            let start = offset + rel_start;
+            let end = offset + rel_end;
+            offset = end + 1;
+            let Ok(value) = serde_json::from_str::<Value>(&self.buffer[start..=end]) else {
                 self.fail("Invalid Kiro JSON payload".to_string(), out);
                 return;
             };
             if let Some(tokens) = value.get("tokenUsage") {
                 let count = |key: &str| tokens.get(key).and_then(Value::as_u64).unwrap_or(0);
                 let prompt = count("uncachedInputTokens")
-                    + count("cacheReadInputTokens")
-                    + count("cacheWriteInputTokens");
+                    .saturating_add(count("cacheReadInputTokens"))
+                    .saturating_add(count("cacheWriteInputTokens"));
                 let output = count("outputTokens");
                 self.usage = Some(Usage {
                     prompt_tokens: prompt,
@@ -1035,7 +1087,7 @@ impl KiroDecoder {
                     total_tokens: tokens
                         .get("totalTokens")
                         .and_then(Value::as_u64)
-                        .unwrap_or(prompt + output),
+                        .unwrap_or_else(|| prompt.saturating_add(output)),
                     cached_tokens: count("cacheReadInputTokens"),
                     cached_tokens_known: tokens
                         .get("cacheReadInputTokens")
@@ -1127,9 +1179,15 @@ impl KiroDecoder {
             if self.stop_reason.is_some()
                 && (self.usage.is_some() || self.context_usage_percentage.is_some())
             {
+                if offset > 0 && offset <= self.buffer.len() {
+                    self.buffer.drain(..offset);
+                }
                 self.complete(out);
                 return;
             }
+        }
+        if offset > 0 && offset <= self.buffer.len() {
+            self.buffer.drain(..offset);
         }
         // Checked after draining every complete object so a large but valid
         // payload is never mistaken for stuck accumulation; only the
@@ -1166,6 +1224,23 @@ pub struct KiroResponsesDecoder {
 impl KiroResponsesDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn resolve_tool_index(&self, value: &Value, item_id_key: &str) -> Option<u64> {
+        let item_id = value
+            .get(item_id_key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let call_id = value
+            .get("call_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        match (item_id, call_id) {
+            (None, None) => self.last_tool_index,
+            (item_id, call_id) => item_id
+                .and_then(|id| self.tool_indices.get(id).copied())
+                .or_else(|| call_id.and_then(|id| self.tool_indices.get(id).copied())),
+        }
     }
 
     fn derive_usage(&self, response: Option<&Value>) -> Option<Usage> {
@@ -1363,12 +1438,7 @@ impl KiroResponsesDecoder {
                 }
             }
             "response.function_call_arguments.delta" => {
-                let output_index = value
-                    .get("item_id")
-                    .or_else(|| value.get("call_id"))
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.tool_indices.get(id).copied())
-                    .or(self.last_tool_index);
+                let output_index = self.resolve_tool_index(&value, "item_id");
                 if let (Some(output_index), Some(delta)) =
                     (output_index, value.get("delta").and_then(Value::as_str))
                 {
@@ -1382,12 +1452,7 @@ impl KiroResponsesDecoder {
                 }
             }
             "response.function_call_arguments.done" => {
-                let output_index = value
-                    .get("item_id")
-                    .or_else(|| value.get("call_id"))
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.tool_indices.get(id).copied())
-                    .or(self.last_tool_index);
+                let output_index = self.resolve_tool_index(&value, "item_id");
                 if let Some(output_index) = output_index {
                     if !self.argued_tools.contains(&output_index) {
                         if let Some(args) = value
@@ -1438,12 +1503,7 @@ impl KiroResponsesDecoder {
                         }
                     }
                     Some("function_call") => {
-                        let output_index = item
-                            .get("id")
-                            .or_else(|| item.get("call_id"))
-                            .and_then(Value::as_str)
-                            .and_then(|id| self.tool_indices.get(id).copied())
-                            .or(self.last_tool_index);
+                        let output_index = self.resolve_tool_index(item, "id");
                         if let Some(output_index) = output_index {
                             if !self.argued_tools.contains(&output_index) {
                                 if let Some(args) = item
@@ -1516,7 +1576,9 @@ impl KiroResponsesDecoder {
     pub fn finish(&mut self, out: &mut Vec<CodexEvent>) {
         if !self.completed {
             self.completed = true;
-            out.push(CodexEvent::Completed { usage: None });
+            out.push(CodexEvent::Failed {
+                message: "Kiro CreateResponse stream ended before completion".into(),
+            });
         }
     }
 }

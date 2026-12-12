@@ -82,6 +82,70 @@ export function cellAlpha(density: number, lit: boolean, intensity: number, dim:
   return (lit ? alpha : alpha * OFF_TIER) * dim;
 }
 
+export interface PixelBuffer {
+  readonly width: number;
+  readonly height: number;
+  clear(): void;
+  blend(x: number, y: number, r: number, g: number, b: number, alpha: number): void;
+  flush(ctx: CanvasRenderingContext2D): void;
+}
+
+export function createPixelBuffer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): PixelBuffer | null {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    typeof ctx.createImageData !== "function" ||
+    typeof ctx.putImageData !== "function"
+  ) {
+    return null;
+  }
+  const image = ctx.createImageData(width, height);
+  if (
+    !image ||
+    !(image.data instanceof Uint8ClampedArray) ||
+    image.data.length !== width * height * 4
+  ) {
+    return null;
+  }
+  const data = image.data;
+  const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
+  return {
+    width,
+    height,
+    clear() {
+      words.fill(0);
+    },
+    blend(x, y, r, g, b, alpha) {
+      if (x < 0 || x >= width || y < 0 || y >= height || !(alpha > 0)) return;
+      const sa = alpha >= 1 ? 1 : alpha;
+      const idx = (y * width + x) * 4;
+      const dstA = data[idx + 3];
+      if (dstA === 0) {
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = Math.round(sa * 255);
+        return;
+      }
+      const da = dstA / 255;
+      const inv = da * (1 - sa);
+      const outA = sa + inv;
+      if (outA <= 0) return;
+      data[idx] = Math.round((r * sa + data[idx] * inv) / outA);
+      data[idx + 1] = Math.round((g * sa + data[idx + 1] * inv) / outA);
+      data[idx + 2] = Math.round((b * sa + data[idx + 2] * inv) / outA);
+      data[idx + 3] = Math.round(outA * 255);
+    },
+    flush(target) {
+      target.putImageData(image, 0, 0);
+    },
+  };
+}
+
 export function paintColumn(
   sink: PixelSink,
   x: number,
@@ -89,6 +153,7 @@ export function paintColumn(
   floor: number,
   seed: DitherSeed,
   options: PaintOptions = {},
+  buffer?: PixelBuffer | null,
 ): void {
   const intensity = options.intensity ?? 0;
   const dim = options.dim ?? 1;
@@ -98,8 +163,12 @@ export function paintColumn(
   const depth = floor - top;
 
   if (depth <= 0) {
-    sink.fillStyle = `rgba(${lr},${lg},${lb},${BORDER_ALPHA * dim})`;
-    sink.fillRect(x, top, 1, 1);
+    if (buffer) {
+      buffer.blend(x, Math.floor(top), lr, lg, lb, BORDER_ALPHA * dim);
+    } else {
+      sink.fillStyle = `rgba(${lr},${lg},${lb},${BORDER_ALPHA * dim})`;
+      sink.fillRect(x, top, 1, 1);
+    }
     return;
   }
 
@@ -108,12 +177,22 @@ export function paintColumn(
   for (let y = topRow; y < bottom; y += 1) {
     const density = Math.min(1, Math.max(0, (y - top) / depth));
     const lit = density > bayerThreshold(x, y) - 0.1 * intensity - bias;
-    sink.fillStyle = `rgba(${fr},${fg},${fb},${cellAlpha(density, lit, intensity, dim)})`;
-    sink.fillRect(x, y, 1, 1);
+    const alpha = cellAlpha(density, lit, intensity, dim);
+    if (buffer) {
+      buffer.blend(x, y, fr, fg, fb, alpha);
+    } else {
+      sink.fillStyle = `rgba(${fr},${fg},${fb},${alpha})`;
+      sink.fillRect(x, y, 1, 1);
+    }
   }
 
-  sink.fillStyle = `rgba(${lr},${lg},${lb},${BORDER_ALPHA * dim})`;
-  sink.fillRect(x, topRow, 1, 1);
-  sink.fillStyle = `rgba(${lr},${lg},${lb},${FEATHER_ALPHA * dim})`;
-  sink.fillRect(x, topRow + 1, 1, 1);
+  if (buffer) {
+    buffer.blend(x, topRow, lr, lg, lb, BORDER_ALPHA * dim);
+    buffer.blend(x, topRow + 1, lr, lg, lb, FEATHER_ALPHA * dim);
+  } else {
+    sink.fillStyle = `rgba(${lr},${lg},${lb},${BORDER_ALPHA * dim})`;
+    sink.fillRect(x, topRow, 1, 1);
+    sink.fillStyle = `rgba(${lr},${lg},${lb},${FEATHER_ALPHA * dim})`;
+    sink.fillRect(x, topRow + 1, 1, 1);
+  }
 }

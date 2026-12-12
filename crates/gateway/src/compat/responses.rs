@@ -30,7 +30,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
 
 const COMPACTION_CAPSULE_PREFIX: &str = "cpa-ag-compact-v1:";
-const COMPACTION_SECRET_KEY: &[u8] = b"CLIProxyAPI";
+static COMPACTION_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
 struct CompactionPayload {
@@ -92,10 +92,20 @@ pub fn is_recognized_compaction_capsule(capsule: &str) -> bool {
 }
 
 fn derive_compaction_key() -> LessSafeKey {
-    let mut hasher = Sha256::new();
-    hasher.update(COMPACTION_SECRET_KEY);
-    let key_bytes = hasher.finalize();
-    let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes).expect("AES_256_GCM key");
+    let key_bytes = COMPACTION_KEY.get_or_init(|| {
+        if let Ok(secret) = std::env::var("MAHOQUOT_COMPACTION_KEY") {
+            if !secret.is_empty() {
+                let digest = Sha256::digest(secret.as_bytes());
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&digest);
+                return key;
+            }
+        }
+        let mut random = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut random);
+        random
+    });
+    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes).expect("AES_256_GCM key");
     LessSafeKey::new(unbound)
 }
 
@@ -486,7 +496,7 @@ pub fn responses_to_openai(req: &Value) -> Result<Value, ResponsesError> {
                         let arguments = match item.get("arguments") {
                             Some(Value::String(s)) => {
                                 // Enforce valid JSON argument structure: reject malformed histories
-                                if let Err(err) = serde_json::from_str::<Value>(s) {
+                                if let Err(err) = serde_json::from_str::<serde::de::IgnoredAny>(s) {
                                     return Err(ResponsesError::invalid_request(
                                         format!(
                                             "malformed JSON in function_call arguments for '{name}': {err}"
@@ -496,7 +506,9 @@ pub fn responses_to_openai(req: &Value) -> Result<Value, ResponsesError> {
                                 }
                                 s.clone()
                             }
-                            Some(Value::Object(map)) => Value::Object(map.clone()).to_string(),
+                            Some(Value::Object(map)) => {
+                                serde_json::to_string(map).unwrap_or_else(|_| "{}".to_string())
+                            }
                             Some(_) => {
                                 return Err(ResponsesError::invalid_request(
                                     format!("invalid function_call arguments type for '{name}': must be a JSON string or object"),
@@ -947,35 +959,7 @@ pub struct ResponsesStreamRenderer {
     reasoning_index: Option<u64>,
     /// Monotonic `sequence_number` for locally rendered events (Task 9).
     next_sequence: u64,
-}
-
-/// Stamps a monotonic `sequence_number` into each locally rendered SSE frame.
-fn stamp_sequence(frames: Vec<Bytes>, next: &mut u64) -> Vec<Bytes> {
-    frames
-        .into_iter()
-        .map(|frame| {
-            let text = String::from_utf8_lossy(&frame);
-            let Some(start) = text.find("\ndata: ") else {
-                return frame;
-            };
-            let head = &text[..start + "\ndata: ".len()];
-            let data = text[head.len()..].trim_end_matches('\n');
-            let Ok(mut payload) = serde_json::from_str::<Value>(data) else {
-                return frame;
-            };
-            let Some(object) = payload.as_object_mut() else {
-                return frame;
-            };
-            object.insert("sequence_number".into(), json!(*next));
-            *next += 1;
-            let mut buf = head.as_bytes().to_vec();
-            if serde_json::to_writer(&mut buf, &payload).is_err() {
-                return frame;
-            }
-            buf.extend_from_slice(b"\n\n");
-            Bytes::from(buf)
-        })
-        .collect()
+    emit: bool,
 }
 
 impl ResponsesStreamRenderer {
@@ -1002,7 +986,19 @@ impl ResponsesStreamRenderer {
             closed_text: std::collections::BTreeMap::new(),
             reasoning_index: None,
             next_sequence: 0,
+            emit: true,
         }
+    }
+
+    fn push_frame(&mut self, out: &mut Vec<Bytes>, event_name: &str, mut payload: Value) {
+        if !self.emit {
+            return;
+        }
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("sequence_number".into(), json!(self.next_sequence));
+            self.next_sequence += 1;
+        }
+        out.push(sse_frame(event_name, &payload));
     }
 
     pub fn terminated(&self) -> bool {
@@ -1016,9 +1012,8 @@ impl ResponsesStreamRenderer {
     fn ensure_created_frame(&mut self, out: &mut Vec<Bytes>) {
         if !self.created_sent {
             self.created_sent = true;
-            out.push(sse_frame(
-                "response.created",
-                &json!({
+            if self.emit {
+                let payload = json!({
                     "type": "response.created",
                     "response": {
                         "id": self.id,
@@ -1026,16 +1021,17 @@ impl ResponsesStreamRenderer {
                         "status": "in_progress",
                         "model": self.model,
                     }
-                }),
-            ));
+                });
+                self.push_frame(out, "response.created", payload);
+            }
         }
     }
 
     fn close_text_item(&mut self, out: &mut Vec<Bytes>) {
         if let TextItemState::Open {
-            ref item_id,
+            item_id,
             output_index,
-        } = self.text_state
+        } = std::mem::replace(&mut self.text_state, TextItemState::Done)
         {
             let item_status = if self.output_limit_reached || self.content_filter_reached {
                 "incomplete"
@@ -1064,11 +1060,10 @@ impl ResponsesStreamRenderer {
             if let Some(blob) = &self.kiro_redacted_reasoning {
                 item["kiroRedactedReasoning"] = json!(blob);
             }
-            out.push(sse_frame(
-                "response.output_item.done",
-                &json!({"type":"response.output_item.done", "output_index":output_index, "item":item}),
-            ));
-            self.text_state = TextItemState::Done;
+            if self.emit {
+                let payload = json!({"type":"response.output_item.done", "output_index":output_index, "item":item});
+                self.push_frame(out, "response.output_item.done", payload);
+            }
             self.closed_text.insert(output_index, item);
             self.text_accumulator.clear();
         }
@@ -1078,40 +1073,44 @@ impl ResponsesStreamRenderer {
         if idx >= self.tools.len() {
             return;
         }
-        let tool = &mut self.tools[idx];
-        if !tool.args_done_emitted {
-            tool.args_done_emitted = true;
-            out.push(sse_frame(
-                "response.function_call_arguments.done",
-                &json!({
+        let args_done = if !self.tools[idx].args_done_emitted {
+            self.tools[idx].args_done_emitted = true;
+            self.emit.then(|| {
+                let tool = &self.tools[idx];
+                json!({
                     "type": "response.function_call_arguments.done",
                     "item_id": tool.item_id,
                     "output_index": tool.output_index,
                     "arguments": tool.arguments,
-                }),
-            ));
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(payload) = args_done {
+            self.push_frame(out, "response.function_call_arguments.done", payload);
         }
-        if !tool.item_done_emitted {
-            tool.item_done_emitted = true;
+        let item_done = if !self.tools[idx].item_done_emitted {
+            self.tools[idx].item_done_emitted = true;
             let item_status = if self.output_limit_reached || self.content_filter_reached {
                 "incomplete"
             } else {
                 "completed"
             };
-            out.push(sse_frame(
-                "response.output_item.done",
-                &json!({
+            self.emit.then(|| {
+                let tool = &self.tools[idx];
+                json!({
                     "type": "response.output_item.done",
                     "output_index": tool.output_index,
                     "item": tool.value(item_status)
-                }),
-            ));
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(payload) = item_done {
+            self.push_frame(out, "response.output_item.done", payload);
         }
-    }
-
-    pub fn render(&mut self, event: CodexEvent) -> Vec<Bytes> {
-        let frames = self.render_unstamped(event);
-        stamp_sequence(frames, &mut self.next_sequence)
     }
 
     fn ensure_reasoning_item(&mut self, out: &mut Vec<Bytes>) -> u64 {
@@ -1122,13 +1121,13 @@ impl ResponsesStreamRenderer {
         let index = self.next_output_index;
         self.next_output_index += 1;
         self.reasoning_index = Some(index);
-        out.push(sse_frame(
-            "response.output_item.added",
-            &json!({
+        if self.emit {
+            let payload = json!({
                 "type":"response.output_item.added", "output_index":index,
                 "item":{"id":format!("rs_{index}"),"type":"reasoning","summary":[]}
-            }),
-        ));
+            });
+            self.push_frame(out, "response.output_item.added", payload);
+        }
         index
     }
 
@@ -1145,19 +1144,19 @@ impl ResponsesStreamRenderer {
         item
     }
 
-    fn close_reasoning_item(&self, out: &mut Vec<Bytes>) {
+    fn close_reasoning_item(&mut self, out: &mut Vec<Bytes>) {
         if let Some(index) = self.reasoning_index {
-            out.push(sse_frame(
-                "response.output_item.done",
-                &json!({
+            if self.emit {
+                let payload = json!({
                     "type":"response.output_item.done","output_index":index,
                     "item":self.reasoning_item(index)
-                }),
-            ));
+                });
+                self.push_frame(out, "response.output_item.done", payload);
+            }
         }
     }
 
-    fn render_unstamped(&mut self, event: CodexEvent) -> Vec<Bytes> {
+    pub fn render(&mut self, event: CodexEvent) -> Vec<Bytes> {
         if self.terminated {
             return Vec::new();
         }
@@ -1178,15 +1177,15 @@ impl ResponsesStreamRenderer {
             CodexEvent::ReasoningDelta(delta) => {
                 let index = self.ensure_reasoning_item(&mut out);
                 self.reasoning_accumulator.push_str(&delta);
-                out.push(sse_frame(
-                    "response.reasoning_text.delta",
-                    &json!({
+                if self.emit {
+                    let payload = json!({
                         "type": "response.reasoning_text.delta",
                         "delta": delta,
                         "output_index": index,
                         "item_id": format!("rs_{index}"),
-                    }),
-                ));
+                    });
+                    self.push_frame(&mut out, "response.reasoning_text.delta", payload);
+                }
             }
             CodexEvent::ReasoningSignature(sig) => {
                 self.ensure_reasoning_item(&mut out);
@@ -1208,9 +1207,8 @@ impl ResponsesStreamRenderer {
                         let out_idx = self.next_output_index;
                         self.next_output_index += 1;
                         let id = format!("msg_{out_idx}");
-                        out.push(sse_frame(
-                            "response.output_item.added",
-                            &json!({
+                        if self.emit {
+                            let added_payload = json!({
                                 "type": "response.output_item.added",
                                 "output_index": out_idx,
                                 "item": {
@@ -1220,11 +1218,9 @@ impl ResponsesStreamRenderer {
                                     "role": "assistant",
                                     "content": [],
                                 }
-                            }),
-                        ));
-                        out.push(sse_frame(
-                            "response.content_part.added",
-                            &json!({
+                            });
+                            self.push_frame(&mut out, "response.output_item.added", added_payload);
+                            let part_payload = json!({
                                 "type": "response.content_part.added",
                                 "output_index": out_idx,
                                 "content_index": 0,
@@ -1233,8 +1229,9 @@ impl ResponsesStreamRenderer {
                                     "type": "output_text",
                                     "text": "",
                                 }
-                            }),
-                        ));
+                            });
+                            self.push_frame(&mut out, "response.content_part.added", part_payload);
+                        }
                         self.text_state = TextItemState::Open {
                             item_id: id.clone(),
                             output_index: out_idx,
@@ -1248,16 +1245,16 @@ impl ResponsesStreamRenderer {
                 };
 
                 self.text_accumulator.push_str(&delta);
-                out.push(sse_frame(
-                    "response.output_text.delta",
-                    &json!({
+                if self.emit {
+                    let payload = json!({
                         "type": "response.output_text.delta",
                         "output_index": output_index,
                         "content_index": 0,
                         "item_id": item_id,
                         "delta": delta,
-                    }),
-                ));
+                    });
+                    self.push_frame(&mut out, "response.output_text.delta", payload);
+                }
             }
             CodexEvent::ToolCallBegin {
                 output_index: decoder_idx,
@@ -1277,26 +1274,26 @@ impl ResponsesStreamRenderer {
                 };
 
                 let tool_item = ToolCallItem {
-                    item_id: item_id.clone(),
+                    item_id,
                     output_index: resp_output_idx,
                     decoder_index: decoder_idx,
-                    call_id: call_id.clone(),
-                    name: name.clone(),
+                    call_id,
+                    name,
                     arguments: String::new(),
                     args_done_emitted: false,
                     item_done_emitted: false,
                 };
-                let added_item = tool_item.value("in_progress");
+                let added_item = self.emit.then(|| tool_item.value("in_progress"));
                 self.tools.push(tool_item);
 
-                out.push(sse_frame(
-                    "response.output_item.added",
-                    &json!({
+                if let Some(added_item) = added_item {
+                    let payload = json!({
                         "type": "response.output_item.added",
                         "output_index": resp_output_idx,
                         "item": added_item
-                    }),
-                ));
+                    });
+                    self.push_frame(&mut out, "response.output_item.added", payload);
+                }
             }
             CodexEvent::ToolArgsDelta {
                 output_index: decoder_idx,
@@ -1304,21 +1301,24 @@ impl ResponsesStreamRenderer {
             } => {
                 self.ensure_created_frame(&mut out);
 
-                if let Some(tool) = self
+                let emit = self.emit;
+                let payload = self
                     .tools
                     .iter_mut()
                     .find(|t| t.decoder_index == decoder_idx && !t.args_done_emitted)
-                {
-                    tool.arguments.push_str(&delta);
-                    out.push(sse_frame(
-                        "response.function_call_arguments.delta",
-                        &json!({
-                            "type": "response.function_call_arguments.delta",
-                            "output_index": tool.output_index,
-                            "item_id": tool.item_id,
-                            "delta": delta,
-                        }),
-                    ));
+                    .and_then(|tool| {
+                        tool.arguments.push_str(&delta);
+                        emit.then(|| {
+                            json!({
+                                "type": "response.function_call_arguments.delta",
+                                "output_index": tool.output_index,
+                                "item_id": tool.item_id,
+                                "delta": delta,
+                            })
+                        })
+                    });
+                if let Some(payload) = payload {
+                    self.push_frame(&mut out, "response.function_call_arguments.delta", payload);
                 }
             }
             CodexEvent::ContentFilterReached => {
@@ -1341,23 +1341,21 @@ impl ResponsesStreamRenderer {
                 self.usage = usage;
                 self.terminated = true;
 
-                let resp_val = self.current_response();
-                if self.output_limit_reached || self.content_filter_reached {
-                    out.push(sse_frame(
-                        "response.incomplete",
-                        &json!({
+                if self.emit {
+                    let resp_val = self.current_response();
+                    if self.output_limit_reached || self.content_filter_reached {
+                        let payload = json!({
                             "type": "response.incomplete",
                             "response": resp_val,
-                        }),
-                    ));
-                } else {
-                    out.push(sse_frame(
-                        "response.completed",
-                        &json!({
+                        });
+                        self.push_frame(&mut out, "response.incomplete", payload);
+                    } else {
+                        let payload = json!({
                             "type": "response.completed",
                             "response": resp_val,
-                        }),
-                    ));
+                        });
+                        self.push_frame(&mut out, "response.completed", payload);
+                    }
                 }
             }
             CodexEvent::Failed { message } => {
@@ -1370,9 +1368,8 @@ impl ResponsesStreamRenderer {
                 self.failure = Some(message.clone());
                 self.terminated = true;
 
-                out.push(sse_frame(
-                    "response.failed",
-                    &json!({
+                if self.emit {
+                    let payload = json!({
                         "type": "response.failed",
                         "response": {
                             "id": self.id,
@@ -1383,8 +1380,9 @@ impl ResponsesStreamRenderer {
                                 "type": "server_error",
                             }
                         }
-                    }),
-                ));
+                    });
+                    self.push_frame(&mut out, "response.failed", payload);
+                }
             }
         }
 
@@ -1392,12 +1390,7 @@ impl ResponsesStreamRenderer {
     }
 
     pub fn close_unterminated(&mut self) -> Vec<Bytes> {
-        let frames = self.close_unstamped();
-        stamp_sequence(frames, &mut self.next_sequence)
-    }
-
-    fn close_unstamped(&mut self) -> Vec<Bytes> {
-        self.render_unstamped(CodexEvent::Failed {
+        self.render(CodexEvent::Failed {
             message: "upstream stream ended before completion".into(),
         })
     }
@@ -1505,6 +1498,7 @@ pub fn responses_response(
     created: i64,
 ) -> Result<Value, String> {
     let mut renderer = ResponsesStreamRenderer::new(model.to_string(), created);
+    renderer.emit = false;
     for event in events {
         renderer.render(event.clone());
         if renderer.terminated() {

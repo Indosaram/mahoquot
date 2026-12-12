@@ -195,8 +195,10 @@ impl AnthropicDecoder {
                     self.diagnostics.stop_sequence = Some(sequence.to_string());
                 }
                 let usage = &value["usage"];
-                self.output_tokens = usage["output_tokens"].as_u64().unwrap_or(0);
-                self.diagnostics.output_tokens_reported = usage["output_tokens"].as_u64().is_some();
+                if let Some(output) = usage["output_tokens"].as_u64() {
+                    self.output_tokens = output;
+                    self.diagnostics.output_tokens_reported = true;
+                }
                 // Relays such as CCAPI open Opus streams with a placeholder
                 // message_start whose usage is all zero and report the real
                 // input/cache counts only here; prefer them when present.
@@ -234,13 +236,15 @@ impl AnthropicDecoder {
                         sequence: self.diagnostics.stop_sequence.clone(),
                     });
                 }
-                let prompt_tokens =
-                    self.input_tokens + self.cache_read_tokens + self.cache_write_tokens;
+                let prompt_tokens = self
+                    .input_tokens
+                    .saturating_add(self.cache_read_tokens)
+                    .saturating_add(self.cache_write_tokens);
                 out.push(CodexEvent::Completed {
                     usage: Some(Usage {
                         prompt_tokens,
                         completion_tokens: self.output_tokens,
-                        total_tokens: prompt_tokens + self.output_tokens,
+                        total_tokens: prompt_tokens.saturating_add(self.output_tokens),
                         cached_tokens: self.cache_read_tokens,
                         cached_tokens_known: self.cache_read_tokens_known,
                         reasoning_tokens: 0,
@@ -371,11 +375,14 @@ pub fn anthropic_to_openai(body: &Value) -> Result<Value, String> {
                         Some("tool_use") => {
                             let id = block.get("id").and_then(Value::as_str).unwrap_or("");
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                            let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                            let arguments = block
+                                .get("input")
+                                .and_then(|input| serde_json::to_string(input).ok())
+                                .unwrap_or_else(|| "{}".to_string());
                             tool_calls.push(json!({
                                 "id": id,
                                 "type": "function",
-                                "function": { "name": name, "arguments": input.to_string() }
+                                "function": { "name": name, "arguments": arguments }
                             }));
                         }
                         Some("tool_result") => {
@@ -383,13 +390,10 @@ pub fn anthropic_to_openai(body: &Value) -> Result<Value, String> {
                                 .get("tool_use_id")
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
-                            let content = block
-                                .get("content")
-                                .cloned()
-                                .unwrap_or(Value::String(String::new()));
-                            let output_text = match &content {
-                                Value::String(text) => Value::String(text.clone()),
-                                Value::Array(items) => Value::Array(
+                            let output_text = match block.get("content") {
+                                None => Value::String(String::new()),
+                                Some(Value::String(text)) => Value::String(text.clone()),
+                                Some(Value::Array(items)) => Value::Array(
                                     items
                                         .iter()
                                         .map(|item| match item["type"].as_str() {
@@ -419,7 +423,7 @@ pub fn anthropic_to_openai(body: &Value) -> Result<Value, String> {
                                         })
                                         .collect(),
                                 ),
-                                other => other.clone(),
+                                Some(other) => other.clone(),
                             };
                             let is_error = block.get("is_error").and_then(Value::as_bool);
                             let mut tr = json!({
@@ -623,13 +627,34 @@ pub fn uses_mid_conversation_effort(body: &Value) -> bool {
 /// Every Anthropic request passes here, so a byte scan rejects the common case
 /// before paying for a full deserialize.
 pub fn uses_mid_conversation_effort_bytes(raw: &[u8]) -> bool {
+    use serde::Deserialize;
     const NEEDLE: &[u8] = b"\"output_config\"";
     if !raw.windows(NEEDLE.len()).any(|window| window == NEEDLE) {
         return false;
     }
-    serde_json::from_slice::<Value>(raw)
-        .map(|body| uses_mid_conversation_effort(&body))
-        .unwrap_or(false)
+    fn field_present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+    }
+    #[derive(Deserialize)]
+    struct MessageHead {
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default, deserialize_with = "field_present")]
+        output_config: bool,
+    }
+    #[derive(Deserialize)]
+    struct BodyHead {
+        #[serde(default)]
+        messages: Option<Vec<MessageHead>>,
+    }
+    serde_json::from_slice::<BodyHead>(raw)
+        .ok()
+        .and_then(|body| body.messages)
+        .is_some_and(|messages| {
+            messages
+                .into_iter()
+                .any(|message| message.role.as_deref() == Some("system") && message.output_config)
+        })
 }
 
 /// Beta that unlocks `thinking.block_binding`. Without it the upstream rejects
@@ -820,11 +845,40 @@ pub fn apply_native_thinking_suffix(
         return Ok(());
     }
     let capability = super::request::embedded_thinking_capability(requested_model, "claude")?;
-    let original = body.clone();
+    let has_effort_update =
+        body.get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .get("x_effort_update")
+                        .and_then(Value::as_str)
+                        .is_some()
+                })
+            });
+    let mut original = Map::new();
     if let Some(object) = body.as_object_mut() {
-        object.remove("thinking");
-        object.remove("output_config");
+        if let Some(value) = object.remove("thinking") {
+            original.insert("thinking".to_string(), value);
+        }
+        if let Some(value) = object.remove("output_config") {
+            original.insert("output_config".to_string(), value);
+        }
+        for key in [
+            "reasoning_effort",
+            "reasoning",
+            "thinking_budget",
+            "max_tokens",
+        ] {
+            if let Some(value) = object.get(key) {
+                original.insert(key.to_string(), value.clone());
+            }
+        }
     }
+    if has_effort_update {
+        original.insert("messages".to_string(), json!([{"x_effort_update": ""}]));
+    }
+    let original = Value::Object(original);
     let enabled = apply_thinking_mode(requested_model, &original, &capability, body)?;
     if enabled && body.get("temperature").is_some() {
         body["temperature"] = json!(1.0);
@@ -1409,7 +1463,7 @@ pub fn append_refusal_nudge(body: &mut Value) {
 /// as sent, after the provider limit is enforced.
 pub fn apply_prompt_cache_breakpoints(body: &mut Value) {
     enforce_cache_control_limit(body, MAX_CACHE_BREAKPOINTS);
-    if body.to_string().contains("\"cache_control\"") {
+    if breakpoint_count(body) > 0 {
         return;
     }
     let ephemeral = || json!({"type": "ephemeral"});
@@ -1492,8 +1546,8 @@ pub fn anthropic_json_to_openai(body: &Value, model: &str, created: i64) -> Valu
     let content = body
         .get("content")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let text = content
         .iter()
         .filter_map(|block| match block["type"].as_str() {
@@ -1547,12 +1601,14 @@ pub fn anthropic_json_to_openai(body: &Value, model: &str, created: i64) -> Valu
     let completion_tokens = body["usage"]["output_tokens"].as_u64().unwrap_or(0);
     let cache_read = body["usage"]["cache_read_input_tokens"].as_u64();
     let cache_write = body["usage"]["cache_creation_input_tokens"].as_u64();
-    let prompt_tokens = prompt_tokens + cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
+    let prompt_tokens = prompt_tokens
+        .saturating_add(cache_read.unwrap_or(0))
+        .saturating_add(cache_write.unwrap_or(0));
 
     let mut usage = json!({
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "total_tokens": prompt_tokens + completion_tokens,
+        "total_tokens": prompt_tokens.saturating_add(completion_tokens),
     });
 
     if cache_read.is_some() || cache_write.is_some() {
@@ -1753,8 +1809,33 @@ pub fn render_anthropic_stream(
 ) -> (Vec<String>, Option<Usage>) {
     let mut out: Vec<String> = Vec::new();
     let mut usage: Option<Usage> = None;
-    let mut opened = false;
+    let mut next_index: u64 = 0;
+    let mut thinking_index: Option<u64> = None;
+    let mut text_index: Option<u64> = None;
+    let mut tool_indices: std::collections::BTreeMap<u64, u64> = std::collections::BTreeMap::new();
+    let mut closed_tools: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut finish = "stop".to_string();
+
+    let close_block = |slot: &mut Option<u64>, out: &mut Vec<String>| {
+        if let Some(index) = slot.take() {
+            out.push(sse(
+                "content_block_stop",
+                &json!({ "type": "content_block_stop", "index": index }),
+            ));
+        }
+    };
+    let close_tools = |tool_indices: &std::collections::BTreeMap<u64, u64>,
+                       closed_tools: &mut std::collections::HashSet<u64>,
+                       out: &mut Vec<String>| {
+        for (output_index, index) in tool_indices {
+            if closed_tools.insert(*output_index) {
+                out.push(sse(
+                    "content_block_stop",
+                    &json!({ "type": "content_block_stop", "index": index }),
+                ));
+            }
+        }
+    };
 
     let final_usage = events.iter().find_map(|e| match e {
         CodexEvent::Completed { usage: Some(u) } => Some(u.clone()),
@@ -1781,46 +1862,154 @@ pub fn render_anthropic_stream(
     for event in events {
         match event {
             CodexEvent::TextDelta(text) => {
-                if !opened {
-                    opened = true;
-                    out.push(sse(
-                        "content_block_start",
-                        &json!({
-                            "type": "content_block_start",
-                            "index": 0,
-                            "content_block": { "type": "text", "text": "" }
-                        }),
-                    ));
-                }
+                close_block(&mut thinking_index, &mut out);
+                close_tools(&tool_indices, &mut closed_tools, &mut out);
+                let index = match text_index {
+                    Some(index) => index,
+                    None => {
+                        let index = next_index;
+                        next_index += 1;
+                        text_index = Some(index);
+                        out.push(sse(
+                            "content_block_start",
+                            &json!({
+                                "type": "content_block_start",
+                                "index": index,
+                                "content_block": { "type": "text", "text": "" }
+                            }),
+                        ));
+                        index
+                    }
+                };
                 out.push(sse(
                     "content_block_delta",
                     &json!({
                         "type": "content_block_delta",
-                        "index": 0,
+                        "index": index,
                         "delta": { "type": "text_delta", "text": text }
                     }),
                 ));
+            }
+            CodexEvent::ReasoningDelta(text) => {
+                close_tools(&tool_indices, &mut closed_tools, &mut out);
+                close_block(&mut text_index, &mut out);
+                let index = match thinking_index {
+                    Some(index) => index,
+                    None => {
+                        let index = next_index;
+                        next_index += 1;
+                        thinking_index = Some(index);
+                        out.push(sse(
+                            "content_block_start",
+                            &json!({
+                                "type": "content_block_start",
+                                "index": index,
+                                "content_block": { "type": "thinking", "thinking": "", "signature": "" }
+                            }),
+                        ));
+                        index
+                    }
+                };
+                out.push(sse(
+                    "content_block_delta",
+                    &json!({
+                        "type": "content_block_delta",
+                        "index": index,
+                        "delta": { "type": "thinking_delta", "thinking": text }
+                    }),
+                ));
+            }
+            CodexEvent::ReasoningSignature(signature) => {
+                close_tools(&tool_indices, &mut closed_tools, &mut out);
+                close_block(&mut text_index, &mut out);
+                let index = match thinking_index {
+                    Some(index) => index,
+                    None => {
+                        let index = next_index;
+                        next_index += 1;
+                        thinking_index = Some(index);
+                        out.push(sse(
+                            "content_block_start",
+                            &json!({
+                                "type": "content_block_start",
+                                "index": index,
+                                "content_block": { "type": "thinking", "thinking": "", "signature": "" }
+                            }),
+                        ));
+                        index
+                    }
+                };
+                out.push(sse(
+                    "content_block_delta",
+                    &json!({
+                        "type": "content_block_delta",
+                        "index": index,
+                        "delta": { "type": "signature_delta", "signature": signature }
+                    }),
+                ));
+            }
+            CodexEvent::ToolCallBegin {
+                call_id,
+                name,
+                output_index,
+            } => {
+                if finish != "length" {
+                    finish = "tool_calls".to_string();
+                }
+                close_block(&mut thinking_index, &mut out);
+                close_block(&mut text_index, &mut out);
+                if let Some(&prev_index) = tool_indices.get(output_index) {
+                    if !closed_tools.contains(output_index) {
+                        out.push(sse(
+                            "content_block_stop",
+                            &json!({ "type": "content_block_stop", "index": prev_index }),
+                        ));
+                    }
+                }
+                let index = next_index;
+                next_index += 1;
+                closed_tools.remove(output_index);
+                tool_indices.insert(*output_index, index);
+                out.push(sse(
+                    "content_block_start",
+                    &json!({
+                        "type": "content_block_start",
+                        "index": index,
+                        "content_block": { "type": "tool_use", "id": call_id, "name": name, "input": {} }
+                    }),
+                ));
+            }
+            CodexEvent::ToolArgsDelta {
+                delta,
+                output_index,
+            } => {
+                if finish != "length" {
+                    finish = "tool_calls".to_string();
+                }
+                if let Some(&index) = tool_indices.get(output_index) {
+                    if !closed_tools.contains(output_index) {
+                        out.push(sse(
+                            "content_block_delta",
+                            &json!({
+                                "type": "content_block_delta",
+                                "index": index,
+                                "delta": { "type": "input_json_delta", "partial_json": delta }
+                            }),
+                        ));
+                    }
+                }
             }
             CodexEvent::Completed { usage: u } => {
                 usage = u.clone();
             }
             CodexEvent::OutputLimitReached => finish = "length".to_string(),
-            CodexEvent::ToolCallBegin { .. } | CodexEvent::ToolArgsDelta { .. }
-                if finish != "length" =>
-            {
-                finish = "tool_calls".to_string();
-            }
-            CodexEvent::ToolCallBegin { .. } | CodexEvent::ToolArgsDelta { .. } => {}
             _ => {}
         }
     }
 
-    if opened {
-        out.push(sse(
-            "content_block_stop",
-            &json!({ "type": "content_block_stop", "index": 0 }),
-        ));
-    }
+    close_block(&mut thinking_index, &mut out);
+    close_block(&mut text_index, &mut out);
+    close_tools(&tool_indices, &mut closed_tools, &mut out);
 
     out.push(sse(
         "message_delta",
@@ -1951,13 +2140,16 @@ impl AnthropicStreamRenderer {
             return Vec::new();
         }
         let mut out = Vec::new();
+        if let CodexEvent::Created { response_id } = event {
+            if !self.started && !response_id.is_empty() {
+                self.id = response_id;
+            }
+            self.ensure_started(&mut out);
+            return out;
+        }
         self.ensure_started(&mut out);
         match event {
-            CodexEvent::Created { response_id } => {
-                if !response_id.is_empty() {
-                    self.id = response_id;
-                }
-            }
+            CodexEvent::Created { .. } => unreachable!(),
             CodexEvent::TextDelta(text) => {
                 self.close_thinking(&mut out);
                 self.close_open_tools(&mut out);
@@ -2004,9 +2196,18 @@ impl AnthropicStreamRenderer {
             } => {
                 self.close_thinking(&mut out);
                 self.close_text(&mut out);
+                if let Some(&prev_index) = self.tool_indices.get(&output_index) {
+                    if !self.closed_tools.contains(&output_index) {
+                        out.push(Self::frame(
+                            "content_block_stop",
+                            json!({"type":"content_block_stop","index":prev_index}),
+                        ));
+                    }
+                }
                 let index = self.next_content_index;
                 self.next_content_index += 1;
                 self.tool_index += 1;
+                self.closed_tools.remove(&output_index);
                 self.tool_indices.insert(output_index, index);
                 out.push(Self::frame(
                     "content_block_start",
@@ -2017,11 +2218,14 @@ impl AnthropicStreamRenderer {
                 delta,
                 output_index,
             } => {
-                let index = self.tool_indices.get(&output_index).copied().unwrap_or(1);
-                out.push(Self::frame(
-                    "content_block_delta",
-                    json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":delta}}),
-                ));
+                if let Some(&index) = self.tool_indices.get(&output_index) {
+                    if !self.closed_tools.contains(&output_index) {
+                        out.push(Self::frame(
+                            "content_block_delta",
+                            json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":delta}}),
+                        ));
+                    }
+                }
             }
             CodexEvent::OutputLimitReached => self.output_limit_reached = true,
             CodexEvent::ContentFilterReached => self.content_filter_reached = true,

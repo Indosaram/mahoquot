@@ -47,6 +47,7 @@ pub struct Binding {
 pub struct AffinityStore {
     path: Option<PathBuf>,
     map: Mutex<HashMap<u64, Binding>>,
+    flush_lock: Mutex<()>,
     dirty: AtomicBool,
 }
 
@@ -69,6 +70,7 @@ impl AffinityStore {
         let store = Self {
             path: Some(path),
             map: Mutex::new(map),
+            flush_lock: Mutex::new(()),
             dirty: AtomicBool::new(false),
         };
         store.prune(now_unix);
@@ -147,6 +149,17 @@ impl AffinityStore {
             ages.sort_unstable();
             let cutoff = ages[ages.len() - MAX_BINDINGS];
             map.retain(|_, binding| binding.last_used_unix >= cutoff);
+            if map.len() > MAX_BINDINGS {
+                let excess = map.len() - MAX_BINDINGS;
+                let mut tied: Vec<u64> = map
+                    .iter()
+                    .filter_map(|(&key, binding)| (binding.last_used_unix == cutoff).then_some(key))
+                    .collect();
+                tied.sort_unstable();
+                for key in tied.into_iter().take(excess) {
+                    map.remove(&key);
+                }
+            }
         }
     }
 
@@ -157,20 +170,33 @@ impl AffinityStore {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
-        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        Self::trim(&mut map, now_unix);
-        let raw: HashMap<String, &Binding> = map
-            .iter()
+        let entries: Vec<(u64, Binding)> = {
+            let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+            Self::trim(&mut map, now_unix);
+            map.iter()
+                .map(|(&key, binding)| (key, binding.clone()))
+                .collect()
+        };
+        let raw: HashMap<String, Binding> = entries
+            .into_iter()
             .map(|(key, binding)| (format!("{key:016x}"), binding))
             .collect();
-        let bytes = serde_json::to_vec(&raw).ok()?;
-        Some((path, bytes))
+        match serde_json::to_vec(&raw) {
+            Ok(bytes) => Some((path, bytes)),
+            Err(_) => {
+                self.dirty.store(true, Ordering::Release);
+                None
+            }
+        }
     }
 
     /// Synchronous write, for shutdown and tests. Request paths never call it.
     pub fn flush_blocking(&self, now_unix: i64) -> std::io::Result<()> {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|p| p.into_inner());
         match self.snapshot_if_dirty(now_unix) {
-            Some((path, bytes)) => write_private(&path, &bytes),
+            Some((path, bytes)) => write_private(&path, &bytes).inspect_err(|_| {
+                self.dirty.store(true, Ordering::Release);
+            }),
             None => Ok(()),
         }
     }
@@ -189,14 +215,17 @@ impl AffinityStore {
                     _ = shutdown.notified() => true,
                     _ = ticker.tick() => false,
                 };
-                if let Some((path, bytes)) = store.snapshot_if_dirty(unix_now()) {
+                if store.path.is_some() && store.dirty.load(Ordering::Acquire) {
+                    let flush_store = std::sync::Arc::clone(&store);
                     let result =
-                        tokio::task::spawn_blocking(move || write_private(&path, &bytes)).await;
+                        tokio::task::spawn_blocking(move || flush_store.flush_blocking(unix_now()))
+                            .await;
                     match result {
                         Ok(Err(error)) => {
                             tracing::warn!(%error, "failed to persist claude affinity")
                         }
                         Err(error) => {
+                            store.dirty.store(true, Ordering::Release);
                             tracing::warn!(%error, "claude affinity persistence task failed")
                         }
                         Ok(Ok(())) => {}
@@ -220,20 +249,54 @@ fn unix_now() -> i64 {
 /// Temp file + rename, created 0600: the file maps sessions to accounts.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let temp = path.with_extension(format!("tmp{}", std::process::id()));
+    use std::sync::atomic::AtomicU64;
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    const MAX_TEMP_ATTEMPTS: usize = 32;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut opened = None;
+    let mut last_err = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+        match options.open(&temp) {
+            Ok(file) => {
+                opened = Some((temp, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(err),
         }
-        let mut file = options.open(&temp)?;
+    }
+    let (temp, mut file) = match opened {
+        Some(pair) => pair,
+        None => {
+            return Err(last_err.unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "exhausted temp file attempts",
+                )
+            }));
+        }
+    };
+    let result = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    std::fs::rename(&temp, path)
+    result
 }
 
 #[cfg(test)]

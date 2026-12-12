@@ -786,6 +786,7 @@ impl PollBackoffStore {
 /// a client for the departed member.
 #[derive(Debug, Default)]
 pub struct ProxyClientCache {
+    generation: AtomicU64,
     inner: std::sync::Mutex<ProxyClientCacheInner>,
 }
 
@@ -833,15 +834,14 @@ impl ProxyClientCache {
     }
 
     pub fn generation(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .generation
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn clear(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        inner.generation = inner.generation.wrapping_add(1);
+        let next = inner.generation.wrapping_add(1);
+        inner.generation = next;
+        self.generation.store(next, Ordering::Release);
         inner.clients.clear();
     }
 
@@ -1156,6 +1156,9 @@ impl AppState {
         let proxy_pub = Arc::clone(&proxy);
         let proxy_clients_pub = Arc::clone(&proxy_clients);
         settings.set_proxy_publisher(Arc::new(move |new_snapshot| {
+            if proxy_pub.load().runtime == new_snapshot.runtime {
+                return;
+            }
             proxy_pub.store(new_snapshot);
             proxy_clients_pub.clear();
         }));
@@ -1168,7 +1171,16 @@ impl AppState {
             ClaudeEgressClients::build(&initial_settings.claude_account_egress),
         ));
         let claude_egress_obs = Arc::clone(&claude_egress_clients);
+        let prev_claude_egress =
+            std::sync::Mutex::new(initial_settings.claude_account_egress.clone());
         settings.add_observer(Arc::new(move |published| {
+            {
+                let mut prev = prev_claude_egress.lock().unwrap_or_else(|p| p.into_inner());
+                if *prev == published.claude_account_egress {
+                    return;
+                }
+                *prev = published.claude_account_egress.clone();
+            }
             claude_egress_obs.store(Arc::new(ClaudeEgressClients::build(
                 &published.claude_account_egress,
             )));
@@ -1292,7 +1304,43 @@ impl AppState {
             runtime_for_publisher.update_registry(registry).map(|_| ())
         }));
         let runtime_for_retry = Arc::clone(&runtime);
+        let prev_retry_settings = {
+            let current = settings.current();
+            std::sync::Mutex::new((
+                current.gemini_api_key.clone(),
+                current.claude_api_key.clone(),
+                current.codex_api_key.clone(),
+                current.xai_api_key.clone(),
+                current.vertex_api_key.clone(),
+                current.interactions_api_key.clone(),
+                current.openai_compatibility.clone(),
+            ))
+        };
         settings.add_observer(Arc::new(move |published| {
+            {
+                let mut prev = prev_retry_settings
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if prev.0 == published.gemini_api_key
+                    && prev.1 == published.claude_api_key
+                    && prev.2 == published.codex_api_key
+                    && prev.3 == published.xai_api_key
+                    && prev.4 == published.vertex_api_key
+                    && prev.5 == published.interactions_api_key
+                    && prev.6 == published.openai_compatibility
+                {
+                    return;
+                }
+                *prev = (
+                    published.gemini_api_key.clone(),
+                    published.claude_api_key.clone(),
+                    published.codex_api_key.clone(),
+                    published.xai_api_key.clone(),
+                    published.vertex_api_key.clone(),
+                    published.interactions_api_key.clone(),
+                    published.openai_compatibility.clone(),
+                );
+            }
             let current = runtime_for_retry.pool().load_full();
             let members = current
                 .members
@@ -1500,6 +1548,14 @@ impl AppState {
         let _ = self.scheduler.retain_accounts(&ids);
         let _ = self.usage_poll_backoff.retain_accounts(&ids);
         let _ = self.proxy_clients.retain_members(&ids);
+        self.lcp
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain_members(&ids);
+        self.quota_poll_failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|id, _| ids.contains(id));
     }
 
     /// Authorization check for management input (scheduler reserve), not a
@@ -1638,11 +1694,16 @@ impl AppState {
         let snapshot = self.proxy.load();
         let runtime = &snapshot.runtime;
         if let Some(proxy_url) = runtime.session_proxy_url("claude", member.id(), now_unix) {
-            if reqwest::Proxy::all(proxy_url.trim()).is_err() {
+            let trimmed = proxy_url.trim();
+            if !trimmed.is_empty()
+                && !crate::proxy_policy::is_direct_or_none(trimmed)
+                && reqwest::Proxy::all(trimmed).is_err()
+            {
                 return true;
             }
         } else if !runtime.scoped_routing_active()
             && !runtime.global_proxy_url.is_empty()
+            && !crate::proxy_policy::is_direct_or_none(&runtime.global_proxy_url)
             && reqwest::Proxy::all(runtime.global_proxy_url.trim()).is_err()
         {
             return true;
@@ -1749,6 +1810,10 @@ impl AppState {
             if !trimmed.is_empty() {
                 if crate::proxy_policy::is_direct_or_none(trimmed) {
                     Some("direct".to_string())
+                } else if reqwest::Url::parse(trimmed).is_ok_and(|u| {
+                    !u.username().is_empty() || u.password().is_some() || u.query().is_some()
+                }) {
+                    Some(trimmed.to_string())
                 } else {
                     Some(crate::proxy_policy::format_session_proxy_url(
                         trimmed, member_id, false, 0, now_unix,
@@ -1771,7 +1836,9 @@ impl AppState {
                     snapshot.direct_client.clone()
                 }
             } else if is_claude {
-                if runtime.global_proxy_url.is_empty() {
+                if runtime.global_proxy_url.is_empty()
+                    || crate::proxy_policy::is_direct_or_none(&runtime.global_proxy_url)
+                {
                     return Ok(self.claude_direct_client.clone());
                 }
                 let cache_key = format!("{provider_name}|{member_id}|{}", runtime.global_proxy_url);

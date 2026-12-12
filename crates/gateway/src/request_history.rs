@@ -137,6 +137,18 @@ pub struct HistoryTotals {
     pub estimated_cost_usd: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelemetryRemovalGroup {
+    pub bucket_start_ms: i64,
+    pub provider: String,
+    pub account: String,
+    pub requests: u64,
+    pub successful_requests: u64,
+    pub failed_requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UsageEvent {
     pub event_id: String,
@@ -422,6 +434,7 @@ enum Command {
     Detail(String, Reply<Option<HistoryEventRow>>),
     Export(HistoryQuery, Reply<Vec<HistoryEventRow>>),
     Clear(HistoryQuery, Reply<u64>),
+    ClearReturningTelemetryGroups(HistoryQuery, Reply<(u64, Vec<TelemetryRemovalGroup>)>),
     SetPrice(ModelPrice, Reply<()>),
     ListPrices(Reply<Vec<ModelPrice>>),
     DeletePrice(String, Option<String>, Reply<u64>),
@@ -477,7 +490,9 @@ impl HistoryService {
         std::thread::Builder::new()
             .name("mahoquot-history-ingest".to_string())
             .spawn(move || {
+                const DEGRADED_RETRY_INTERVAL: Duration = Duration::from_secs(5);
                 let batch_size = batch_size.max(1);
+                let mut last_retry: Option<std::time::Instant> = None;
                 while let Ok(command) = receiver.recv() {
                     let mut batch = Vec::with_capacity(batch_size);
                     let mut flushes = Vec::new();
@@ -500,6 +515,21 @@ impl HistoryService {
                         .queue_depth
                         .fetch_sub(batch.len() as u64, Ordering::Relaxed);
                     if worker_store.get().is_none() {
+                        let should_retry = last_retry
+                            .is_none_or(|prev| prev.elapsed() >= DEGRADED_RETRY_INTERVAL);
+                        if !should_retry {
+                            worker_health
+                                .dropped_events
+                                .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                            worker_metrics
+                                .history_dropped
+                                .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                            for reply in flushes {
+                                let _ = reply.send(());
+                            }
+                            continue;
+                        }
+                        last_retry = Some(std::time::Instant::now());
                         match RequestHistory::open(&worker_path) {
                             HistoryState::Ready(opened) => {
                                 let _ = worker_store.set(opened);
@@ -532,17 +562,25 @@ impl HistoryService {
                         }
                     }
                     let worker_store = worker_store.get().expect("history initialized above");
-                    let (accepted, rejected) = worker_store.insert_batch_skipping_invalid(&batch);
+                    let (accepted, rejected) = worker_store.insert_batch_skipping_invalid(batch);
                     if rejected > 0 {
                         worker_health
                             .dropped_events
                             .fetch_add(rejected as u64, Ordering::Relaxed);
                     }
+                    let qa_event_ids = (std::env::var("MAHOQUOT_QA_LOOPBACK_ONLY").as_deref()
+                        == Ok("1"))
+                    .then(|| {
+                        accepted
+                            .iter()
+                            .map(|event| event.event_id.clone())
+                            .collect::<Vec<_>>()
+                    });
                     let write_started = std::time::Instant::now();
-                    let result = worker_store.insert_batch(&accepted);
-                    if std::env::var("MAHOQUOT_QA_LOOPBACK_ONLY").as_deref() == Ok("1") {
+                    let result = worker_store.insert_validated_batch(accepted);
+                    if let Some(event_ids) = qa_event_ids {
                         tracing::info!("history_observation={}", serde_json::json!({
-                            "event": "commit", "event_ids": accepted.iter().map(|event| &event.event_id).collect::<Vec<_>>(),
+                            "event": "commit", "event_ids": event_ids,
                             "write_ms": write_started.elapsed().as_secs_f64() * 1000.0,
                             "written": result.as_ref().ok(), "rejected": rejected,
                             "queue_depth": worker_health.queue_depth.load(Ordering::Relaxed),
@@ -770,16 +808,20 @@ impl RequestHistory {
         self.request(|reply| Command::InsertBatch(events.to_vec(), reply))
     }
 
+    fn insert_validated_batch(&self, events: Vec<UsageEvent>) -> Result<usize, HistoryError> {
+        self.request(|reply| Command::InsertBatch(events, reply))
+    }
+
     /// Insert a batch assembled from the ingest channel, where events from
     /// unrelated requests share one batch. A single malformed event must cost
     /// only itself, so invalid events are skipped and counted rather than
     /// failing the insert and discarding the valid records batched with it.
-    fn insert_batch_skipping_invalid(&self, events: &[UsageEvent]) -> (Vec<UsageEvent>, usize) {
+    fn insert_batch_skipping_invalid(&self, events: Vec<UsageEvent>) -> (Vec<UsageEvent>, usize) {
         let mut accepted = Vec::with_capacity(events.len());
         let mut rejected = 0;
         for event in events {
-            if validate_event(event).is_ok() {
-                accepted.push(event.clone());
+            if validate_event(&event).is_ok() {
+                accepted.push(event);
             } else {
                 rejected += 1;
             }
@@ -829,6 +871,14 @@ impl RequestHistory {
     pub fn clear(&self, query: &HistoryQuery) -> Result<u64, HistoryError> {
         query.validate()?;
         self.request(|reply| Command::Clear(query.clone(), reply))
+    }
+
+    pub fn clear_with_telemetry_groups(
+        &self,
+        query: &HistoryQuery,
+    ) -> Result<(u64, Vec<TelemetryRemovalGroup>), HistoryError> {
+        query.validate()?;
+        self.request(|reply| Command::ClearReturningTelemetryGroups(query.clone(), reply))
     }
 
     pub fn totals(&self) -> Result<HistoryTotals, HistoryError> {
@@ -1207,7 +1257,13 @@ fn worker_loop(
         };
         let now_ms = clock();
         if now_ms >= next_maintenance {
-            match prune_events(&mut connection, path, now_ms, PrunePolicy::from(&config)) {
+            match prune_events(
+                &mut connection,
+                path,
+                now_ms,
+                PrunePolicy::from(&config),
+                Some(20),
+            ) {
                 Ok(result) if !result.size_cap_satisfied => {
                     tracing::warn!(
                         size_bytes = result.logical_size_bytes,
@@ -1245,6 +1301,9 @@ fn worker_loop(
             Command::Clear(query, reply) => {
                 let _ = reply.send(clear_events(&mut connection, &query));
             }
+            Command::ClearReturningTelemetryGroups(query, reply) => {
+                let _ = reply.send(clear_events_with_telemetry_groups(&mut connection, &query));
+            }
             Command::SetPrice(price, reply) => {
                 let _ = reply.send(set_price(&connection, &price));
             }
@@ -1258,7 +1317,7 @@ fn worker_loop(
                 let _ = reply.send(recompute_costs(&mut connection));
             }
             Command::Prune(now_ms, policy, reply) => {
-                let _ = reply.send(prune_events(&mut connection, path, now_ms, policy));
+                let _ = reply.send(prune_events(&mut connection, path, now_ms, policy, None));
             }
             Command::RecordClineCap(event, reply) => {
                 let result = connection
@@ -1376,7 +1435,7 @@ fn insert_events(
 
 fn insert_event(connection: &Connection, event: &UsageEvent) -> Result<bool, HistoryError> {
     let (estimated_cost_usd, price_version) = price_snapshot(connection, event)?;
-    let changed = connection.execute(
+    let mut stmt = connection.prepare_cached(
         "INSERT OR IGNORE INTO usage_events(
             event_id, occurred_at_ms, account_identifier, provider, model, key_identifier,
             status_code, succeeded, input_tokens, output_tokens, cached_input_tokens,
@@ -1387,32 +1446,32 @@ fn insert_event(connection: &Connection, event: &UsageEvent) -> Result<bool, His
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
          )",
-        params![
-            event.event_id,
-            event.occurred_at_ms,
-            event.account_identifier,
-            event.provider,
-            event.model,
-            event.key_identifier,
-            i64::from(event.status_code),
-            i64::from(event.succeeded),
-            to_sql_i64(event.input_tokens, "input_tokens")?,
-            to_sql_i64(event.output_tokens, "output_tokens")?,
-            to_sql_i64(event.cached_input_tokens, "cached_input_tokens")?,
-            to_sql_i64(event.reasoning_tokens, "reasoning_tokens")?,
-            to_sql_i64(event.total_tokens, "total_tokens")?,
-            to_sql_i64(event.latency_ms, "latency_ms")?,
-            unix_time_ms(),
-            estimated_cost_usd,
-            price_version,
-            to_sql_i64(event.cache_write_tokens, "cache_write_tokens")?,
-            event.cached_input_tokens_known,
-            event.cache_write_tokens_known,
-            event.session_identifier,
-            i64::from(event.fast),
-            i64::from(event.tokens_reported),
-        ],
     )?;
+    let changed = stmt.execute(params![
+        event.event_id,
+        event.occurred_at_ms,
+        event.account_identifier,
+        event.provider,
+        event.model,
+        event.key_identifier,
+        i64::from(event.status_code),
+        i64::from(event.succeeded),
+        to_sql_i64(event.input_tokens, "input_tokens")?,
+        to_sql_i64(event.output_tokens, "output_tokens")?,
+        to_sql_i64(event.cached_input_tokens, "cached_input_tokens")?,
+        to_sql_i64(event.reasoning_tokens, "reasoning_tokens")?,
+        to_sql_i64(event.total_tokens, "total_tokens")?,
+        to_sql_i64(event.latency_ms, "latency_ms")?,
+        unix_time_ms(),
+        estimated_cost_usd,
+        price_version,
+        to_sql_i64(event.cache_write_tokens, "cache_write_tokens")?,
+        event.cached_input_tokens_known,
+        event.cache_write_tokens_known,
+        event.session_identifier,
+        i64::from(event.fast),
+        i64::from(event.tokens_reported),
+    ])?;
     Ok(changed == 1)
 }
 
@@ -1506,6 +1565,50 @@ fn clear_events(connection: &mut Connection, query: &HistoryQuery) -> Result<u64
     let deleted = transaction.execute(&sql, params_from_iter(values.iter()))? as u64;
     transaction.commit()?;
     Ok(deleted)
+}
+
+fn clear_events_with_telemetry_groups(
+    connection: &mut Connection,
+    query: &HistoryQuery,
+) -> Result<(u64, Vec<TelemetryRemovalGroup>), HistoryError> {
+    let (where_sql, values) = build_where(query);
+    let width = TimeBucket::Minute.width_ms();
+    let group_sql = format!(
+        "SELECT (e.occurred_at_ms / {width}) * {width} AS bucket,
+            e.provider,
+            e.account_identifier,
+            COUNT(*),
+            COALESCE(SUM(e.succeeded), 0),
+            COALESCE(SUM(CASE WHEN e.succeeded=0 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(e.input_tokens), 0),
+            COALESCE(SUM(e.output_tokens), 0)
+         FROM usage_events e{where_sql}
+         GROUP BY 1, 2, 3
+         ORDER BY 1, 2, 3"
+    );
+    let delete_sql = format!(
+        "DELETE FROM usage_events WHERE id IN (SELECT e.id FROM usage_events e{where_sql})"
+    );
+    let transaction = connection.transaction()?;
+    let groups = {
+        let mut statement = transaction.prepare(&group_sql)?;
+        let rows = statement.query_map(params_from_iter(values.iter()), |row| {
+            Ok(TelemetryRemovalGroup {
+                bucket_start_ms: row.get(0)?,
+                provider: row.get(1)?,
+                account: row.get(2)?,
+                requests: row.get::<_, i64>(3)? as u64,
+                successful_requests: row.get::<_, i64>(4)? as u64,
+                failed_requests: row.get::<_, i64>(5)? as u64,
+                input_tokens: row.get::<_, i64>(6)? as u64,
+                output_tokens: row.get::<_, i64>(7)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let deleted = transaction.execute(&delete_sql, params_from_iter(values.iter()))? as u64;
+    transaction.commit()?;
+    Ok((deleted, groups))
 }
 
 fn page_events(
@@ -1606,23 +1709,22 @@ fn price_snapshot(
     connection: &Connection,
     event: &UsageEvent,
 ) -> Result<(f64, Option<String>), HistoryError> {
-    let price = connection
-        .query_row(
-            "SELECT version, input_per_million, output_per_million, cached_input_per_million
-             FROM model_prices
-             WHERE model=?1 AND effective_from_ms <= ?2
-             ORDER BY effective_from_ms DESC, created_at_ms DESC
-             LIMIT 1",
-            params![event.model, event.occurred_at_ms],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, f64>(1)?,
-                    row.get::<_, f64>(2)?,
-                    row.get::<_, f64>(3)?,
-                ))
-            },
-        )
+    let mut stmt = connection.prepare_cached(
+        "SELECT version, input_per_million, output_per_million, cached_input_per_million
+         FROM model_prices
+         WHERE model=?1 AND effective_from_ms <= ?2
+         ORDER BY effective_from_ms DESC, created_at_ms DESC
+         LIMIT 1",
+    )?;
+    let price = stmt
+        .query_row(params![event.model, event.occurred_at_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, f64>(1)?,
+                row.get::<_, f64>(2)?,
+                row.get::<_, f64>(3)?,
+            ))
+        })
         .optional()?;
     Ok(match price {
         Some((version, input_rate, output_rate, cached_rate)) => (
@@ -1657,59 +1759,141 @@ fn estimated_cost(
 }
 
 fn recompute_costs(connection: &mut Connection) -> Result<u64, HistoryError> {
+    struct StoredPrice {
+        version: String,
+        input_per_million: f64,
+        output_per_million: f64,
+        cached_input_per_million: f64,
+        effective_from_ms: i64,
+    }
+    const CHUNK_SIZE: i64 = 1000;
+
     let transaction = connection.transaction()?;
-    let events = {
-        let mut statement = transaction.prepare(
-            "SELECT id, model, occurred_at_ms, input_tokens, output_tokens, cached_input_tokens
-             FROM usage_events ORDER BY id",
+    let mut prices_by_model: std::collections::HashMap<String, Vec<StoredPrice>> =
+        std::collections::HashMap::new();
+    {
+        let mut price_stmt = transaction.prepare(
+            "SELECT model, version, input_per_million, output_per_million,
+                    cached_input_per_million, effective_from_ms
+             FROM model_prices
+             ORDER BY model, effective_from_ms DESC, created_at_ms DESC",
         )?;
-        let rows = statement.query_map([], |row| {
+        let rows = price_stmt.query_map([], |row| {
             Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)? as u64,
-                row.get::<_, i64>(4)? as u64,
-                row.get::<_, i64>(5)? as u64,
+                row.get::<_, String>(0)?,
+                StoredPrice {
+                    version: row.get(1)?,
+                    input_per_million: row.get(2)?,
+                    output_per_million: row.get(3)?,
+                    cached_input_per_million: row.get(4)?,
+                    effective_from_ms: row.get(5)?,
+                },
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
+        for row in rows {
+            let (model, price) = row?;
+            prices_by_model.entry(model).or_default().push(price);
+        }
+    }
+
     let mut updated = 0_u64;
-    for (id, model, occurred_at_ms, input, output, cached) in events {
-        let price = transaction
-            .query_row(
-                "SELECT version, input_per_million, output_per_million, cached_input_per_million
-                 FROM model_prices
-                 WHERE model=?1 AND effective_from_ms <= ?2
-                 ORDER BY effective_from_ms DESC, created_at_ms DESC
-                 LIMIT 1",
-                params![model, occurred_at_ms],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, f64>(1)?,
-                        row.get::<_, f64>(2)?,
-                        row.get::<_, f64>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (cost, version) = match price {
-            Some((version, input_rate, output_rate, cached_rate)) => (
-                estimated_cost(input, output, cached, input_rate, output_rate, cached_rate),
-                Some(version),
-            ),
-            None => (0.0, None),
+    let mut last_id = i64::MIN;
+    loop {
+        let chunk = {
+            let mut select_stmt = transaction.prepare_cached(
+                "SELECT id, model, occurred_at_ms, input_tokens, output_tokens,
+                        cached_input_tokens, estimated_cost_usd, price_version
+                 FROM usage_events
+                 WHERE id > ?1
+                 ORDER BY id ASC
+                 LIMIT ?2",
+            )?;
+            let rows = select_stmt.query_map(params![last_id, CHUNK_SIZE], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
         };
-        transaction.execute(
+        if chunk.is_empty() {
+            break;
+        }
+        let mut update_stmt = transaction.prepare_cached(
             "UPDATE usage_events SET estimated_cost_usd=?1, price_version=?2 WHERE id=?3",
-            params![cost, version, id],
         )?;
-        updated += 1;
+        for (id, model, occurred_at_ms, input, output, cached, prev_cost, prev_version) in chunk {
+            last_id = id;
+            let price = prices_by_model.get(&model).and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|p| p.effective_from_ms <= occurred_at_ms)
+            });
+            let (cost, version) = match price {
+                Some(p) => (
+                    estimated_cost(
+                        input,
+                        output,
+                        cached,
+                        p.input_per_million,
+                        p.output_per_million,
+                        p.cached_input_per_million,
+                    ),
+                    Some(p.version.as_str()),
+                ),
+                None => (0.0, None),
+            };
+            if prev_cost.to_bits() == cost.to_bits() && prev_version.as_deref() == version {
+                continue;
+            }
+            update_stmt.execute(params![cost, version, id])?;
+            updated += 1;
+        }
     }
     transaction.commit()?;
     Ok(updated)
+}
+
+fn sum_group_totals(groups: &[HistoryGroup]) -> HistoryTotals {
+    let mut totals = HistoryTotals::default();
+    for group in groups {
+        let g = &group.totals;
+        totals.requests = totals.requests.saturating_add(g.requests);
+        totals.successful_requests = totals
+            .successful_requests
+            .saturating_add(g.successful_requests);
+        totals.failed_requests = totals.failed_requests.saturating_add(g.failed_requests);
+        totals.input_tokens = totals.input_tokens.saturating_add(g.input_tokens);
+        totals.output_tokens = totals.output_tokens.saturating_add(g.output_tokens);
+        totals.cached_input_tokens = totals
+            .cached_input_tokens
+            .saturating_add(g.cached_input_tokens);
+        totals.cache_write_tokens = totals
+            .cache_write_tokens
+            .saturating_add(g.cache_write_tokens);
+        totals.reasoning_tokens = totals.reasoning_tokens.saturating_add(g.reasoning_tokens);
+        totals.total_tokens = totals.total_tokens.saturating_add(g.total_tokens);
+        totals.total_latency_ms = totals.total_latency_ms.saturating_add(g.total_latency_ms);
+        totals.estimated_cost_usd += g.estimated_cost_usd;
+        totals.cached_input_tokens_known_requests = totals
+            .cached_input_tokens_known_requests
+            .saturating_add(g.cached_input_tokens_known_requests);
+        totals.cache_write_tokens_known_requests = totals
+            .cache_write_tokens_known_requests
+            .saturating_add(g.cache_write_tokens_known_requests);
+    }
+    totals.average_latency_ms = if totals.requests > 0 {
+        totals.total_latency_ms as f64 / totals.requests as f64
+    } else {
+        0.0
+    };
+    totals
 }
 
 fn query_history(
@@ -1717,35 +1901,38 @@ fn query_history(
     query: &HistoryQuery,
 ) -> Result<HistoryQueryResult, HistoryError> {
     let (where_sql, query_params) = build_where(query);
-    let totals_sql = format!(
-        "SELECT COUNT(*),
-            COALESCE(SUM(succeeded), 0),
-            COALESCE(SUM(CASE WHEN succeeded=0 THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(input_tokens), 0),
-            COALESCE(SUM(output_tokens), 0),
-            COALESCE(SUM(cached_input_tokens), 0),
-            COALESCE(SUM(cache_write_tokens), 0),
-            COALESCE(SUM(reasoning_tokens), 0),
-            COALESCE(SUM(total_tokens), 0),
-            COALESCE(SUM(latency_ms), 0),
-            COALESCE(AVG(latency_ms), 0.0),
-            COALESCE(SUM(estimated_cost_usd), 0.0),
-            COALESCE(SUM(cached_input_tokens_known), 0),
-            COALESCE(SUM(cache_write_tokens_known), 0)
-         FROM usage_events e{where_sql}"
-    );
-    let totals = connection.query_row(
-        &totals_sql,
-        params_from_iter(query_params.iter()),
-        read_totals,
-    )?;
-
-    let groups = if query.time_bucket.is_none() && query.group_by.is_empty() {
-        Vec::new()
+    if query.time_bucket.is_none() && query.group_by.is_empty() {
+        let totals_sql = format!(
+            "SELECT COUNT(*),
+                COALESCE(SUM(succeeded), 0),
+                COALESCE(SUM(CASE WHEN succeeded=0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cached_input_tokens), 0),
+                COALESCE(SUM(cache_write_tokens), 0),
+                COALESCE(SUM(reasoning_tokens), 0),
+                COALESCE(SUM(total_tokens), 0),
+                COALESCE(SUM(latency_ms), 0),
+                COALESCE(AVG(latency_ms), 0.0),
+                COALESCE(SUM(estimated_cost_usd), 0.0),
+                COALESCE(SUM(cached_input_tokens_known), 0),
+                COALESCE(SUM(cache_write_tokens_known), 0)
+             FROM usage_events e{where_sql}"
+        );
+        let totals = connection.query_row(
+            &totals_sql,
+            params_from_iter(query_params.iter()),
+            read_totals,
+        )?;
+        Ok(HistoryQueryResult {
+            totals,
+            groups: Vec::new(),
+        })
     } else {
-        query_groups(connection, query, &where_sql, &query_params)?
-    };
-    Ok(HistoryQueryResult { totals, groups })
+        let groups = query_groups(connection, query, &where_sql, &query_params)?;
+        let totals = sum_group_totals(&groups);
+        Ok(HistoryQueryResult { totals, groups })
+    }
 }
 
 fn read_totals(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryTotals> {
@@ -1986,11 +2173,18 @@ fn prune_events(
     _path: &Path,
     now_ms: i64,
     policy: PrunePolicy,
+    max_batches: Option<usize>,
 ) -> Result<PruneResult, HistoryError> {
     let chunk_size = i64::try_from(policy.chunk_size)
         .map_err(|_| HistoryError::ValueOutOfRange("prune_chunk_size"))?;
     let mut result = PruneResult::default();
+    let cap_reached = |chunks: u64| {
+        max_batches.is_some_and(|max| usize::try_from(chunks).unwrap_or(usize::MAX) >= max)
+    };
     loop {
+        if cap_reached(result.chunks) {
+            break;
+        }
         let deleted = connection.execute(
             "DELETE FROM cline_cap_events WHERE id IN (
                 SELECT id FROM cline_cap_events WHERE reset_at_unix <= ?1
@@ -2008,6 +2202,9 @@ fn prune_events(
         let retention_ms = i64::try_from(retention.as_millis()).unwrap_or(i64::MAX);
         let cutoff = now_ms.saturating_sub(retention_ms);
         loop {
+            if cap_reached(result.chunks) {
+                break;
+            }
             let deleted = connection.execute(
                 "DELETE FROM usage_events WHERE id IN (
                     SELECT id FROM usage_events
@@ -2026,7 +2223,7 @@ fn prune_events(
     }
 
     if let Some(max_size_bytes) = policy.max_size_bytes {
-        while logical_database_size(connection)? > max_size_bytes {
+        while !cap_reached(result.chunks) && logical_database_size(connection)? > max_size_bytes {
             // Preserve the effective live reset restored for each lane. Only
             // observations dominated by another row are disposable.
             let deleted_caps = connection.execute(

@@ -115,6 +115,14 @@ impl RealtimeStore {
             return None;
         }
         let (now, _) = (self.clock)();
+        {
+            let secrets = self.secrets.read().await;
+            match secrets.get(value) {
+                Some(secret) if secret.expires_instant > now => return Some(secret.clone()),
+                None => return None,
+                Some(_) => {}
+            }
+        }
         let mut secrets = self.secrets.write().await;
         secrets.retain(|_, secret| secret.expires_instant > now);
         secrets.get(value).cloned()

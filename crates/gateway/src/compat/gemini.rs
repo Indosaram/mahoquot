@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use super::events::{CodexEvent, Usage};
 use super::signature_ledger::{self, ReplayScope};
 
-pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
+fn build_interactions_function_names(body: &Value) -> std::collections::BTreeMap<String, String> {
     use sha2::{Digest, Sha256};
 
     fn names(value: &Value, out: &mut std::collections::BTreeSet<String>) {
@@ -49,30 +49,6 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
         out.truncate(64);
         out
     }
-    fn part_list(content: &Value) -> Result<Vec<Value>, String> {
-        if let Some(text) = content.as_str() {
-            return Ok(vec![json!({"text":text})]);
-        }
-        content.as_array().ok_or("input content must be a string or array")?.iter().map(|part| {
-            let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
-            let mut out = match kind {
-                "text" | "thought" => json!({"text":part.get("text").cloned().unwrap_or(Value::String(String::new()))}),
-                "image" => {
-                    let data = part.get("data").and_then(Value::as_str).ok_or("image input requires data")?;
-                    let mime = part.get("mime_type").and_then(Value::as_str).unwrap_or("image/png");
-                    json!({"inlineData":{"mimeType":mime,"data":data}})
-                }
-                "document" => {
-                    let uri = part.get("uri").and_then(Value::as_str).ok_or("document input requires uri")?;
-                    json!({"fileData":{"fileUri":uri,"mimeType":part.get("mime_type").and_then(Value::as_str).unwrap_or("application/octet-stream")}})
-                }
-                _ => return Err(format!("unsupported Interactions content type: {kind}")),
-            };
-            if kind == "thought" { out["thought"] = json!(true); }
-            if let Some(signature) = part.get("thought_signature").or_else(|| part.get("thoughtSignature")) { out["thoughtSignature"] = signature.clone(); }
-            Ok(out)
-        }).collect()
-    }
 
     let mut original_names = std::collections::BTreeSet::new();
     names(
@@ -105,6 +81,36 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
         used.insert(mapped.clone());
         function_names.insert(name, mapped);
     }
+    function_names
+}
+
+pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
+    fn part_list(content: &Value) -> Result<Vec<Value>, String> {
+        if let Some(text) = content.as_str() {
+            return Ok(vec![json!({"text":text})]);
+        }
+        content.as_array().ok_or("input content must be a string or array")?.iter().map(|part| {
+            let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+            let mut out = match kind {
+                "text" | "thought" => json!({"text":part.get("text").cloned().unwrap_or(Value::String(String::new()))}),
+                "image" => {
+                    let data = part.get("data").and_then(Value::as_str).ok_or("image input requires data")?;
+                    let mime = part.get("mime_type").and_then(Value::as_str).unwrap_or("image/png");
+                    json!({"inlineData":{"mimeType":mime,"data":data}})
+                }
+                "document" => {
+                    let uri = part.get("uri").and_then(Value::as_str).ok_or("document input requires uri")?;
+                    json!({"fileData":{"fileUri":uri,"mimeType":part.get("mime_type").and_then(Value::as_str).unwrap_or("application/octet-stream")}})
+                }
+                _ => return Err(format!("unsupported Interactions content type: {kind}")),
+            };
+            if kind == "thought" { out["thought"] = json!(true); }
+            if let Some(signature) = part.get("thought_signature").or_else(|| part.get("thoughtSignature")) { out["thoughtSignature"] = signature.clone(); }
+            Ok(out)
+        }).collect()
+    }
+
+    let function_names = build_interactions_function_names(body);
 
     let mut contents = Vec::new();
     if let Some(input) = body.get("input") {
@@ -140,7 +146,7 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                             Some(value) => value.clone(),
                             None => json!({}),
                         };
-                        let mut part = json!({"functionCall":{"id":step.get("id").and_then(Value::as_str).ok_or("function_call requires id")?,"name":function_names.get(name).unwrap_or(&name.to_string()),"args":args}});
+                        let mut part = json!({"functionCall":{"id":step.get("id").and_then(Value::as_str).ok_or("function_call requires id")?,"name":function_names.get(name).map(String::as_str).unwrap_or(name),"args":args}});
                         if let Some(signature) = step
                             .get("thought_signature")
                             .or_else(|| step.get("signature"))
@@ -166,7 +172,7 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                         (
                             "user",
                             vec![
-                                json!({"functionResponse":{"id":step.get("call_id").and_then(Value::as_str).ok_or("function_result requires call_id")?,"name":function_names.get(name).unwrap_or(&name.to_string()),"response":response}}),
+                                json!({"functionResponse":{"id":step.get("call_id").and_then(Value::as_str).ok_or("function_result requires call_id")?,"name":function_names.get(name).map(String::as_str).unwrap_or(name),"response":response}}),
                             ],
                         )
                     }
@@ -320,7 +326,6 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                 .get("functionDeclarations")
                 .or_else(|| tool.get("function_declarations"))
                 .and_then(Value::as_array);
-            let direct = [tool.clone()];
             let is_function = tool.get("type").and_then(Value::as_str) == Some("function")
                 || tool.get("name").is_some();
             if funcs.is_none() && !is_function {
@@ -358,7 +363,10 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                 other_tools.push(translated);
                 continue;
             }
-            for function in funcs.map(Vec::as_slice).unwrap_or(&direct) {
+            for function in funcs
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(tool))
+            {
                 let function = function.get("function").unwrap_or(function);
                 let Some(name) = function
                     .get("name")
@@ -367,7 +375,7 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                 else {
                     continue;
                 };
-                let mut declaration = json!({"name":function_names.get(name).unwrap_or(&name.to_string()),"parametersJsonSchema":function.get("parametersJsonSchema").or_else(|| function.get("parameters")).cloned().unwrap_or_else(|| json!({"type":"object","properties":{}}))});
+                let mut declaration = json!({"name":function_names.get(name).map(String::as_str).unwrap_or(name),"parametersJsonSchema":function.get("parametersJsonSchema").or_else(|| function.get("parameters")).cloned().unwrap_or_else(|| json!({"type":"object","properties":{}}))});
                 if let Some(description) = function.get("description") {
                     declaration["description"] = description.clone();
                 }
@@ -407,7 +415,9 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .filter(|name| !name.trim().is_empty())
             {
-                out["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"] = json!([name]);
+                let mapped = function_names.get(name).map(String::as_str).unwrap_or(name);
+                out["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"] =
+                    json!([mapped]);
             }
             if mode == "NONE" {
                 out.as_object_mut().unwrap().remove("tools");
@@ -434,44 +444,52 @@ pub fn interactions_to_gemini(body: &Value) -> Result<Value, String> {
 }
 
 pub fn interactions_function_names(body: &Value) -> Vec<(String, String)> {
-    let Ok(translated) = interactions_to_gemini(body) else {
+    let tool_choice = body
+        .get("tool_choice")
+        .or_else(|| body.pointer("/generation_config/tool_choice"))
+        .or_else(|| body.pointer("/generationConfig/toolChoice"));
+    if tool_choice.is_some_and(|choice| {
+        choice
+            .as_str()
+            .or_else(|| choice.get("type").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("none")
+    }) {
+        return Vec::new();
+    }
+    let Some(tools) = body.get("tools").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let declarations = translated
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|tool| tool.get("functionDeclarations").and_then(Value::as_array))
-        .flatten();
-    let originals = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .flat_map(|tool| {
-            tool.get("functionDeclarations")
-                .or_else(|| tool.get("function_declarations"))
-                .and_then(Value::as_array)
-                .map(|functions| functions.iter().collect::<Vec<_>>())
-                .unwrap_or_else(|| vec![tool])
-        })
-        .filter_map(|function| {
+    let function_names = build_interactions_function_names(body);
+    let mut pairs = Vec::new();
+    for tool in tools {
+        let funcs = tool
+            .get("functionDeclarations")
+            .or_else(|| tool.get("function_declarations"))
+            .and_then(Value::as_array);
+        let is_function = tool.get("type").and_then(Value::as_str) == Some("function")
+            || tool.get("name").is_some();
+        if funcs.is_none() && !is_function {
+            continue;
+        }
+        for function in funcs
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(tool))
+        {
             let function = function.get("function").unwrap_or(function);
-            function
+            let Some(name) = function
                 .get("name")
                 .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-    originals
-        .zip(declarations)
-        .filter_map(|(original, declaration)| {
-            declaration
-                .get("name")
-                .and_then(Value::as_str)
-                .map(|mapped| (original, mapped.to_owned()))
-        })
-        .collect()
+                .filter(|name| !name.trim().is_empty())
+            else {
+                continue;
+            };
+            let mapped = function_names.get(name).map(String::as_str).unwrap_or(name);
+            pairs.push((name.to_owned(), mapped.to_owned()));
+        }
+    }
+    pairs
 }
 
 const SIGNATURE_ID_SEPARATOR: char = '#';
@@ -528,6 +546,7 @@ fn gemini_finish_is_failure(reason: &str) -> bool {
 #[derive(Clone, Default)]
 pub struct GeminiToolNames {
     names: std::collections::BTreeMap<String, String>,
+    has_renames: bool,
 }
 
 impl GeminiToolNames {
@@ -564,9 +583,11 @@ impl GeminiToolNames {
             .cloned()
             .collect();
         let mut names = std::collections::BTreeMap::new();
+        let mut has_renames = false;
         for original in originals {
             let mut wire = original.clone();
             if !legal(&original) {
+                has_renames = true;
                 let mut base: String = original
                     .chars()
                     .map(|c| {
@@ -592,7 +613,7 @@ impl GeminiToolNames {
             used.insert(wire.clone());
             names.insert(original, wire);
         }
-        Self { names }
+        Self { names, has_renames }
     }
 
     fn original<'a>(&'a self, wire: &'a str) -> &'a str {
@@ -603,6 +624,9 @@ impl GeminiToolNames {
     }
 
     fn map_request(&self, value: &mut Value) {
+        if !self.has_renames {
+            return;
+        }
         match value {
             Value::Array(items) => items.iter_mut().for_each(|item| self.map_request(item)),
             Value::Object(map) => {
@@ -1385,8 +1409,10 @@ const GEMINI_UNSUPPORTED_SCHEMA_KEYS: &[&str] = &[
 ];
 
 fn sanitize_gemini_schema(value: &mut Value) -> Result<(), String> {
-    let root = value.clone();
-    resolve_gemini_refs(value, &root, &mut Vec::new(), &mut 8192, 0)?;
+    if super::tool_schema::schema_has_ref(value) {
+        let root = value.clone();
+        resolve_gemini_refs(value, &root, &mut Vec::new(), &mut 8192, 0)?;
+    }
     strip_gemini_schema(value)
 }
 
@@ -1407,10 +1433,7 @@ fn resolve_gemini_refs(
     let Some(map) = value.as_object_mut() else {
         return Ok(());
     };
-    if let Some(reference) = map
-        .remove("$ref")
-        .and_then(|value| value.as_str().map(str::to_owned))
-    {
+    if let Some(reference) = map.get("$ref").and_then(Value::as_str).map(str::to_owned) {
         if let Some(target) = reference
             .strip_prefix('#')
             .and_then(|pointer| root.pointer(pointer))
@@ -1422,13 +1445,22 @@ fn resolve_gemini_refs(
             active.push(reference);
             resolve_gemini_refs(&mut resolved, root, active, remaining, depth + 1)?;
             active.pop();
-            if let Some(resolved) = resolved.as_object() {
-                let siblings = std::mem::take(map);
-                *map = resolved.clone();
-                map.extend(siblings);
+            if let Value::Object(mut resolved_map) = resolved {
+                map.remove("$ref");
+                let mut siblings = std::mem::take(map);
+                siblings.remove("$defs");
+                siblings.remove("definitions");
+                super::tool_schema::visit_schema_children(&mut siblings, &mut |child| {
+                    resolve_gemini_refs(child, root, active, remaining, depth + 1)
+                })?;
+                resolved_map.extend(siblings);
+                *map = resolved_map;
+                return Ok(());
             }
         }
     }
+    map.remove("$defs");
+    map.remove("definitions");
     super::tool_schema::visit_schema_children(map, &mut |child| {
         resolve_gemini_refs(child, root, active, remaining, depth + 1)
     })
@@ -1439,6 +1471,7 @@ fn strip_gemini_schema(value: &mut Value) -> Result<(), String> {
         for key in GEMINI_UNSUPPORTED_SCHEMA_KEYS {
             map.remove(*key);
         }
+        map.remove("$ref");
         if let Some(one) = map.remove("oneOf") {
             map.entry("anyOf").or_insert(one);
         }
@@ -1682,8 +1715,8 @@ fn gemini_json_to_openai_inner(
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
-    let completion_tokens = completion_tokens + reasoning_tokens;
-    let total_tokens = prompt_tokens + completion_tokens;
+    let completion_tokens = completion_tokens.saturating_add(reasoning_tokens);
+    let total_tokens = prompt_tokens.saturating_add(completion_tokens);
 
     let mut message = if !tool_calls.is_empty() {
         if text.is_empty() {
@@ -1815,6 +1848,7 @@ fn openai_content_to_gemini_parts(content: Option<&Value>) -> Vec<Value> {
 
 #[derive(Default)]
 pub struct GeminiDecoder {
+    started: bool,
     tool_index: u64,
     usage: Option<Usage>,
     completed: bool,
@@ -1870,10 +1904,13 @@ impl GeminiDecoder {
             return;
         }
 
-        if let Some(id) = response.get("responseId").and_then(Value::as_str) {
-            out.push(CodexEvent::Created {
-                response_id: id.to_string(),
-            });
+        if !self.started {
+            if let Some(id) = response.get("responseId").and_then(Value::as_str) {
+                self.started = true;
+                out.push(CodexEvent::Created {
+                    response_id: id.to_string(),
+                });
+            }
         }
 
         if let Some(usage) = response.get("usageMetadata") {
@@ -1889,11 +1926,11 @@ impl GeminiDecoder {
                 .get("thoughtsTokenCount")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let completion = completion + reasoning;
+            let completion = completion.saturating_add(reasoning);
             let total = usage
                 .get("totalTokenCount")
                 .and_then(Value::as_u64)
-                .unwrap_or(prompt + completion);
+                .unwrap_or_else(|| prompt.saturating_add(completion));
             // A cache read is known only when the metric is numerically
             // present: zero is a measurement, absent is unknown. Gemini emits
             // no cache-write metric at all, so that one is never known.

@@ -24,20 +24,54 @@ pub(super) fn anthropic_schema(parameters: Option<&Value>) -> Result<Value, Stri
     Ok(schema)
 }
 
+pub(super) fn schema_has_ref(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.contains_key("$ref")
+                || map.iter().any(|(key, child)| {
+                    !matches!(key.as_str(), "$defs" | "definitions") && schema_has_ref(child)
+                })
+        }
+        Value::Array(items) => items.iter().any(schema_has_ref),
+        _ => false,
+    }
+}
+
+fn needs_ref_pass(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.contains_key("$ref")
+                || map.contains_key("$dynamicRef")
+                || map.contains_key("$recursiveRef")
+                || map.contains_key("$defs")
+                || map.contains_key("definitions")
+                || (depth > 0 && map.contains_key("$id"))
+                || map.values().any(|child| needs_ref_pass(child, depth + 1))
+        }
+        Value::Array(items) => items.iter().any(|child| needs_ref_pass(child, depth + 1)),
+        _ => false,
+    }
+}
+
 pub(super) fn antigravity_claude_schema(parameters: Option<&Value>) -> Result<Value, String> {
-    let root = parameters.cloned().unwrap_or_else(|| json!({}));
-    let mut schema = root.clone();
-    let mut remaining = MAX_EXPANDED_NODES;
-    // Resolve before removing definition blocks. Otherwise the Gemini sanitizer
-    // leaves dangling $refs which fail Anthropic's downstream schema validation.
-    inline_refs(&mut schema, &root, &mut Vec::new(), &mut remaining, 0)?;
+    let mut schema = parameters.cloned().unwrap_or_else(|| json!({}));
+    if needs_ref_pass(&schema, 0) {
+        let root = schema.clone();
+        let mut remaining = MAX_EXPANDED_NODES;
+        // Resolve before removing definition blocks. Otherwise the Gemini sanitizer
+        // leaves dangling $refs which fail Anthropic's downstream schema validation.
+        inline_refs(&mut schema, &root, &mut Vec::new(), &mut remaining, 0)?;
+    }
     flatten_unions(&mut schema, 0)?;
     normalize_root(&mut schema)?;
     Ok(schema)
 }
 
 fn is_null_branch(branch: &Value) -> bool {
-    branch.as_object().and_then(|map| map.get("type")) == Some(&json!("null"))
+    matches!(
+        branch.as_object().and_then(|map| map.get("type")),
+        Some(Value::String(s)) if s == "null"
+    )
 }
 
 /// True when the schema is an `anyOf`/`oneOf` union with at least one `null`
@@ -351,11 +385,19 @@ fn inline_refs(
         let target_map = target
             .as_object_mut()
             .ok_or_else(|| format!("Antigravity cannot inline non-object schema at {reference}"))?;
-        if let Some(siblings) = schema.as_object() {
-            for (key, value) in siblings {
-                if key == "$ref" {
-                    continue;
-                }
+        if let Some(siblings) = schema.as_object_mut() {
+            if siblings.contains_key("$dynamicRef") || siblings.contains_key("$recursiveRef") {
+                return Err(
+                    "Antigravity cannot inline dynamic or recursive schema references".into(),
+                );
+            }
+            siblings.remove("$ref");
+            siblings.remove("$defs");
+            siblings.remove("definitions");
+            visit_schema_children(siblings, &mut |child| {
+                inline_refs(child, root, stack, remaining, depth + 1)
+            })?;
+            for (key, value) in std::mem::take(siblings) {
                 // Annotation siblings may override annotations. Conflicting
                 // validation siblings require an intersection, not last-write
                 // wins; reject rather than silently weaken the tool contract.
@@ -369,15 +411,16 @@ fn inline_refs(
                         | "$schema"
                         | "$id"
                 );
-                if !annotation && target_map.get(key).is_some_and(|old| old != value) {
+                if !annotation && target_map.get(&key).is_some_and(|old| old != &value) {
                     return Err(format!(
                         "cannot inline $ref {reference} with conflicting {key}"
                     ));
                 }
-                target_map.insert(key.clone(), value.clone());
+                target_map.insert(key, value);
             }
         }
         *schema = target;
+        return Ok(());
     }
     if let Some(map) = schema.as_object_mut() {
         if map.contains_key("$dynamicRef") || map.contains_key("$recursiveRef") {

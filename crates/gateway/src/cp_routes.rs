@@ -269,15 +269,32 @@ fn realtime_sideband_url(location: &str, base_url: &str) -> String {
     format!("{scheme}{host}/v1/realtime/calls/{suffix}")
 }
 
+const MAX_REALTIME_OFFER_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_bounded_bytes(mut response: reqwest::Response, limit: usize) -> Result<Bytes, ()> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(());
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
+
 async fn realtime_upstream_offer(
+    state: &AppState,
     member: &crate::account::AccountMember,
     sdp: &str,
     session: &Value,
 ) -> Result<reqwest::Response, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = state.http_client();
     // The relay's own offer goes upstream as the documented JSON call body
     // ({sdp, session}) so the client's session options survive the hop.
     let session = session
@@ -298,11 +315,14 @@ pub async fn realtime_offer(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<ResolvedAuth>,
     Extension(store): Extension<Arc<realtime::RealtimeStore>>,
+    ext_secret: Option<Extension<realtime::RealtimeSecret>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let secret_value = crate::inbound::presented_api_key(&headers).unwrap_or_default();
-    let secret = if secret_value.starts_with("ek_") {
+    let secret = if let Some(Extension(secret)) = ext_secret {
+        Some(secret)
+    } else if secret_value.starts_with("ek_") {
         store.lookup(secret_value).await
     } else {
         None
@@ -352,7 +372,7 @@ pub async fn realtime_offer(
     let Ok((relay, upstream_offer)) = crate::realtime::media::MediaRelay::offer(&sdp).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let upstream = match realtime_upstream_offer(&member, &upstream_offer, &parsed).await {
+    let upstream = match realtime_upstream_offer(&state, &member, &upstream_offer, &parsed).await {
         Ok(value) => value,
         Err(_) => {
             relay.close().await;
@@ -361,7 +381,9 @@ pub async fn realtime_offer(
     };
     if upstream.status() != StatusCode::CREATED {
         let status = upstream.status();
-        let bytes = upstream.bytes().await.unwrap_or_default();
+        let bytes = read_bounded_bytes(upstream, MAX_REALTIME_OFFER_BYTES)
+            .await
+            .unwrap_or_default();
         relay.close().await;
         return (status, bytes).into_response();
     }
@@ -380,7 +402,10 @@ pub async fn realtime_offer(
         relay.close().await;
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let answer = match upstream.text().await {
+    let answer = match read_bounded_bytes(upstream, MAX_REALTIME_OFFER_BYTES)
+        .await
+        .and_then(|bytes| String::from_utf8(bytes.to_vec()).map_err(|_| ()))
+    {
         Ok(answer) => answer,
         Err(_) => {
             relay.close().await;
@@ -764,6 +789,7 @@ pub async fn live_sideband(
 pub async fn ws_upgrade(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<ResolvedAuth>>,
+    ws_permit: Option<Extension<crate::routes::WsAdmissionPermit>>,
     uri: axum::http::Uri,
     headers: HeaderMap,
     ws: MaybeUpgrade,
@@ -790,7 +816,15 @@ pub async fn ws_upgrade(
             }
         },
     };
-    crate::wsrelay::upgrade(state, auth, uri, headers, ws).await
+    crate::wsrelay::upgrade_with_permit(
+        state,
+        auth,
+        uri,
+        headers,
+        ws,
+        ws_permit.and_then(|Extension(permit)| permit.take()),
+    )
+    .await
 }
 
 /// Codex speaks the Responses protocol natively, so those accounts get a
@@ -802,11 +836,24 @@ pub async fn responses(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let parsed = match parse_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return *resp,
+    #[derive(serde::Deserialize)]
+    struct ModelOnly {
+        #[serde(default)]
+        model: Option<String>,
+    }
+    let model = if body.is_empty() {
+        String::new()
+    } else {
+        match serde_json::from_slice::<ModelOnly>(&body) {
+            Ok(parsed) => parsed.model.unwrap_or_default(),
+            Err(e) => {
+                return json_status(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": {"message": e.to_string(), "type": "invalid_request_error"}}),
+                );
+            }
+        }
     };
-    let model = model_of(&parsed).to_string();
 
     // Codex speaks Responses natively: its events pass through untouched.
     // Every other provider goes through the dedicated Responses translation
@@ -829,9 +876,6 @@ pub async fn responses(
             body,
         )
         .await;
-    }
-    if let Err(error) = crate::compat::responses::responses_to_openai(&parsed) {
-        return json_status(StatusCode::BAD_REQUEST, error.to_json_value());
     }
     handle_relay(
         state,

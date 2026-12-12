@@ -79,8 +79,8 @@ pub fn provision_management_key_from_profiles<
                 bcrypt::verify(key, configured)
                     .map_err(|_| "Invalid management secret hash".to_string())
             };
-            let dedicated = match stored {
-                Some(key) if valid(&key)? => Some(key),
+            let dedicated = match stored.as_deref() {
+                Some(key) if valid(key)? => Some(key.to_owned()),
                 _ => None,
             };
             if let Some(key) = dedicated {
@@ -97,12 +97,7 @@ pub fn provision_management_key_from_profiles<
         } else {
             configured.to_owned()
         };
-        if store
-            .read(&reference)
-            .map_err(|error| error.to_string())?
-            .as_deref()
-            != Some(key.as_str())
-        {
+        if stored.as_deref() != Some(key.as_str()) {
             store
                 .write_verified(&reference, &key)
                 .map_err(|error| error.to_string())?;
@@ -110,11 +105,9 @@ pub fn provision_management_key_from_profiles<
         return Ok(key);
     }
     let key = stored.filter(|value| !value.is_empty()).unwrap_or_else(|| {
-        format!(
-            "mq-management-{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        )
+        let first = uuid::Uuid::new_v4().simple().to_string();
+        let second = uuid::Uuid::new_v4().simple().to_string();
+        format!("mq-management-{first}{}", &second[..16])
     });
     store
         .write_verified(&reference, &key)

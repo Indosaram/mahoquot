@@ -137,17 +137,15 @@ fn ordered_names(dir: &std::path::Path) -> Vec<String> {
 }
 
 fn sort_described_files(files: &mut [Value], order: &[String]) {
+    let mut positions: HashMap<&str, usize> = HashMap::with_capacity(order.len());
+    for (index, name) in order.iter().enumerate() {
+        positions.entry(name.as_str()).or_insert(index);
+    }
     files.sort_by(|a, b| {
         let a_name = a["name"].as_str().unwrap_or_default();
         let b_name = b["name"].as_str().unwrap_or_default();
-        let a_index = order
-            .iter()
-            .position(|name| name == a_name)
-            .unwrap_or(usize::MAX);
-        let b_index = order
-            .iter()
-            .position(|name| name == b_name)
-            .unwrap_or(usize::MAX);
+        let a_index = positions.get(a_name).copied().unwrap_or(usize::MAX);
+        let b_index = positions.get(b_name).copied().unwrap_or(usize::MAX);
         a_index.cmp(&b_index).then_with(|| a_name.cmp(b_name))
     });
 }
@@ -155,7 +153,15 @@ fn sort_described_files(files: &mut [Value], order: &[String]) {
 /// Describe one credential file the way upstream does: filesystem metadata
 /// plus the `type`/`email` fields read out of the JSON itself, so the desktop
 /// app can list accounts without opening every file.
+#[cfg(test)]
 fn describe(dir: &std::path::Path, name: &str) -> Option<Value> {
+    let parsed = std::fs::read_to_string(dir.join(name))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    describe_parsed(dir, name, parsed.as_ref())
+}
+
+fn describe_parsed(dir: &std::path::Path, name: &str, parsed: Option<&Value>) -> Option<Value> {
     let full = dir.join(name);
     let meta = std::fs::metadata(&full).ok()?;
     let mut entry = json!({
@@ -173,69 +179,67 @@ fn describe(dir: &std::path::Path, name: &str) -> Option<Value> {
             entry["modtime"] = json!(since.as_secs());
         }
     }
-    if let Ok(raw) = std::fs::read_to_string(&full) {
-        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-            let kind = parsed
-                .get("type")
+    if let Some(parsed) = parsed {
+        let kind = parsed
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let email = parsed
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        entry["type"] = json!(kind);
+        entry["email"] = json!(email);
+        entry["provider"] = parsed
+            .get("provider")
+            .cloned()
+            .unwrap_or_else(|| json!(kind));
+        entry["account"] = json!(email);
+        entry["account_type"] = json!("oauth");
+        if let Some(slug) = parsed.get("identity_slug").and_then(Value::as_str) {
+            if !slug.trim().is_empty() {
+                entry["identity_slug"] = json!(slug.trim());
+                entry["identity"] = json!(slug.trim());
+            }
+        }
+        if kind == "devin" {
+            entry["account_type"] = json!("token");
+            let slug = parsed
+                .get("identity_slug")
                 .and_then(Value::as_str)
-                .unwrap_or_default();
-            let email = parsed
-                .get("email")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            entry["type"] = json!(kind);
-            entry["email"] = json!(email);
-            entry["provider"] = parsed
-                .get("provider")
-                .cloned()
-                .unwrap_or_else(|| json!(kind));
-            entry["account"] = json!(email);
-            entry["account_type"] = json!("oauth");
-            if let Some(slug) = parsed.get("identity_slug").and_then(Value::as_str) {
-                if !slug.trim().is_empty() {
-                    entry["identity_slug"] = json!(slug.trim());
-                    entry["identity"] = json!(slug.trim());
-                }
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    name.strip_prefix("devin-")
+                        .unwrap_or(name)
+                        .strip_suffix(".json")
+                        .unwrap_or(name)
+                        .to_string()
+                });
+            entry["identity_slug"] = json!(&slug);
+            entry["identity"] = json!(&slug);
+            entry["account"] = json!(&slug);
+            if entry["label"] == name.trim_end_matches(".json") {
+                entry["label"] = json!(&slug);
             }
-            if kind == "devin" {
-                entry["account_type"] = json!("token");
-                let slug = parsed
-                    .get("identity_slug")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        name.strip_prefix("devin-")
-                            .unwrap_or(name)
-                            .strip_suffix(".json")
-                            .unwrap_or(name)
-                            .to_string()
-                    });
-                entry["identity_slug"] = json!(&slug);
-                entry["identity"] = json!(&slug);
-                entry["account"] = json!(&slug);
-                if entry["label"] == name.trim_end_matches(".json") {
-                    entry["label"] = json!(&slug);
-                }
+        }
+        if let Some(lbl) = parsed.get("label").and_then(Value::as_str) {
+            if !lbl.trim().is_empty() && lbl != "generic" {
+                entry["label"] = json!(lbl);
             }
-            if let Some(lbl) = parsed.get("label").and_then(Value::as_str) {
-                if !lbl.trim().is_empty() && lbl != "generic" {
-                    entry["label"] = json!(lbl);
-                }
-            } else if !email.is_empty() {
-                entry["label"] = json!(email);
-            }
-            let disabled = parsed
-                .get("disabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            entry["disabled"] = json!(disabled);
-            entry["status"] = json!(if disabled { "disabled" } else { "active" });
-            if let Some(project) = parsed.get("project_id").and_then(Value::as_str) {
-                if !project.trim().is_empty() {
-                    entry["project_id"] = json!(project);
-                }
+        } else if !email.is_empty() {
+            entry["label"] = json!(email);
+        }
+        let disabled = parsed
+            .get("disabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        entry["disabled"] = json!(disabled);
+        entry["status"] = json!(if disabled { "disabled" } else { "active" });
+        if let Some(project) = parsed.get("project_id").and_then(Value::as_str) {
+            if !project.trim().is_empty() {
+                entry["project_id"] = json!(project);
             }
         }
     }
@@ -246,8 +250,7 @@ pub(crate) async fn list_auth_files(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let dir = state.settings.current().auth_dir.clone();
-    let dir = std::path::PathBuf::from(dir);
+    let dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
 
     if params
         .get("auth_index")
@@ -258,43 +261,55 @@ pub(crate) async fn list_auth_files(
     }
     let name_filter = params.get("name").map(|v| v.trim().to_string());
 
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return json_status(StatusCode::OK, json!({ "files": [] }))
-        }
-        Err(err) => {
-            return json_status(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("failed to read auth dir: {err}") }),
-            )
-        }
-    };
+    match tokio::task::spawn_blocking(move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return json_status(StatusCode::OK, json!({ "files": [] }))
+            }
+            Err(err) => {
+                return json_status(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": format!("failed to read auth dir: {err}") }),
+                )
+            }
+        };
 
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !is_credential_filename(&name) {
-            continue;
-        }
-        if name_filter
-            .as_deref()
-            .is_some_and(|f| !f.is_empty() && f != name)
-        {
-            continue;
-        }
-        let is_credential = std::fs::read_to_string(dir.join(&name))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .is_some_and(|value| is_credential_document(&value));
-        if is_credential {
-            if let Some(described) = describe(&dir, &name) {
-                files.push(described);
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !is_credential_filename(&name) {
+                continue;
+            }
+            if name_filter
+                .as_deref()
+                .is_some_and(|f| !f.is_empty() && f != name)
+            {
+                continue;
+            }
+            let Some(parsed) = std::fs::read_to_string(dir.join(&name))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            else {
+                continue;
+            };
+            if is_credential_document(&parsed) {
+                if let Some(described) = describe_parsed(&dir, &name, Some(&parsed)) {
+                    files.push(described);
+                }
             }
         }
+        sort_described_files(&mut files, &ordered_names(&dir));
+        json_status(StatusCode::OK, json!({ "files": files }))
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(err) => json_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": format!("failed to list auth dir: {err}") }),
+        ),
     }
-    sort_described_files(&mut files, &ordered_names(&dir));
-    json_status(StatusCode::OK, json!({ "files": files }))
 }
 
 async fn save_auth_file_order(State(state): State<Arc<AppState>>, raw: bytes::Bytes) -> Response {
@@ -320,26 +335,37 @@ async fn save_auth_file_order(State(state): State<Arc<AppState>>, raw: bytes::By
             json!({ "error": "invalid credential name" }),
         );
     }
-    let dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        return json_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": err.to_string() }),
-        );
-    }
     let rendered = match serde_json::to_string_pretty(&names) {
         Ok(rendered) => rendered,
         Err(err) => {
             return json_status(StatusCode::BAD_REQUEST, json!({ "error": err.to_string() }))
         }
     };
-    match write_credential_atomically(&dir.join(ACCOUNT_ORDER_FILE), rendered.as_bytes()) {
-        Ok(()) => {
-            if let Err(err) = state.rescan_pool() {
-                tracing::warn!(error = %err, "failed to rescan pool after saving account order");
-            }
-            json_status(StatusCode::OK, json!({ "status": "ok", "names": names }))
+    let dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
+    match tokio::task::spawn_blocking(move || {
+        let _mutation = state.settings.composition_lock();
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            return json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": err.to_string() }),
+            );
         }
+        match write_credential_atomically(&dir.join(ACCOUNT_ORDER_FILE), rendered.as_bytes()) {
+            Ok(()) => {
+                if let Err(err) = state.rescan_pool() {
+                    tracing::warn!(error = %err, "failed to rescan pool after saving account order");
+                }
+                json_status(StatusCode::OK, json!({ "status": "ok", "names": names }))
+            }
+            Err(err) => json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": err.to_string() }),
+            ),
+        }
+    })
+    .await
+    {
+        Ok(response) => response,
         Err(err) => json_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": err.to_string() }),
@@ -683,9 +709,9 @@ pub(crate) async fn download_auth_file(
     if !valid_name(name) {
         return json_status(StatusCode::BAD_REQUEST, json!({ "error": "invalid name" }));
     }
-    let dir = std::path::PathBuf::from(state.settings.current().auth_dir.clone());
-    match std::fs::read(dir.join(name)) {
-        Ok(bytes) => (
+    let path = std::path::PathBuf::from(state.settings.current().auth_dir.clone()).join(name);
+    match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+        Ok(Ok(bytes)) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "application/json"),
@@ -697,7 +723,11 @@ pub(crate) async fn download_auth_file(
             bytes,
         )
             .into_response(),
-        Err(_) => json_status(StatusCode::NOT_FOUND, json!({ "error": "auth not found" })),
+        Ok(Err(_)) => json_status(StatusCode::NOT_FOUND, json!({ "error": "auth not found" })),
+        Err(err) => json_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": err.to_string() }),
+        ),
     }
 }
 
@@ -781,10 +811,24 @@ pub(crate) async fn patch_auth_file_status(
             );
         }
         if !disabled {
-            let state_clone = Arc::clone(&state);
-            tokio::spawn(async move {
-                crate::quota::refresh_all_usage(&state_clone).await;
-            });
+            let member = {
+                let pool = state.pool.load();
+                pool.members
+                    .iter()
+                    .find(|m| m.file_path == path)
+                    .or_else(|| {
+                        pool.members.iter().find(|m| {
+                            m.file_path.file_name().and_then(|file| file.to_str()) == Some(name)
+                        })
+                    })
+                    .cloned()
+            };
+            if let Some(member) = member {
+                let state_clone = Arc::clone(&state);
+                tokio::spawn(async move {
+                    let _ = crate::quota::refresh_account_usage(&state_clone, &member).await;
+                });
+            }
         }
         json_status(
             StatusCode::OK,
@@ -1023,6 +1067,7 @@ pub(crate) async fn vertex_import(
             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
             ("assertion", assertion.as_str()),
         ])
+        .timeout(std::time::Duration::from_secs(30))
         .send()
         .await
     {
@@ -1140,12 +1185,19 @@ async fn cline_import(State(state): State<Arc<AppState>>) -> Response {
         .map(std::path::PathBuf::from)
         .unwrap_or_default()
         .join(".cline/data/settings/providers.json");
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(value) => value,
-        Err(error) => {
+    let read_path = path.clone();
+    let raw = match tokio::task::spawn_blocking(move || std::fs::read_to_string(read_path)).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
             return json_status(
                 StatusCode::NOT_FOUND,
                 json!({"error":format!("cline CLI login not found at {}: {error} (run `cline auth` first)", path.display())}),
+            )
+        }
+        Err(error) => {
+            return json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": error.to_string()}),
             )
         }
     };
@@ -1202,6 +1254,7 @@ async fn cline_import(State(state): State<Arc<AppState>>) -> Response {
         .http_client()
         .get("https://api.cline.bot/api/v1/models")
         .header(header::AUTHORIZATION, format!("Bearer {access}"))
+        .timeout(std::time::Duration::from_secs(30))
         .send()
         .await;
     let mut models: Vec<String> = match probe {
@@ -1539,11 +1592,25 @@ async fn devin_import_cli(State(state): State<Arc<AppState>>, raw: bytes::Bytes)
         }
     };
 
-    if let Err(error) = state.rescan_pool() {
-        return json_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("pool rescan failed: {error}") }),
-        );
+    match tokio::task::spawn_blocking(move || {
+        let _mutation = state.settings.composition_lock();
+        state.rescan_pool()
+    })
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            return json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": format!("pool rescan failed: {error}") }),
+            );
+        }
+        Err(join_err) => {
+            return json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": format!("pool rescan task failed: {join_err}") }),
+            );
+        }
     }
 
     json_status(
@@ -1632,6 +1699,7 @@ async fn command_code_import(
         .http_client()
         .get(format!("{base_url}/models"))
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+        .timeout(std::time::Duration::from_secs(30))
         .send()
         .await;
     let models: Vec<String> = match verification {
@@ -1713,20 +1781,37 @@ async fn trae_import(State(state): State<Arc<AppState>>, raw: bytes::Bytes) -> R
             }
         }
     };
-    let path = body
-        .get("path")
-        .and_then(Value::as_str)
+    if let Some(obj) = body.as_object() {
+        for key in [
+            "path",
+            "file_path",
+            "file",
+            "filepath",
+            "credentials_path",
+            "source_path",
+        ] {
+            if obj.contains_key(key) {
+                return json_status(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "arbitrary file paths are not accepted; CLI credentials are resolved on the proxy host" }),
+                );
+            }
+        }
+    }
+    let path = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default()
-                .join("Library/Application Support/Trae/User/globalStorage/storage.json")
-        });
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(value) => value,
-        Err(error) => {
+        .unwrap_or_default()
+        .join("Library/Application Support/Trae/User/globalStorage/storage.json");
+    let raw = match tokio::task::spawn_blocking(move || std::fs::read_to_string(path)).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
             return json_status(StatusCode::NOT_FOUND, json!({"error":error.to_string()}))
+        }
+        Err(error) => {
+            return json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": error.to_string()}),
+            )
         }
     };
     let storage: Value = match serde_json::from_str(&raw) {
@@ -1831,7 +1916,7 @@ async fn discover_provider_models(
             }
         }
     }
-    match req.send().await {
+    match req.timeout(std::time::Duration::from_secs(30)).send().await {
         Ok(resp) if resp.status().is_success() => {
             let Ok(json) = resp.json::<Value>().await else {
                 return json_status(

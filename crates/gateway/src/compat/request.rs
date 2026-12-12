@@ -268,44 +268,61 @@ pub fn openai_to_codex_with_cache_key(
 fn split_messages(messages: &[Value]) -> (String, Vec<Value>) {
     let mut instructions = String::new();
     let mut input: Vec<Value> = Vec::with_capacity(messages.len());
-    let ids: Vec<&str> = messages
-        .iter()
-        .flat_map(|msg| {
-            msg.get("tool_call_id")
-                .and_then(Value::as_str)
-                .into_iter()
-                .chain(
-                    msg.get("tool_calls")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|call| call.get("id").and_then(Value::as_str)),
-                )
-        })
-        .collect();
-    let mut reserved: HashSet<String> = ids
-        .iter()
-        .filter(|id| id.len() <= 64)
-        .map(|id| (*id).to_string())
-        .collect();
     let mut shortened: HashMap<&str, String> = HashMap::new();
-    for id in ids {
-        if id.len() <= 64 || shortened.contains_key(id) {
-            continue;
-        }
-        let mut retry = 0u64;
-        loop {
-            let mut hash = Sha256::new();
-            hash.update(id.as_bytes());
-            if retry > 0 {
-                hash.update(retry.to_be_bytes());
+    let has_long_id = messages.iter().any(|msg| {
+        msg.get("tool_call_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.len() > 64)
+            || msg
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| {
+                    calls.iter().any(|call| {
+                        call.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.len() > 64)
+                    })
+                })
+    });
+    if has_long_id {
+        let ids: Vec<&str> = messages
+            .iter()
+            .flat_map(|msg| {
+                msg.get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .into_iter()
+                    .chain(
+                        msg.get("tool_calls")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|call| call.get("id").and_then(Value::as_str)),
+                    )
+            })
+            .collect();
+        let mut reserved: HashSet<String> = ids
+            .iter()
+            .filter(|id| id.len() <= 64)
+            .map(|id| (*id).to_string())
+            .collect();
+        for id in ids {
+            if id.len() <= 64 || shortened.contains_key(id) {
+                continue;
             }
-            let candidate = format!("{:x}", hash.finalize());
-            if reserved.insert(candidate.clone()) {
-                shortened.insert(id, candidate);
-                break;
+            let mut retry = 0u64;
+            loop {
+                let mut hash = Sha256::new();
+                hash.update(id.as_bytes());
+                if retry > 0 {
+                    hash.update(retry.to_be_bytes());
+                }
+                let candidate = format!("{:x}", hash.finalize());
+                if reserved.insert(candidate.clone()) {
+                    shortened.insert(id, candidate);
+                    break;
+                }
+                retry += 1;
             }
-            retry += 1;
         }
     }
     let call_id = |id: &str| shortened.get(id).cloned().unwrap_or_else(|| id.to_string());
@@ -737,15 +754,19 @@ pub fn embedded_thinking_capability(
 }
 
 pub fn extract_model(raw: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(raw)
+    #[derive(serde::Deserialize)]
+    struct ModelOnly {
+        #[serde(default)]
+        model: Option<String>,
+    }
+    serde_json::from_slice::<ModelOnly>(raw)
         .ok()?
-        .get("model")
-        .and_then(Value::as_str)
+        .model
         .map(|m| {
-            if let Ok((base, _)) = parse_model_suffix(m) {
+            if let Ok((base, _)) = parse_model_suffix(&m) {
                 base.to_string()
             } else {
-                m.to_string()
+                m
             }
         })
 }

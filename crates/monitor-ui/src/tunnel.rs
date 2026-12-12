@@ -22,7 +22,7 @@ static TUNNEL_CHILD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::Atomi
 
 #[cfg(windows)]
 #[path = "tunnel_windows.rs"]
-mod windows_tree;
+pub(crate) mod windows_tree;
 #[cfg(windows)]
 use windows_tree::OwnedChild as TunnelChild;
 #[cfg(not(windows))]
@@ -310,10 +310,18 @@ pub async fn download_cloudflared(dest: &Path) -> Result<(), String> {
         .build()
         .map_err(|error| format!("failed to initialize cloudflared downloader: {error}"))?;
     let archive = fetch_bytes(&client, &asset.url).await?;
-    install_verified_bytes(dest, asset.format, &archive, asset.expected_checksum)
+    let dest = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        install_verified_bytes(&dest, asset.format, &archive, asset.expected_checksum)
+    })
+    .await
+    .map_err(|error| format!("cloudflared installer task failed: {error}"))?
 }
 
-async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+async fn fetch_bytes(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<impl std::ops::Deref<Target = [u8]> + AsRef<[u8]> + Send + Sync + 'static, String> {
     let response = client
         .get(url)
         .header("User-Agent", "mahoquot-desktop")
@@ -330,7 +338,6 @@ async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Str
     response
         .bytes()
         .await
-        .map(|bytes| bytes.to_vec())
         .map_err(|error| format!("failed to read download {url}: {error}"))
 }
 
@@ -409,21 +416,49 @@ fn install_verified_bytes(
         .ok_or_else(|| "cloudflared destination has no parent directory".to_string())?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("failed to create cloudflared directory: {error}"))?;
-    let tmp = dest.with_extension("download");
+    static NEXT_DOWNLOAD_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_DOWNLOAD_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("cloudflared");
+    let tmp = parent.join(format!(
+        ".{file_name}.{}-{seq}.download",
+        std::process::id()
+    ));
     let marker_tmp = verified_marker_path(&tmp);
     let marker = verified_marker_path(dest);
     let result = (|| {
-        let mut file = fs::File::create(&tmp)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
             .map_err(|error| format!("failed to create cloudflared download: {error}"))?;
         file.write_all(&binary)
             .map_err(|error| format!("failed to write cloudflared download: {error}"))?;
         file.sync_all()
             .map_err(|error| format!("failed to sync cloudflared download: {error}"))?;
+        drop(file);
         make_executable(&tmp)?;
-        fs::write(&marker_tmp, format!("sha256:{binary_checksum}\n"))
+        let mut marker_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker_tmp)
+            .map_err(|error| {
+                format!("failed to create cloudflared verification marker: {error}")
+            })?;
+        marker_file
+            .write_all(format!("sha256:{binary_checksum}\n").as_bytes())
             .map_err(|error| format!("failed to write cloudflared verification marker: {error}"))?;
-        let _ = fs::remove_file(dest);
-        let _ = fs::remove_file(&marker);
+        marker_file
+            .sync_all()
+            .map_err(|error| format!("failed to sync cloudflared verification marker: {error}"))?;
+        drop(marker_file);
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&marker);
+        }
         fs::rename(&tmp, dest)
             .map_err(|error| format!("failed to install cloudflared: {error}"))?;
         fs::rename(&marker_tmp, &marker).map_err(|error| {
@@ -473,18 +508,29 @@ fn installed_binary_is_verified(binary: &Path) -> bool {
     // For managed downloads in ~/.mahoquot/bin, verify against the sidecar marker file
     let marker = verified_marker_path(binary);
     if marker.is_file() {
-        let Ok(bytes) = fs::read(binary) else {
-            return false;
-        };
         let Ok(marker_str) = fs::read_to_string(marker) else {
             return false;
         };
         let Some(expected) = marker_str.trim().strip_prefix("sha256:") else {
             return false;
         };
-        return expected.len() == 64
-            && expected.chars().all(|c| c.is_ascii_hexdigit())
-            && format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected);
+        if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(mut file) = fs::File::open(binary) else {
+            return false;
+        };
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 65536];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => hasher.update(&buffer[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        return format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected);
     }
     false
 }
@@ -527,7 +573,10 @@ fn ensure_local_gateway(gateway_url: &str) -> Result<(), String> {
     {
         return Err("tunnel requires a local HTTP gateway URL".to_string());
     }
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    let local = matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    );
     if !local {
         return Err("tunnel is only available for a local gateway".to_string());
     }
@@ -593,25 +642,24 @@ fn spawn_url_reader<R: Read + Send + 'static>(
     reader: R,
     found: Arc<(Mutex<Option<String>>, Condvar)>,
 ) -> UrlReader {
+    const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
     let (done_tx, done) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
         let mut drain_only = false;
-        for line in BufReader::new(reader).lines() {
-            let Ok(line) = line else { break };
-            if drain_only {
-                continue;
-            }
+        let inspect_line = |raw: &[u8]| -> bool {
             let (value, ready) = &*found;
             if value
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .is_some()
             {
-                drain_only = true;
-                continue;
+                return true;
             }
+            let line = String::from_utf8_lossy(raw);
             let Some(url) = extract_tunnel_url(&line) else {
-                continue;
+                return false;
             };
             let mut value = value
                 .lock()
@@ -620,7 +668,40 @@ fn spawn_url_reader<R: Read + Send + 'static>(
                 *value = Some(url);
                 ready.notify_all();
             }
-            drain_only = true;
+            true
+        };
+        loop {
+            if drain_only {
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                break;
+            }
+            let available = match reader.fill_buf() {
+                Ok([]) => break,
+                Ok(chunk) => chunk,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let newline_pos = available.iter().position(|&byte| byte == b'\n');
+            let slice = match newline_pos {
+                Some(pos) => &available[..pos],
+                None => available,
+            };
+            let remaining = MAX_LOG_LINE_BYTES.saturating_sub(buf.len());
+            if remaining > 0 {
+                buf.extend_from_slice(&slice[..slice.len().min(remaining)]);
+            }
+            let consumed = match newline_pos {
+                Some(pos) => pos + 1,
+                None => available.len(),
+            };
+            reader.consume(consumed);
+            if newline_pos.is_some() {
+                drain_only = inspect_line(&buf);
+                buf.clear();
+            }
+        }
+        if !drain_only && !buf.is_empty() {
+            let _ = inspect_line(&buf);
         }
         if let Err(error) = done_tx.send(()) {
             eprintln!("cloudflared log reader completion receiver closed: {error}");

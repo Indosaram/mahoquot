@@ -176,16 +176,56 @@ pub(crate) fn count_interactions_response(
         ),
         move |(mut source, mut parser, mut json_body)| {
             let capture = Arc::clone(&usage_capture);
+            let record_usage = move |frame: &[u8]| {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(frame) {
+                    let interaction = value.get("interaction").unwrap_or(&value);
+                    if let Some(usage) = interaction.get("usage") {
+                        let cached = usage
+                            .get("cached_tokens")
+                            .or_else(|| usage.get("total_cached_tokens"))
+                            .and_then(serde_json::Value::as_u64);
+                        *capture.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(crate::usage::ResponseTokenUsage {
+                                input_tokens: usage
+                                    .get("input_tokens")
+                                    .or_else(|| usage.get("total_input_tokens"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0),
+                                output_tokens: usage
+                                    .get("output_tokens")
+                                    .or_else(|| usage.get("total_output_tokens"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0),
+                                cached_input_tokens: cached.unwrap_or(0),
+                                cached_input_tokens_known: cached.is_some(),
+                                reasoning_tokens: usage
+                                    .get("reasoning_tokens")
+                                    .or_else(|| usage.get("total_thought_tokens"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0),
+                                ..Default::default()
+                            });
+                    }
+                }
+            };
             async move {
-                let next = source.next().await?;
+                let Some(next) = source.next().await else {
+                    if !is_sse && !json_body.is_empty() {
+                        record_usage(&json_body);
+                    }
+                    return None;
+                };
                 if let Ok(bytes) = &next {
-                    let mut frames = Vec::new();
                     if is_sse {
+                        let mut frames = Vec::new();
                         if let Err(error) = parser.push_raw_data(bytes, &mut frames) {
                             return Some((
                                 Err(axum::Error::new(std::io::Error::other(error.message()))),
                                 (source, parser, json_body),
                             ));
+                        }
+                        for frame in frames {
+                            record_usage(&frame);
                         }
                     } else {
                         if json_body.len().saturating_add(bytes.len()) > 32 * 1024 * 1024 {
@@ -197,39 +237,6 @@ pub(crate) fn count_interactions_response(
                             ));
                         }
                         json_body.extend_from_slice(bytes);
-                        frames.push(json_body.clone());
-                    }
-                    for frame in frames {
-                        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&frame) {
-                            let interaction = value.get("interaction").unwrap_or(&value);
-                            if let Some(usage) = interaction.get("usage") {
-                                let cached = usage
-                                    .get("cached_tokens")
-                                    .or_else(|| usage.get("total_cached_tokens"))
-                                    .and_then(serde_json::Value::as_u64);
-                                *capture.lock().unwrap_or_else(|p| p.into_inner()) =
-                                    Some(crate::usage::ResponseTokenUsage {
-                                        input_tokens: usage
-                                            .get("input_tokens")
-                                            .or_else(|| usage.get("total_input_tokens"))
-                                            .and_then(serde_json::Value::as_u64)
-                                            .unwrap_or(0),
-                                        output_tokens: usage
-                                            .get("output_tokens")
-                                            .or_else(|| usage.get("total_output_tokens"))
-                                            .and_then(serde_json::Value::as_u64)
-                                            .unwrap_or(0),
-                                        cached_input_tokens: cached.unwrap_or(0),
-                                        cached_input_tokens_known: cached.is_some(),
-                                        reasoning_tokens: usage
-                                            .get("reasoning_tokens")
-                                            .or_else(|| usage.get("total_thought_tokens"))
-                                            .and_then(serde_json::Value::as_u64)
-                                            .unwrap_or(0),
-                                        ..Default::default()
-                                    });
-                            }
-                        }
                     }
                 }
                 Some((next, (source, parser, json_body)))
@@ -456,6 +463,7 @@ fn get_preflight_deadline(headers: &HeaderMap) -> std::time::Duration {
         .get("x-test-preflight-deadline-ms")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
+        .map(|ms| ms.clamp(1, 600_000))
         .unwrap_or(10_000);
     std::time::Duration::from_millis(ms)
 }
@@ -824,7 +832,7 @@ impl futures::Stream for CountedStream {
                 Some(Ok(frame)) => {
                     if let Some(data) = frame.data_ref() {
                         let mut chunk_bytes = data.clone();
-                        if let Some(ref plugins) = self.plugins {
+                        if let Some(plugins) = self.plugins.as_ref().filter(|p| !p.is_empty()) {
                             let hooks =
                                 crate::plugins::hooks::PluginHookRegistry::new(plugins.clone());
                             let chunk_idx = self.stream_chunk_index;
@@ -993,13 +1001,11 @@ async fn record_request_outcome(state: &AppState, record: OutcomeRecord<'_>) {
         return;
     }
     let settings = (*settings).clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || {
+    let log_guard = state.begin_outcome_recording();
+    tokio::task::spawn_blocking(move || {
+        let _guard = log_guard;
         crate::management::observability::append_log_line(&settings, &line);
-    })
-    .await
-    {
-        tracing::error!(%error, "proxy log append task failed");
-    }
+    });
 }
 
 /// Cline daily-budget tracking: count served tokens and surface the running
@@ -1065,18 +1071,9 @@ async fn persist_scoped_usage(state: &AppState, identifier: &str, charged: u64) 
 
     let identifier = identifier.to_string();
     let settings = Arc::clone(&state.settings);
-    let result = tokio::task::spawn_blocking(move || {
-        settings.mutate(|document| {
-            if let Some(key) = document
-                .scoped_api_keys
-                .iter_mut()
-                .find(|key| key.id == identifier)
-            {
-                key.token_used = key.token_used.max(charged);
-            }
-        })
-    })
-    .await;
+    let result =
+        tokio::task::spawn_blocking(move || settings.record_scoped_key_usage(&identifier, charged))
+            .await;
     match result {
         Ok(Err(err)) => tracing::warn!("failed to persist scoped key usage: {err}"),
         Err(err) => tracing::warn!("scoped key usage persistence task failed: {err}"),
@@ -1095,6 +1092,17 @@ struct RelayPlan {
     include_usage: bool,
     openai_body: Option<serde_json::Value>,
     original_body: Bytes,
+}
+
+impl RelayPlan {
+    fn parsed_original_body(&self) -> Option<&serde_json::Value> {
+        matches!(
+            self.mode,
+            RelayMode::OpenAiCompat | RelayMode::LegacyCompletions
+        )
+        .then(|| self.openai_body.as_ref())
+        .flatten()
+    }
 }
 
 struct UpstreamTarget {
@@ -1252,6 +1260,25 @@ fn body_with_model(body: &Bytes, model: &str) -> Bytes {
     );
     normalize_developer_role(&mut value);
     Bytes::from(value.to_string())
+}
+
+fn parse_body_with_model(body: &Bytes, model: &str) -> (serde_json::Value, String) {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (serde_json::json!({}), String::new());
+    };
+    let requested = value
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default();
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "model".to_string(),
+            serde_json::Value::String(model.to_string()),
+        );
+        normalize_developer_role(&mut value);
+    }
+    (value, requested)
 }
 
 /// `[1m]` on a model id is the client's request for the 1M-token context
@@ -1468,6 +1495,7 @@ fn resolve_target(
     plan: &RelayPlan,
     upstream_model: &str,
     session_affinity: Option<&str>,
+    body_affinity: &mut LazyBodyAffinity,
     state: &AppState,
     client_headers: &HeaderMap,
     refusal_nudge: bool,
@@ -1482,15 +1510,9 @@ fn resolve_target(
     );
     if is_direct_claude_oauth(member, state) {
         let mut anthropic_val: serde_json::Value = if plan.mode == RelayMode::Anthropic {
-            let bytes = body_with_model(&plan.original_body, upstream_model);
-            let mut value: serde_json::Value =
-                serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({}));
+            let (mut value, requested) = parse_body_with_model(&plan.original_body, upstream_model);
             // A thinking suffix on the client's model (claude-x(2048)) is
             // resolved exactly as on the translated paths (Task 5).
-            let requested = serde_json::from_slice::<serde_json::Value>(&plan.original_body)
-                .ok()
-                .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
-                .unwrap_or_default();
             compat::claude::apply_native_thinking_suffix(&requested, upstream_model, &mut value)?;
             value
         } else {
@@ -1510,10 +1532,10 @@ fn resolve_target(
 
         let account_uuid = member.account_id().unwrap_or_default();
         let wire_affinity = affinity_header(client_headers, true).or_else(|| {
-            match body_affinity_material(&plan.original_body) {
-                Some(BodyAffinity::Id(id)) => Some(id),
-                Some(BodyAffinity::FirstUser(_)) | None => None,
-            }
+            body_affinity
+                .get(&plan.original_body, plan.parsed_original_body())
+                .and_then(BodyAffinity::explicit_id)
+                .map(str::to_string)
         });
         let mut wire = crate::claude_wire::build_with_headers(
             anthropic_val,
@@ -1789,13 +1811,22 @@ fn resolve_target(
                     plan.mode,
                     RelayMode::OpenAiCompat | RelayMode::LegacyCompletions
                 );
-                let raw = if chat {
-                    body_with_model(&plan.original_body, upstream_model)
+                let mut body = if chat {
+                    let mut value =
+                        serde_json::from_slice::<serde_json::Value>(&plan.original_body)
+                            .map_err(|error| format!("invalid xAI request body: {error}"))?;
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "model".to_string(),
+                            serde_json::Value::String(upstream_model.to_string()),
+                        );
+                        normalize_developer_role(&mut value);
+                    }
+                    value
                 } else {
-                    plan.body.clone()
+                    serde_json::from_slice::<serde_json::Value>(&plan.body)
+                        .map_err(|error| format!("invalid xAI request body: {error}"))?
                 };
-                let mut body = serde_json::from_slice::<serde_json::Value>(&raw)
-                    .map_err(|error| format!("invalid xAI request body: {error}"))?;
                 compat::xai::normalize_request(&mut body);
                 return Ok(UpstreamTarget {
                     url: crate::url::build_provider_url(
@@ -2055,15 +2086,10 @@ fn resolve_target(
         }
         if member.kind() == crate::account::ProviderKind::Claude {
             let mut anthropic_val: serde_json::Value = if plan.mode == RelayMode::Anthropic {
-                let bytes = body_with_model(&plan.original_body, upstream_model);
-                let mut value: serde_json::Value =
-                    serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({}));
+                let (mut value, requested) =
+                    parse_body_with_model(&plan.original_body, upstream_model);
                 // A thinking suffix on the client's model (claude-x(2048)) is
                 // resolved exactly as on the translated paths (Task 5).
-                let requested = serde_json::from_slice::<serde_json::Value>(&plan.original_body)
-                    .ok()
-                    .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
-                    .unwrap_or_default();
                 compat::claude::apply_native_thinking_suffix(
                     &requested,
                     upstream_model,
@@ -2145,9 +2171,21 @@ fn resolve_target(
                 replay: None,
             });
         }
+        let codex_body = if plan.model.as_deref() == Some(upstream_model)
+            && (matches!(
+                plan.mode,
+                RelayMode::OpenAiCompat | RelayMode::LegacyCompletions | RelayMode::Anthropic
+            ) || (plan.mode == RelayMode::Native
+                && extract_raw_model_field(&plan.body).as_deref() == Some(upstream_model)
+                && !contains_subslice(&plan.body, b"\"messages\"")))
+        {
+            plan.body.clone()
+        } else {
+            body_with_model(&plan.body, upstream_model)
+        };
         return Ok(UpstreamTarget {
             url: crate::url::build_provider_url(member.kind(), upstream, &plan.upstream_path),
-            body: body_with_model(&plan.body, upstream_model),
+            body: codex_body,
             protocol: compat::Protocol::Codex,
             headers: None,
             replay: None,
@@ -2853,15 +2891,94 @@ async fn fetch_kiro_responses_flag(state: &AppState, member: &AccountMember, now
     use_responses
 }
 
-async fn ensure_kiro_responses_flag(state: &AppState, member: &AccountMember) -> bool {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    if let Some(cached) = member.kiro_responses_flag_cached(now_ms) {
-        return cached;
+struct KiroFlagFlight {
+    notify: Arc<tokio::sync::Notify>,
+    completed: std::sync::atomic::AtomicBool,
+}
+
+type KiroFlagFlightMap = std::collections::HashMap<(usize, usize), Arc<KiroFlagFlight>>;
+
+fn kiro_flag_inflight() -> &'static std::sync::Mutex<KiroFlagFlightMap> {
+    static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<KiroFlagFlightMap>> =
+        std::sync::OnceLock::new();
+    INFLIGHT.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+struct KiroFlagFlightGuard {
+    key: (usize, usize),
+    flight: Arc<KiroFlagFlight>,
+}
+
+impl Drop for KiroFlagFlightGuard {
+    fn drop(&mut self) {
+        let mut map = kiro_flag_inflight()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if map
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.flight))
+        {
+            map.remove(&self.key);
+        }
+        drop(map);
+        self.flight.notify.notify_waiters();
     }
-    fetch_kiro_responses_flag(state, member, now_ms).await
+}
+
+async fn ensure_kiro_responses_flag(state: &AppState, member: &AccountMember) -> bool {
+    let now_ms_fn = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+            .unwrap_or(0)
+    };
+    loop {
+        let now_ms = now_ms_fn();
+        if let Some(cached) = member.kiro_responses_flag_cached(now_ms) {
+            return cached;
+        }
+        let flight_key = (
+            state as *const AppState as usize,
+            member as *const AccountMember as usize,
+        );
+        let waiter = {
+            let mut map = kiro_flag_inflight()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = map.get(&flight_key) {
+                Err((
+                    Arc::clone(existing),
+                    existing.notify.clone().notified_owned(),
+                ))
+            } else {
+                let flight = Arc::new(KiroFlagFlight {
+                    notify: Arc::new(tokio::sync::Notify::new()),
+                    completed: std::sync::atomic::AtomicBool::new(false),
+                });
+                map.insert(flight_key, Arc::clone(&flight));
+                Ok(KiroFlagFlightGuard {
+                    key: flight_key,
+                    flight,
+                })
+            }
+        };
+        match waiter {
+            Ok(guard) => {
+                let result = fetch_kiro_responses_flag(state, member, now_ms).await;
+                guard.flight.completed.store(true, Ordering::Release);
+                drop(guard);
+                return result;
+            }
+            Err((flight, notified)) => {
+                notified.await;
+                if flight.completed.load(Ordering::Acquire) {
+                    return member
+                        .kiro_responses_flag_cached(now_ms_fn())
+                        .unwrap_or_else(|| member.kiro_responses_flag_fallback());
+                }
+            }
+        }
+    }
 }
 
 static LAST_KIRO_VERSION_GATE_RECHECK_SECS: std::sync::atomic::AtomicI64 =
@@ -3432,21 +3549,67 @@ impl SseTerminalScan {
         // Oversized frames cannot prove completion. Discard through their
         // delimiter rather than mistaking a suffix for a fresh SSE frame.
         const MAX_FRAME_BYTES: usize = 64 * 1024;
-        for &byte in chunk {
-            self.carry.push(byte);
-            let delimiter = self.carry.ends_with(b"\n\n") || self.carry.ends_with(b"\r\n\r\n");
-            if delimiter {
-                if !self.discarding_frame && Self::frame_is_terminal(&self.carry, wire) {
-                    self.saw_terminal = true;
-                    self.carry.clear();
-                    return;
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
+                if !self.discarding_frame
+                    && self.carry.len().saturating_add(rest.len()) < MAX_FRAME_BYTES
+                {
+                    self.carry.extend_from_slice(rest);
+                } else {
+                    self.discarding_frame = true;
+                    if rest.len() >= 3 {
+                        self.carry.clear();
+                        self.carry.extend_from_slice(&rest[rest.len() - 3..]);
+                    } else {
+                        if self.carry.len() > 3 {
+                            let keep = self.carry.len() - 3;
+                            self.carry.drain(..keep);
+                        }
+                        self.carry.extend_from_slice(rest);
+                        if self.carry.len() > 3 {
+                            let keep = self.carry.len() - 3;
+                            self.carry.drain(..keep);
+                        }
+                    }
                 }
-                self.carry.clear();
-                self.discarding_frame = false;
-            } else if self.discarding_frame || self.carry.len() >= MAX_FRAME_BYTES {
+                break;
+            };
+            let seg = &rest[..=nl];
+            rest = &rest[nl + 1..];
+            if !self.discarding_frame
+                && self.carry.len().saturating_add(seg.len()) <= MAX_FRAME_BYTES
+            {
+                self.carry.extend_from_slice(seg);
+                let delimiter = self.carry.ends_with(b"\n\n") || self.carry.ends_with(b"\r\n\r\n");
+                if delimiter {
+                    if Self::frame_is_terminal(&self.carry, wire) {
+                        self.saw_terminal = true;
+                        self.carry.clear();
+                        return;
+                    }
+                    self.carry.clear();
+                } else if self.carry.len() >= MAX_FRAME_BYTES {
+                    self.discarding_frame = true;
+                    let keep = self.carry.len().saturating_sub(3);
+                    self.carry.drain(..keep);
+                }
+            } else {
                 self.discarding_frame = true;
-                let keep = self.carry.len().saturating_sub(3);
-                self.carry.drain(..keep);
+                if self.carry.len() > 3 {
+                    let keep = self.carry.len() - 3;
+                    self.carry.drain(..keep);
+                }
+                let tail_start = seg.len().saturating_sub(4);
+                self.carry.extend_from_slice(&seg[tail_start..]);
+                let delimiter = self.carry.ends_with(b"\n\n") || self.carry.ends_with(b"\r\n\r\n");
+                if delimiter {
+                    self.carry.clear();
+                    self.discarding_frame = false;
+                } else if self.carry.len() > 3 {
+                    let keep = self.carry.len() - 3;
+                    self.carry.drain(..keep);
+                }
             }
         }
     }
@@ -3466,36 +3629,70 @@ impl SseTerminalScan {
                 data.push(value.strip_prefix(' ').unwrap_or(value));
             }
         }
-        let data = data.join("\n");
+        let is_done = data.len() == 1 && data[0] == "[DONE]";
+        match wire {
+            RawSseWire::Anthropic => {
+                if let Some(ev) = event {
+                    return ev == "message_stop";
+                }
+            }
+            RawSseWire::Responses => {
+                if is_done {
+                    return true;
+                }
+                if let Some(ev) = event {
+                    return matches!(ev, "response.completed" | "response.incomplete");
+                }
+            }
+            RawSseWire::Chat => {
+                if is_done {
+                    return true;
+                }
+                if data
+                    .iter()
+                    .all(|line| !line.contains("finish_reason") && !line.contains("\\u"))
+                {
+                    return false;
+                }
+            }
+            RawSseWire::Gemini => {
+                if data
+                    .iter()
+                    .all(|line| !line.contains("finishReason") && !line.contains("\\u"))
+                {
+                    return false;
+                }
+            }
+        }
+        let data: std::borrow::Cow<'_, str> = match data.as_slice() {
+            [] => std::borrow::Cow::Borrowed(""),
+            [single] => std::borrow::Cow::Borrowed(single),
+            many => std::borrow::Cow::Owned(many.join("\n")),
+        };
         let value = serde_json::from_str::<Value>(&data).ok();
         let event_type = event.or_else(|| value.as_ref()?.get("type")?.as_str());
         match wire {
             // Some Codex-compatible upstreams end the stream with the chat
             // sentinel instead of a event; that is still an explicit terminator.
             RawSseWire::Responses => {
-                data == "[DONE]"
-                    || matches!(
-                        event_type,
-                        Some("response.completed" | "response.incomplete")
-                    )
+                matches!(
+                    event_type,
+                    Some("response.completed" | "response.incomplete")
+                )
             }
             RawSseWire::Anthropic => event_type == Some("message_stop"),
-            RawSseWire::Chat => {
-                data == "[DONE]"
-                    || value.as_ref().is_some_and(|value| {
-                        value.is_object()
-                            && (value.get("finish_reason").is_some_and(Value::is_string)
-                                || value.get("choices").and_then(Value::as_array).is_some_and(
-                                    |choices| {
-                                        choices.iter().any(|choice| {
-                                            choice
-                                                .get("finish_reason")
-                                                .is_some_and(Value::is_string)
-                                        })
-                                    },
-                                ))
-                    })
-            }
+            RawSseWire::Chat => value.as_ref().is_some_and(|value| {
+                value.is_object()
+                    && (value.get("finish_reason").is_some_and(Value::is_string)
+                        || value
+                            .get("choices")
+                            .and_then(Value::as_array)
+                            .is_some_and(|choices| {
+                                choices.iter().any(|choice| {
+                                    choice.get("finish_reason").is_some_and(Value::is_string)
+                                })
+                            }))
+            }),
             RawSseWire::Gemini => value.as_ref().is_some_and(|value| {
                 value
                     .get("candidates")
@@ -4239,10 +4436,24 @@ fn chat_completion_to_responses(
     })
 }
 
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
 /// Whether the client request carries a document/file input part, in any of
 /// the client wire shapes (OpenAI `file`, Anthropic `document`, Responses
 /// `input_file`), including malformed file parts with no usable data.
 fn request_carries_document(original_body: &[u8]) -> bool {
+    if !contains_subslice(original_body, b"\"document\"")
+        && !contains_subslice(original_body, b"\"file\"")
+        && !contains_subslice(original_body, b"\"input_file\"")
+        && !contains_subslice(original_body, b"\\u")
+    {
+        return false;
+    }
     fn walk(value: &serde_json::Value) -> bool {
         match value {
             serde_json::Value::Object(map) => {
@@ -4498,29 +4709,31 @@ fn persist_banned_disable(state: &AppState, member: &AccountMember) {
 /// the level into upstream translation, so normalising here keeps routing and
 /// thinking resolution in agreement. A name the registry already owns is left
 /// alone: `gemini-4-hydrogen-high` is a model, not a level variant.
-fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
-    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return body;
-    };
-    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
-        return body;
-    };
-    let Some((prefix, level)) = split_dash_level(model) else {
-        return body;
-    };
+fn extract_raw_model_field(body: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct ModelField {
+        model: Option<String>,
+    }
+    serde_json::from_slice::<ModelField>(body).ok()?.model
+}
+
+fn normalize_dash_level_model_name(
+    model: &str,
+    pool: &crate::state::PoolSnapshot,
+) -> Option<String> {
+    let (prefix, level) = split_dash_level(model)?;
     let (Ok(full_id), Ok(base_id)) = (
         mahoquot_registry::ModelId::new(model),
         mahoquot_registry::ModelId::new(prefix),
     ) else {
-        return body;
+        return None;
     };
     if pool.registry.models().contains_key(&full_id)
         || !pool.registry.models().contains_key(&base_id)
     {
-        return body;
+        return None;
     }
-    value["model"] = serde_json::Value::String(format!("{prefix}({level})"));
-    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+    Some(format!("{prefix}({level})"))
 }
 
 /// Rewrites a trailing `-thinking` into the parenthesised thinking suffix the
@@ -4533,30 +4746,66 @@ fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) ->
 /// variants itself, so a guard on the long form being absent would never fire.
 /// The level carries a budget, because these providers reject `thinking.enabled`
 /// without one and the plain "on" form would fail after the name resolved.
-fn normalize_thinking_suffix_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
-    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return body;
-    };
-    let Some(model) = value.get("model").and_then(serde_json::Value::as_str) else {
-        return body;
-    };
-    let Some(base) = model.strip_suffix("-thinking") else {
-        return body;
-    };
+fn normalize_thinking_suffix_model_name(
+    model: &str,
+    pool: &crate::state::PoolSnapshot,
+) -> Option<String> {
+    let base = model.strip_suffix("-thinking")?;
     let (prefix, bare) = parse_model_prefix(base);
     if bare.is_empty() {
-        return body;
+        return None;
     }
     let Ok(base_id) = mahoquot_registry::ModelId::new(bare) else {
-        return body;
+        return None;
     };
     if !pool.registry.models().contains_key(&base_id) {
-        return body;
+        return None;
     }
-    let rewritten = match prefix {
+    Some(match prefix {
         Some(ModelPrefix::Anthropic) => format!("anthropic-{bare}(medium)"),
         Some(ModelPrefix::Nekos) => format!("nekos-{bare}(medium)"),
         None => format!("{bare}(medium)"),
+    })
+}
+
+fn normalize_model_name_for_routing<'a>(
+    model: &'a str,
+    pool: &crate::state::PoolSnapshot,
+) -> std::borrow::Cow<'a, str> {
+    let after_dash = match normalize_dash_level_model_name(model, pool) {
+        Some(rewritten) => std::borrow::Cow::Owned(rewritten),
+        None => std::borrow::Cow::Borrowed(model),
+    };
+    match normalize_thinking_suffix_model_name(&after_dash, pool) {
+        Some(rewritten) => std::borrow::Cow::Owned(rewritten),
+        None => after_dash,
+    }
+}
+
+fn normalize_request_model_suffix(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Some(model) = extract_raw_model_field(&body) else {
+        return body;
+    };
+    let std::borrow::Cow::Owned(rewritten) = normalize_model_name_for_routing(&model, pool) else {
+        return body;
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
+    };
+    value["model"] = serde_json::Value::String(rewritten);
+    serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
+}
+
+#[cfg(test)]
+fn normalize_dash_level_model(body: Bytes, pool: &crate::state::PoolSnapshot) -> Bytes {
+    let Some(model) = extract_raw_model_field(&body) else {
+        return body;
+    };
+    let Some(rewritten) = normalize_dash_level_model_name(&model, pool) else {
+        return body;
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return body;
     };
     value["model"] = serde_json::Value::String(rewritten);
     serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body)
@@ -4572,12 +4821,136 @@ fn split_dash_level(model: &str) -> Option<(&str, &'static str)> {
     })
 }
 
+#[derive(Debug)]
+enum PlanError {
+    Message(String),
+    Responses(compat::responses::ResponsesError),
+}
+
+impl From<String> for PlanError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<compat::responses::ResponsesError> for PlanError {
+    fn from(error: compat::responses::ResponsesError) -> Self {
+        Self::Responses(error)
+    }
+}
+
+fn validate_openai_compat_body(
+    root: &serde_json::Value,
+) -> Result<(String, bool, bool), compat::request::TranslateError> {
+    use compat::request::{normalize_thinking_level, parse_model_suffix, TranslateError};
+    use serde_json::Value;
+
+    let obj = root.as_object().ok_or(TranslateError::Missing("body"))?;
+    let raw_model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or(TranslateError::Missing("model"))?;
+    let (model, suffix_opt) = parse_model_suffix(raw_model)?;
+    let model = model.to_string();
+    let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let include_usage = obj
+        .get("stream_options")
+        .and_then(|v| v.get("include_usage"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let messages = obj
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or(TranslateError::Missing("messages"))?;
+
+    if let Some(suffix) = suffix_opt {
+        normalize_thinking_level(suffix)?;
+    } else if let Some(effort) = obj.get("reasoning_effort") {
+        let effort_str = effort.as_str().ok_or_else(|| {
+            TranslateError::UnsupportedThinking("reasoning_effort must be a string".to_string())
+        })?;
+        normalize_thinking_level(effort_str)?;
+    } else if let Some(reasoning_val) = obj.get("reasoning") {
+        let reasoning_obj = reasoning_val.as_object().ok_or_else(|| {
+            TranslateError::UnsupportedThinking("reasoning must be an object".to_string())
+        })?;
+        if let Some(effort) = reasoning_obj.get("effort") {
+            let effort_str = effort.as_str().ok_or_else(|| {
+                TranslateError::UnsupportedThinking("reasoning.effort must be a string".to_string())
+            })?;
+            normalize_thinking_level(effort_str)?;
+        }
+    }
+
+    if let Some(budget) = obj
+        .get("thinking_budget")
+        .or_else(|| obj.get("thinking").and_then(|t| t.get("budget_tokens")))
+    {
+        match budget.as_i64() {
+            Some(-1) | Some(0) => {}
+            Some(value) if value > 0 => {}
+            _ => {
+                return Err(TranslateError::UnsupportedThinking(
+                    "invalid thinking budget".to_string(),
+                ));
+            }
+        }
+    }
+
+    if !compat::request::supports_configuration_update(&model) {
+        let mut last_update: Option<&str> = None;
+        for msg in messages {
+            if matches!(
+                msg.get("role").and_then(Value::as_str),
+                Some("system" | "developer")
+            ) {
+                if let Some(effort) = msg.get("x_effort_update").and_then(Value::as_str) {
+                    last_update = Some(effort);
+                }
+            }
+        }
+        if let Some(effort) = last_update {
+            normalize_thinking_level(effort)?;
+        }
+    }
+
+    if let Some(rf) = obj.get("response_format") {
+        let rf_obj = rf.as_object().ok_or_else(|| {
+            TranslateError::UnsupportedOption("response_format must be an object".into())
+        })?;
+        let rft = rf_obj.get("type").and_then(Value::as_str).ok_or_else(|| {
+            TranslateError::UnsupportedOption("response_format must have a string 'type'".into())
+        })?;
+        match rft {
+            "text" | "json_object" => {}
+            "json_schema" => {
+                if rf_obj
+                    .get("json_schema")
+                    .and_then(Value::as_object)
+                    .is_none()
+                {
+                    return Err(TranslateError::UnsupportedOption(
+                        "json_schema object is required for response_format json_schema".into(),
+                    ));
+                }
+            }
+            other => {
+                return Err(TranslateError::UnsupportedOption(format!(
+                    "unsupported response_format type: '{other}'"
+                )));
+            }
+        }
+    }
+
+    Ok((model, stream, include_usage))
+}
+
 fn build_plan(
     mode: RelayMode,
     req_path: &str,
     body_bytes: Bytes,
-    prompt_cache_key: Option<&str>,
-) -> Result<RelayPlan, String> {
+    _prompt_cache_key: Option<&str>,
+) -> Result<RelayPlan, PlanError> {
     match mode {
         RelayMode::Native => {
             // The native Responses passthrough targets the strict Codex
@@ -4611,21 +4984,28 @@ fn build_plan(
             original_body: body_bytes.clone(),
         }),
         RelayMode::Anthropic => {
-            let anthropic: serde_json::Value = serde_json::from_slice(&body_bytes)
+            #[derive(serde::Deserialize)]
+            struct AnthropicHead {
+                model: Option<String>,
+                messages: Option<Vec<serde::de::IgnoredAny>>,
+                stream: Option<bool>,
+            }
+            let head: AnthropicHead = serde_json::from_slice(&body_bytes)
                 .map_err(|e| format!("invalid anthropic request: {e}"))?;
-            let openai = compat::anthropic_to_openai(&anthropic)?;
-            let openai_bytes = Bytes::from(openai.to_string());
-            let translated =
-                compat::openai_to_codex_with_cache_key(&openai_bytes, prompt_cache_key)
-                    .map_err(|e| e.to_string())?;
+            let raw_model = head.model.ok_or_else(|| "missing model".to_string())?;
+            if head.messages.is_none() {
+                return Err(PlanError::Message("missing messages".to_string()));
+            }
+            let (model, _) =
+                compat::request::parse_model_suffix(&raw_model).map_err(|e| e.to_string())?;
             Ok(RelayPlan {
                 upstream_path: compat::CODEX_PATH.to_string(),
-                body: Bytes::from(translated.body),
-                model: Some(translated.model),
+                body: Bytes::new(),
+                model: Some(model.to_string()),
                 mode,
-                client_stream: translated.stream,
-                include_usage: translated.include_usage,
-                openai_body: Some(openai),
+                client_stream: head.stream.unwrap_or(false),
+                include_usage: false,
+                openai_body: None,
                 original_body: body_bytes,
             })
         }
@@ -4658,9 +5038,15 @@ fn build_plan(
                 .get("stream")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            let openai = compat::responses::responses_to_openai(&responses_req)
-                .map_err(|e| e.to_string())?;
-            let model = compat::extract_model(&body_bytes);
+            let openai = compat::responses::responses_to_openai(&responses_req)?;
+            let model = responses_req
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(|m| {
+                    compat::request::parse_model_suffix(m)
+                        .map(|(base, _)| base.to_string())
+                        .unwrap_or_else(|_| m.to_string())
+                });
             Ok(RelayPlan {
                 upstream_path: req_path.to_string(),
                 model,
@@ -4673,21 +5059,46 @@ fn build_plan(
             })
         }
         RelayMode::OpenAiCompat | RelayMode::LegacyCompletions => {
-            match compat::openai_to_codex_with_cache_key(&body_bytes, prompt_cache_key) {
-                Ok(translated) => Ok(RelayPlan {
-                    upstream_path: compat::CODEX_PATH.to_string(),
-                    body: Bytes::from(translated.body),
-                    model: Some(translated.model),
-                    mode,
-                    client_stream: translated.stream,
-                    include_usage: translated.include_usage,
-                    openai_body: serde_json::from_slice(&body_bytes).ok(),
-                    original_body: body_bytes,
-                }),
-                Err(err) => Err(err.to_string()),
-            }
+            let root: serde_json::Value = serde_json::from_slice(&body_bytes)
+                .map_err(|e| compat::request::TranslateError::Json(e.to_string()).to_string())?;
+            let (model, stream, include_usage) =
+                validate_openai_compat_body(&root).map_err(|e| e.to_string())?;
+            Ok(RelayPlan {
+                upstream_path: compat::CODEX_PATH.to_string(),
+                body: Bytes::new(),
+                model: Some(model),
+                mode,
+                client_stream: stream,
+                include_usage,
+                openai_body: Some(root),
+                original_body: body_bytes,
+            })
         }
     }
+}
+
+fn member_needs_codex_body(member: &AccountMember) -> bool {
+    match member.kind() {
+        crate::account::ProviderKind::Codex | crate::account::ProviderKind::OpenCode => true,
+        crate::account::ProviderKind::Generic => matches!(
+            member.generic_adapter().as_deref(),
+            Some("openai-responses" | "azure-openai")
+        ),
+        _ => false,
+    }
+}
+
+fn materialize_codex_plan(
+    upstream_path: &str,
+    original_body: &Bytes,
+    body: &mut Bytes,
+    prompt_cache_key: Option<&str>,
+    codex_fast_mode: bool,
+) -> Result<bool, String> {
+    let translated = compat::openai_to_codex_with_cache_key(original_body, prompt_cache_key)
+        .map_err(|e| e.to_string())?;
+    *body = Bytes::from(translated.body);
+    Ok(codex_fast_mode && apply_codex_fast_mode_body(upstream_path, body))
 }
 
 /// Proxy-wide ChatGPT fast mode.
@@ -4701,11 +5112,11 @@ fn build_plan(
 ///
 /// Only the Responses surface accepts this field — `/responses/compact` and
 /// `/alpha/search` are different upstream paths and stay untouched.
-fn apply_codex_fast_mode(plan: &mut RelayPlan) -> bool {
-    if plan.upstream_path != compat::CODEX_PATH {
+fn apply_codex_fast_mode_body(upstream_path: &str, body: &mut Bytes) -> bool {
+    if upstream_path != compat::CODEX_PATH {
         return false;
     }
-    let Ok(mut document) = serde_json::from_slice::<serde_json::Value>(&plan.body) else {
+    let Ok(mut document) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;
     };
     let Some(object) = document.as_object_mut() else {
@@ -4718,8 +5129,40 @@ fn apply_codex_fast_mode(plan: &mut RelayPlan) -> bool {
     let Ok(encoded) = serde_json::to_vec(&document) else {
         return false;
     };
-    plan.body = Bytes::from(encoded);
+    *body = Bytes::from(encoded);
     true
+}
+
+fn apply_codex_fast_mode(plan: &mut RelayPlan) -> bool {
+    apply_codex_fast_mode_body(&plan.upstream_path, &mut plan.body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_anthropic_plan(
+    mode: RelayMode,
+    upstream_path: &str,
+    original_body: &Bytes,
+    body: &mut Bytes,
+    client_stream: &mut bool,
+    include_usage: &mut bool,
+    openai_body: &mut Option<serde_json::Value>,
+    prompt_cache_key: Option<&str>,
+    codex_fast_mode: bool,
+) -> Result<bool, String> {
+    if mode != RelayMode::Anthropic || openai_body.is_some() {
+        return Ok(false);
+    }
+    let anthropic: serde_json::Value = serde_json::from_slice(original_body)
+        .map_err(|e| format!("invalid anthropic request: {e}"))?;
+    let openai = compat::anthropic_to_openai(&anthropic)?;
+    let openai_bytes = Bytes::from(openai.to_string());
+    let translated = compat::openai_to_codex_with_cache_key(&openai_bytes, prompt_cache_key)
+        .map_err(|e| e.to_string())?;
+    *body = Bytes::from(translated.body);
+    *client_stream = translated.stream;
+    *include_usage = translated.include_usage;
+    *openai_body = Some(openai);
+    Ok(codex_fast_mode && apply_codex_fast_mode_body(upstream_path, body))
 }
 
 fn reply_shape(mode: RelayMode) -> compat::ReplyShape {
@@ -4776,26 +5219,28 @@ fn account_declares_binding_model(
         .unsupported_models
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // An exclusion recorded for the base model covers every thinking level of
-    // it: the level is an option, not a different model upstream.
-    let base = |id: &str| -> String {
-        compat::request::parse_model_suffix(id)
-            .map(|(base, _)| base.to_string())
-            .unwrap_or_else(|_| id.to_string())
-    };
-    let candidates = [
-        requested_model.to_string(),
-        canonical_model.to_string(),
-        provider.upstream_model.clone(),
-        base(requested_model),
-        base(canonical_model),
-        base(&provider.upstream_model),
-    ];
-    if unsupported
-        .iter()
-        .any(|model| candidates.iter().any(|candidate| candidate == model))
-    {
-        return false;
+    if !unsupported.is_empty() {
+        // An exclusion recorded for the base model covers every thinking level of
+        // it: the level is an option, not a different model upstream.
+        let base = |id: &str| -> String {
+            compat::request::parse_model_suffix(id)
+                .map(|(base, _)| base.to_string())
+                .unwrap_or_else(|_| id.to_string())
+        };
+        let candidates = [
+            requested_model.to_string(),
+            canonical_model.to_string(),
+            provider.upstream_model.clone(),
+            base(requested_model),
+            base(canonical_model),
+            base(&provider.upstream_model),
+        ];
+        if unsupported
+            .iter()
+            .any(|model| candidates.iter().any(|candidate| candidate == model))
+        {
+            return false;
+        }
     }
     drop(unsupported);
 
@@ -5283,12 +5728,7 @@ fn prefer_claude_api_keys(ordered: &mut [usize], members: &[Arc<AccountMember>])
 /// The model name a request for `model` is routed under, after the same
 /// dash-level and `-thinking` rewrites `handle_relay` applies to the body.
 fn routed_model_name(pool: &crate::state::PoolSnapshot, model: &str) -> String {
-    let body = Bytes::from(serde_json::json!({ "model": model }).to_string());
-    let body = normalize_thinking_suffix_model(normalize_dash_level_model(body, pool), pool);
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("model")?.as_str().map(str::to_string))
-        .unwrap_or_else(|| model.to_string())
+    normalize_model_name_for_routing(model, pool).into_owned()
 }
 
 pub(crate) fn eligible_account_ids_for_model(
@@ -5312,6 +5752,116 @@ pub(crate) fn eligible_account_ids_for_model(
         .into_iter()
         .filter_map(|index| pool.members.get(index).map(|member| member.id.clone()))
         .collect()
+}
+
+pub(crate) fn filter_eligible_models(
+    state: &AppState,
+    pool: &crate::state::PoolSnapshot,
+    models: &mut Vec<crate::models_route::ModelEntry>,
+    removed: &std::collections::HashSet<String>,
+    now_ms: i64,
+) {
+    let now_unix = now_ms / 1000;
+    let settings = state.settings.current();
+    let scheduler = state.scheduler.snapshot();
+    let scheduler_fail_open = scheduler.enabled && scheduler.fail_open;
+
+    struct ModelCheckCandidate<'a> {
+        member: &'a AccountMember,
+        provider_id: Option<ProviderId>,
+        is_claude: bool,
+        is_nekos_relay: bool,
+        codex_usage: Option<crate::usage::AccountUsage>,
+    }
+
+    let candidates: Vec<ModelCheckCandidate<'_>> = pool
+        .members
+        .iter()
+        .filter_map(|member| {
+            if !claude_account_permitted(member, state)
+                || !member.health().is_available(now_ms)
+                || !state.scheduler.permits(member.id())
+            {
+                return None;
+            }
+            let kind = member.kind();
+            let codex_usage = if kind == crate::account::ProviderKind::Codex {
+                let usage = member.usage_snapshot();
+                if usage.is_codex_hard_limit_reached() {
+                    return None;
+                }
+                let credit_enabled = settings.is_codex_account_credit_enabled(member.id());
+                (!credit_enabled && !scheduler_fail_open).then_some(usage)
+            } else {
+                None
+            };
+            let is_claude = kind == crate::account::ProviderKind::Claude;
+            if is_claude
+                && member
+                    .usage_snapshot()
+                    .is_claude_included_quota_exhausted(now_unix)
+            {
+                return None;
+            }
+            Some(ModelCheckCandidate {
+                member: member.as_ref(),
+                provider_id: member_provider_id(member),
+                is_claude,
+                is_nekos_relay: is_claude && member.is_nekos_relay(),
+                codex_usage,
+            })
+        })
+        .collect();
+
+    models.retain(|entry| {
+        if removed.contains(&entry.id) || candidates.is_empty() {
+            return false;
+        }
+        let routed = normalize_model_name_for_routing(&entry.id, pool);
+        let model = compat::request::parse_model_suffix(&routed)
+            .map(|(base, _)| base)
+            .unwrap_or(routed.as_ref());
+        let Ok(Some(route)) = resolve_route(pool, Some(model), None) else {
+            return false;
+        };
+        let (prefix, _) = parse_model_prefix(model);
+        let canonical_model = route.canonical_model.as_str();
+        candidates.iter().any(|cand| {
+            if let Some(ref usage) = cand.codex_usage {
+                if usage.is_codex_included_quota_exhausted(Some(canonical_model), now_unix) {
+                    return false;
+                }
+            }
+            match prefix {
+                Some(ModelPrefix::Anthropic) => {
+                    if !cand.is_claude || cand.is_nekos_relay {
+                        return false;
+                    }
+                }
+                Some(ModelPrefix::Nekos) => {
+                    if !cand.is_claude || !cand.is_nekos_relay {
+                        return false;
+                    }
+                }
+                None => {
+                    if cand.is_claude && cand.is_nekos_relay {
+                        return false;
+                    }
+                }
+            }
+            if !cand.member.group_available(canonical_model, now_ms) {
+                return false;
+            }
+            let Some(provider) = route
+                .provider_classes
+                .iter()
+                .find(|provider| cand.provider_id.as_ref() == Some(&provider.binding.provider_id))
+            else {
+                return false;
+            };
+            account_declares_binding_model(pool, cand.member, model, canonical_model, provider)
+        })
+    });
 }
 
 fn select_index(
@@ -6114,6 +6664,7 @@ async fn finish_success(
         && protocol == compat::Protocol::Anthropic
         && is_direct_claude_oauth(member, state)
     {
+        record_turn(None);
         let state = Arc::clone(state);
         let member = Arc::clone(member);
         let runtime = tokio::runtime::Handle::current();
@@ -6312,8 +6863,12 @@ async fn finish_success(
     // path serves a faster surface and announces it in `response.model`);
     // re-labelling those frames with the requested id would hide that from the
     // client. Fall back to the requested id when the preamble names none.
-    let model = compat::served_codex_model(&first)
-        .unwrap_or_else(|| plan.model.clone().unwrap_or_default());
+    let model = if protocol == compat::Protocol::Codex {
+        compat::served_codex_model(&first)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| plan.model.clone().unwrap_or_default());
 
     if protocol == compat::Protocol::Antigravity && !plan.client_stream {
         let completion = collect_antigravity_once(
@@ -6494,8 +7049,12 @@ async fn finish_success(
             .extensions_mut()
             .insert(Arc::new(std::sync::Mutex::new(Some(usage))));
     }
+    response.extensions_mut().insert(SuccessRecorded);
     Ok(response)
 }
+
+#[derive(Clone, Copy)]
+struct SuccessRecorded;
 
 /// Identify the conversation a request belongs to, so successive turns keep
 /// landing on the same upstream account. Codex and Anthropic clients both send a
@@ -6511,15 +7070,33 @@ async fn finish_success(
 /// every session into the same cache shard and recreate the thrash this
 /// field prevents. Rendered as the first 32 hex chars of SHA-256 (bounded
 /// length/charset), matching opencodex's key derivation.
-fn prompt_cache_key_for(headers: &HeaderMap, original_body: &[u8]) -> Option<String> {
-    let identity = affinity_key(headers).or_else(|| body_affinity_key(original_body))?;
+fn prompt_cache_key_from_identity(identity: &str) -> String {
     let digest = crate::request_history::sha256(identity.as_bytes());
     let mut key = String::with_capacity(32);
     for byte in digest.iter().take(16) {
         use std::fmt::Write as _;
         let _ = write!(key, "{byte:02x}");
     }
-    Some(key)
+    key
+}
+
+fn prompt_cache_key_for_cached(
+    headers: &HeaderMap,
+    original_body: &[u8],
+    parsed_original: Option<&serde_json::Value>,
+    body_affinity: &mut LazyBodyAffinity,
+) -> Option<String> {
+    let identity = affinity_key(headers).or_else(|| {
+        body_affinity
+            .get(original_body, parsed_original)
+            .map(BodyAffinity::to_affinity_key)
+    })?;
+    Some(prompt_cache_key_from_identity(&identity))
+}
+
+fn prompt_cache_key_for(headers: &HeaderMap, original_body: &[u8]) -> Option<String> {
+    let identity = affinity_key(headers).or_else(|| body_affinity_key(original_body))?;
+    Some(prompt_cache_key_from_identity(&identity))
 }
 
 /// Format a 32-hex cache key as a uuid-shaped session id (version/variant nibbles forced).
@@ -6548,13 +7125,13 @@ pub fn uuid_from_hex(hex32: &str) -> String {
 }
 
 fn codex_session_cache_key(headers: &HeaderMap, body_bytes: &[u8]) -> Option<String> {
-    if let Ok(serde_json::Value::Object(map)) =
-        serde_json::from_slice::<serde_json::Value>(body_bytes)
-    {
-        if let Some(key) = map
-            .get("prompt_cache_key")
-            .and_then(serde_json::Value::as_str)
-        {
+    #[derive(serde::Deserialize)]
+    struct CacheKeyOnly {
+        #[serde(default)]
+        prompt_cache_key: Option<String>,
+    }
+    if let Ok(parsed) = serde_json::from_slice::<CacheKeyOnly>(body_bytes) {
+        if let Some(key) = parsed.prompt_cache_key {
             let key = key.trim();
             if !key.is_empty() {
                 return Some(key.to_string());
@@ -6751,11 +7328,14 @@ fn hierarchy_turns(body: &serde_json::Value) -> (Vec<String>, String) {
 }
 
 impl HierarchyContext {
+    #[allow(clippy::too_many_arguments)]
     fn resolve(
         state: &AppState,
         routing: &crate::management::settings::RoutingSettings,
         headers: &HeaderMap,
         original_body: &[u8],
+        parsed_original: Option<&serde_json::Value>,
+        body_affinity: &mut LazyBodyAffinity,
         caller: Option<&str>,
         route: Option<&ResolvedRoute>,
         requested_model: Option<&str>,
@@ -6771,7 +7351,12 @@ impl HierarchyContext {
             .iter()
             .find_map(|name| header_value(headers, name))
             .map(str::to_string)
-            .or_else(|| body_affinity_key(original_body).filter(|key| key.starts_with("body-id-")));
+            .or_else(|| {
+                body_affinity
+                    .get(original_body, parsed_original)
+                    .and_then(BodyAffinity::explicit_id)
+                    .map(|id| format!("body-id-{id}"))
+            });
         let scope_of = |session: &str| {
             scoped_affinity_key(Some(caller_scope), route, requested_model, session)
         };
@@ -6812,8 +7397,15 @@ impl HierarchyContext {
         // LCP requires an authenticated caller identity (a presented key),
         // never the shared keyless master/open-gateway principal.
         let caller = caller.filter(|c| *c != "master" && *c != "unrestricted")?;
-        let body: serde_json::Value = serde_json::from_slice(original_body).ok()?;
-        let (turns, environment) = hierarchy_turns(&body);
+        let owned_body;
+        let body = match parsed_original {
+            Some(value) => value,
+            None => {
+                owned_body = serde_json::from_slice::<serde_json::Value>(original_body).ok()?;
+                &owned_body
+            }
+        };
+        let (turns, environment) = hierarchy_turns(body);
         let model = route
             .map(|r| r.canonical_model.as_str())
             .or(requested_model)
@@ -6875,13 +7467,16 @@ impl HierarchyContext {
         self.preferred_member = Some(member.to_string());
         let expires = now_ms.saturating_add(self.ttl_ms);
         if self.explicit {
+            const MAX_SESSION_BINDINGS: usize = 65_536;
             let mut bindings = state
                 .session_bindings
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            bindings.retain(|_, (_, deadline)| *deadline > now_ms);
+            if bindings.len() >= MAX_SESSION_BINDINGS {
+                bindings.retain(|_, (_, deadline)| *deadline > now_ms);
+            }
             bindings.insert(self.affinity_scope.clone(), (member.to_string(), expires));
-            while bindings.len() > 65_536 {
+            while bindings.len() > MAX_SESSION_BINDINGS {
                 let Some(key) = bindings.keys().next().cloned() else {
                     break;
                 };
@@ -7066,21 +7661,37 @@ fn affinity_header(headers: &HeaderMap, claude_only: bool) -> Option<String> {
 
 /// The session key chain used for routing (`affinity_key`, then the body
 /// fallbacks), minus `x-client-request-id` on Claude-only routes.
-fn routing_affinity_key(headers: &HeaderMap, body: &[u8], claude_only: bool) -> Option<String> {
+fn routing_affinity_key(
+    headers: &HeaderMap,
+    body: &[u8],
+    parsed_original: Option<&serde_json::Value>,
+    claude_only: bool,
+    body_affinity: &mut LazyBodyAffinity,
+) -> Option<String> {
     affinity_header(headers, claude_only)
-        .or_else(|| body_affinity_key(body))
+        .or_else(|| {
+            body_affinity
+                .get(body, parsed_original)
+                .map(BodyAffinity::to_affinity_key)
+        })
         .or_else(|| body_prefix_affinity_key(body))
 }
 
 /// Stable digest of the same chain for the durable Claude store. The
 /// `DefaultHasher` keys are not stable across builds, so the body fallbacks are
 /// re-hashed from their original bytes with FNV-1a.
-fn durable_affinity_digest(headers: &HeaderMap, body: &[u8], claude_only: bool) -> Option<u64> {
+fn durable_affinity_digest(
+    headers: &HeaderMap,
+    body: &[u8],
+    parsed_original: Option<&serde_json::Value>,
+    claude_only: bool,
+    body_affinity: &mut LazyBodyAffinity,
+) -> Option<u64> {
     use crate::affinity_store::digest;
     if let Some(value) = affinity_header(headers, claude_only) {
         return Some(digest("header", value.as_bytes()));
     }
-    match body_affinity_material(body) {
+    match body_affinity.get(body, parsed_original) {
         Some(BodyAffinity::Id(id)) => return Some(digest("body-id", id.as_bytes())),
         Some(BodyAffinity::FirstUser(text)) => return Some(digest("first-user", text.as_bytes())),
         None => {}
@@ -7094,6 +7705,7 @@ fn durable_affinity_digest(headers: &HeaderMap, body: &[u8], claude_only: bool) 
     ))
 }
 
+#[derive(Clone, Debug)]
 enum BodyAffinity {
     /// An explicit conversation/thread/session id from the body.
     Id(String),
@@ -7101,19 +7713,56 @@ enum BodyAffinity {
     FirstUser(String),
 }
 
-fn body_affinity_key(body: &[u8]) -> Option<String> {
-    match body_affinity_material(body)? {
-        BodyAffinity::Id(id) => Some(format!("body-id-{id}")),
-        BodyAffinity::FirstUser(text) => {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hasher.write(text.as_bytes());
-            Some(format!("body-first-user-{:016x}", hasher.finish()))
+impl BodyAffinity {
+    fn to_affinity_key(&self) -> String {
+        match self {
+            Self::Id(id) => format!("body-id-{id}"),
+            Self::FirstUser(text) => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                hasher.write(text.as_bytes());
+                format!("body-first-user-{:016x}", hasher.finish())
+            }
+        }
+    }
+
+    fn explicit_id(&self) -> Option<&str> {
+        match self {
+            Self::Id(id) => Some(id.as_str()),
+            Self::FirstUser(_) => None,
         }
     }
 }
 
+#[derive(Default)]
+struct LazyBodyAffinity {
+    cached: Option<Option<BodyAffinity>>,
+}
+
+impl LazyBodyAffinity {
+    fn get(
+        &mut self,
+        body: &[u8],
+        parsed_original: Option<&serde_json::Value>,
+    ) -> Option<&BodyAffinity> {
+        self.cached
+            .get_or_insert_with(|| match parsed_original {
+                Some(value) => body_affinity_material_from_value(value),
+                None => body_affinity_material(body),
+            })
+            .as_ref()
+    }
+}
+
+fn body_affinity_key(body: &[u8]) -> Option<String> {
+    body_affinity_material(body).map(|material| material.to_affinity_key())
+}
+
 fn body_affinity_material(body: &[u8]) -> Option<BodyAffinity> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    body_affinity_material_from_value(&value)
+}
+
+fn body_affinity_material_from_value(value: &serde_json::Value) -> Option<BodyAffinity> {
     let obj = value.as_object()?;
 
     let extract_val = |v: &serde_json::Value| -> Option<String> {
@@ -7253,7 +7902,7 @@ pub async fn handle_relay(
         .and_then(|key| state.scoped_keys.get(&key.key_identifier));
 
     let plugins_host = state.plugin_host();
-    if let Some(ref plugins) = plugins_host {
+    if let Some(plugins) = plugins_host.as_ref().filter(|p| !p.is_empty()) {
         let hooks = crate::plugins::hooks::PluginHookRegistry::new(plugins.clone());
         let mut req_hdrs = std::collections::HashMap::new();
         for (k, v) in headers.iter() {
@@ -7323,15 +7972,19 @@ pub async fn handle_relay(
         .unwrap_or(0);
     let created = now_ms / 1000;
 
-    let prompt_cache_key = prompt_cache_key_for(headers, body_bytes.as_ref());
     let pool = state.pool.load_full();
-    let body_bytes =
-        normalize_thinking_suffix_model(normalize_dash_level_model(body_bytes, &pool), &pool);
-    let mut plan = match build_plan(mode, req_path, body_bytes, prompt_cache_key.as_deref()) {
+    let body_bytes = normalize_request_model_suffix(body_bytes, &pool);
+    let mut plan = match build_plan(mode, req_path, body_bytes, None) {
         Ok(plan) => plan,
-        Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
+        Err(PlanError::Message(message)) => return json_error(StatusCode::BAD_REQUEST, &message),
+        Err(PlanError::Responses(err)) => {
+            return (StatusCode::BAD_REQUEST, axum::Json(err.to_json_value())).into_response();
+        }
     };
-    let fast = state.settings.current().codex_fast_mode && apply_codex_fast_mode(&mut plan);
+    let mut body_affinity = LazyBodyAffinity::default();
+    let mut fast = state.settings.current().codex_fast_mode
+        && !plan.body.is_empty()
+        && apply_codex_fast_mode(&mut plan);
 
     // 2. Model check: if scoped key restricts allowed_models, enforce whitelist.
     if let Some(ref scoped) = scoped_key {
@@ -7355,6 +8008,27 @@ pub async fn handle_relay(
                     "No connected AI Studio worker available for this model",
                 );
             };
+            if plan.mode == RelayMode::Anthropic && plan.openai_body.is_none() {
+                let prompt_cache_key = prompt_cache_key_for_cached(
+                    headers,
+                    &plan.original_body,
+                    None,
+                    &mut body_affinity,
+                );
+                if let Err(message) = materialize_anthropic_plan(
+                    plan.mode,
+                    &plan.upstream_path,
+                    &plan.original_body,
+                    &mut plan.body,
+                    &mut plan.client_stream,
+                    &mut plan.include_usage,
+                    &mut plan.openai_body,
+                    prompt_cache_key.as_deref(),
+                    false,
+                ) {
+                    return json_error(StatusCode::BAD_REQUEST, &message);
+                }
+            }
 
             let gemini_body = match plan.openai_body.as_ref() {
                 Some(body) => match compat::gemini::openai_to_gemini(body) {
@@ -7467,9 +8141,8 @@ pub async fn handle_relay(
         }
     }
 
-    // One immutable generation governs resolution, eligibility, account
-    // selection, and upstream model rewriting for the whole request.
-    let pool = state.pool.load_full();
+    // Reuse the immutable pool generation loaded above for resolution,
+    // eligibility, account selection, and upstream model rewriting.
     // A Home dispatch that ended ambiguously fences this node (Task 32): no
     // further request may run locally or through Home, because Home may
     // already have issued the credential. Fail closed before any selection,
@@ -7520,7 +8193,15 @@ pub async fn handle_relay(
     let durable_key = (state.settings.current().claude_route_mode
         != crate::management::settings::ClaudeRouteMode::ApiKeyOnly
         && route_serves_claude(route.as_ref()))
-    .then(|| durable_affinity_digest(headers, &plan.original_body, claude_only))
+    .then(|| {
+        durable_affinity_digest(
+            headers,
+            &plan.original_body,
+            plan.parsed_original_body(),
+            claude_only,
+            &mut body_affinity,
+        )
+    })
     .flatten();
     let mut durable_bound: Option<String> = None;
     if let Some(key) = durable_key {
@@ -7637,9 +8318,18 @@ pub async fn handle_relay(
     // happened to answer with a buffered HTTP failure: transport and
     // proactive-refresh failures end an attempt without an HTTP response.
     let mut last_attempted: Option<(String, String)> = None;
-    let affinity = routing_affinity_key(headers, &plan.original_body, claude_only);
+    let affinity = routing_affinity_key(
+        headers,
+        &plan.original_body,
+        plan.parsed_original_body(),
+        claude_only,
+        &mut body_affinity,
+    );
     let affinity_session = affinity.as_deref().map(session_digest);
     let session = affinity_session.clone().or_else(|| {
+        if let Some(value) = plan.parsed_original_body() {
+            return body_session_anchor(value).map(|anchor| session_digest(&anchor));
+        }
         let value: serde_json::Value = serde_json::from_slice(&plan.original_body).ok()?;
         body_session_anchor(&value).map(|anchor| session_digest(&anchor))
     });
@@ -7650,6 +8340,8 @@ pub async fn handle_relay(
         &routing_settings,
         headers,
         &plan.original_body,
+        plan.parsed_original_body(),
+        &mut body_affinity,
         Some(affinity_principal.as_str()),
         route.as_ref(),
         plan.model.as_deref(),
@@ -7729,6 +8421,7 @@ pub async fn handle_relay(
     // repetition. Cooldown waiting never changes the network timeout policy.
     let mut failover_budget = 0usize;
     let mut unclassified_kiro_payment = false;
+    let mut carries_document: Option<bool> = None;
     loop {
         if (retry_limit == 0 && failover_budget >= max_attempts)
             || permission_denied_accounts.len() >= max_attempts
@@ -7861,7 +8554,12 @@ pub async fn handle_relay(
                     break;
                 };
                 if wait_ms > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                    let jitter_cap = wait_ms.min(250);
+                    let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 0..=jitter_cap);
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        wait_ms.saturating_add(jitter),
+                    ))
+                    .await;
                 }
                 retry_round += 1;
                 round_attempts = 0;
@@ -7877,7 +8575,15 @@ pub async fn handle_relay(
                     return json_error(StatusCode::SERVICE_UNAVAILABLE, "Home dispatch is fenced");
                 }
                 let requested = plan.model.as_deref().unwrap_or_default();
-                match home_client.dispatch_member(requested) {
+                let home_client_owned = Arc::clone(home_client);
+                let requested_owned = requested.to_string();
+                let dispatched = tokio::task::spawn_blocking(move || {
+                    home_client_owned.dispatch_member(&requested_owned)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|res| res.map_err(|e| e.to_string()));
+                match dispatched {
                     Ok((mut m, _)) => {
                         let lease = crate::home::HomeLease::new(
                             home_client.clone(),
@@ -7917,11 +8623,14 @@ pub async fn handle_relay(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let member_at = member.access_token();
+        let mut member_at = member.access_token();
 
         if state.auth_refresh_enabled && member.is_expired(now_unix) {
             match state.refresh_member(&member, None).await {
-                Ok(_) => refreshed_this_account = true,
+                Ok(_) => {
+                    refreshed_this_account = true;
+                    member_at = member.access_token();
+                }
                 Err(e) => {
                     if e.is_grant_rejection() {
                         // The access token has already expired here, so there is
@@ -7942,6 +8651,51 @@ pub async fn handle_relay(
             }
         }
 
+        if plan.mode == RelayMode::Anthropic
+            && plan.openai_body.is_none()
+            && member.kind() != crate::account::ProviderKind::Claude
+        {
+            let prompt_cache_key =
+                prompt_cache_key_for_cached(headers, &plan.original_body, None, &mut body_affinity);
+            match materialize_anthropic_plan(
+                plan.mode,
+                &plan.upstream_path,
+                &plan.original_body,
+                &mut plan.body,
+                &mut plan.client_stream,
+                &mut plan.include_usage,
+                &mut plan.openai_body,
+                prompt_cache_key.as_deref(),
+                state.settings.current().codex_fast_mode,
+            ) {
+                Ok(applied_fast) => fast |= applied_fast,
+                Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
+            }
+        }
+        if matches!(
+            plan.mode,
+            RelayMode::OpenAiCompat | RelayMode::LegacyCompletions
+        ) && plan.body.is_empty()
+            && member_needs_codex_body(&member)
+        {
+            let prompt_cache_key = prompt_cache_key_for_cached(
+                headers,
+                &plan.original_body,
+                plan.openai_body.as_ref(),
+                &mut body_affinity,
+            );
+            match materialize_codex_plan(
+                &plan.upstream_path,
+                &plan.original_body,
+                &mut plan.body,
+                prompt_cache_key.as_deref(),
+                state.settings.current().codex_fast_mode,
+            ) {
+                Ok(applied_fast) => fast |= applied_fast,
+                Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
+            }
+        }
+
         let upstream_model = route
             .as_ref()
             .and_then(|route| provider_for_member(route, &member))
@@ -7957,7 +8711,10 @@ pub async fn handle_relay(
         let target_supports_documents = member.kind() == crate::account::ProviderKind::Claude
             || (member.kind() == crate::account::ProviderKind::Kiro
                 && member.kiro_responses_flag_fallback());
-        if !target_supports_documents && request_carries_document(&plan.original_body) {
+        if !target_supports_documents
+            && *carries_document
+                .get_or_insert_with(|| request_carries_document(&plan.original_body))
+        {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "target translation does not support document inputs",
@@ -7970,6 +8727,7 @@ pub async fn handle_relay(
             &plan,
             upstream_model,
             affinity.as_deref(),
+            &mut body_affinity,
             state.as_ref(),
             headers,
             refusal_nudged,
@@ -7982,11 +8740,13 @@ pub async fn handle_relay(
             && target.headers.is_some()
             && is_direct_claude_oauth(&member, &state);
         let mut target_body = target.body;
+        let mut target_body_mutated = false;
         if let Some(h) = hierarchy.as_ref() {
             if let Some(body) =
                 h.inject_generic_cache_key(&state, &member, &target_body, &plan.original_body)
             {
                 target_body = body;
+                target_body_mutated = true;
             }
         }
         let mut target_url = target.url;
@@ -8013,6 +8773,7 @@ pub async fn handle_relay(
                 crate::relay_payload::apply_payload_rules(payload_settings, &mut json_val, &ctx);
                 if let Ok(encoded) = serde_json::to_vec(&json_val) {
                     target_body = Bytes::from(encoded);
+                    target_body_mutated = true;
                 }
             }
         }
@@ -8031,7 +8792,7 @@ pub async fn handle_relay(
         );
 
         let plugins_host = state.plugin_host();
-        if let Some(ref plugins) = plugins_host {
+        if let Some(plugins) = plugins_host.as_ref().filter(|p| !p.is_empty()) {
             let hooks = crate::plugins::hooks::PluginHookRegistry::new(plugins.clone());
             let mut req_hdrs = std::collections::HashMap::new();
             for (k, v) in headers.iter() {
@@ -8060,14 +8821,19 @@ pub async fn handle_relay(
             );
             if did_translate {
                 target_body = Bytes::from(translated);
+                target_body_mutated = true;
             }
-            target_body = Bytes::from(hooks.normalize_request(
+            let normalized = hooks.normalize_request(
                 from_format,
                 &to_format,
                 upstream_model,
                 &target_body,
                 plan.client_stream,
-            ));
+            );
+            if normalized.as_slice() != target_body.as_ref() {
+                target_body = Bytes::from(normalized);
+                target_body_mutated = true;
+            }
             let intercept_res = hooks.intercept_request_after_auth(
                 crate::plugins::hooks::RequestInterceptRequest {
                     request_id: event_id.clone(),
@@ -8097,13 +8863,14 @@ pub async fn handle_relay(
             }
             if !intercept_res.body.is_empty() {
                 target_body = Bytes::from(intercept_res.body);
+                target_body_mutated = true;
             }
             if !intercept_res.path.is_empty() {
                 target_url = intercept_res.path;
             }
         }
 
-        if is_claude_direct_wire {
+        if is_claude_direct_wire && target_body_mutated {
             let mut signed = target_body.to_vec();
             if crate::claude_wire::sign_cch(&mut signed).is_ok() {
                 target_body = Bytes::from(signed);
@@ -8213,13 +8980,17 @@ pub async fn handle_relay(
         if status_code == 401 && state.auth_refresh_enabled && !refreshed_this_account {
             match state.refresh_member(&member, Some(&member_at)).await {
                 Ok(_) => {
-                    if is_claude_direct_wire || target.protocol == compat::Protocol::KiroResponses {
+                    member_at = member.access_token();
+                    if is_claude_direct_wire
+                        || target.protocol == compat::Protocol::KiroResponses
+                        || target.protocol == compat::Protocol::CommandCode
+                    {
                         if let Some(ref mut headers) = target_headers {
                             if let Some(auth) = headers
                                 .iter_mut()
                                 .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
                             {
-                                auth.1 = format!("Bearer {}", member.access_token());
+                                auth.1 = format!("Bearer {member_at}");
                             }
                             if target.protocol == compat::Protocol::KiroResponses {
                                 if let Some(att) = headers
@@ -8228,6 +8999,29 @@ pub async fn handle_relay(
                                 {
                                     att.1 = "2;max=3".to_string();
                                 }
+                            }
+                        }
+                    } else if target.protocol == compat::Protocol::Devin {
+                        if let Ok(rebuilt) = resolve_target(
+                            &pool,
+                            &member,
+                            &member_at,
+                            &plan,
+                            upstream_model,
+                            affinity.as_deref(),
+                            &mut body_affinity,
+                            state.as_ref(),
+                            headers,
+                            refusal_nudged,
+                        ) {
+                            target_body = rebuilt.body;
+                            target_headers = rebuilt.headers;
+                        } else if let Some(ref mut headers) = target_headers {
+                            if let Some(auth) = headers
+                                .iter_mut()
+                                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                            {
+                                auth.1 = compat::devin::authorization_header(&member_at);
                             }
                         }
                     } else if target.protocol == compat::Protocol::Kiro {
@@ -8349,6 +9143,10 @@ pub async fn handle_relay(
                     let devin_outcome = response
                         .extensions_mut()
                         .remove::<Arc<std::sync::Mutex<Option<compat::devin::DevinOutcome>>>>();
+                    let success_recorded = response
+                        .extensions_mut()
+                        .remove::<SuccessRecorded>()
+                        .is_some();
                     let (parts, body) = response.into_parts();
                     let bytes_in = plan.original_body.len();
                     // A buffered body is already fully in memory: finalize the
@@ -8398,7 +9196,7 @@ pub async fn handle_relay(
                             .or_else(|| crate::usage::extract_response_token_usage(&bytes, &bytes));
                         let tokens =
                             token_usage.map(crate::usage::ResponseTokenUsage::total_tokens);
-                        if parts.status.is_success() {
+                        if parts.status.is_success() && !success_recorded {
                             state.monitor.clear_error(member.id());
                             state
                                 .scheduler
@@ -8426,7 +9224,9 @@ pub async fn handle_relay(
                             },
                         )
                         .await;
-                        let final_bytes = if let Some(ref plugins) = state.plugins {
+                        let final_bytes = if let Some(plugins) =
+                            state.plugins.as_ref().filter(|p| !p.is_empty())
+                        {
                             let hooks =
                                 crate::plugins::hooks::PluginHookRegistry::new(plugins.clone());
                             let from_format = target.protocol.as_str();

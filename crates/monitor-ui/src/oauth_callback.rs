@@ -26,15 +26,19 @@ use tokio::sync::watch;
 pub const CALLBACK_PORTS: [u16; 5] = [51121, 1455, 54545, 5959, 51123];
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const LISTEN_ADDRESS: &str = "127.0.0.1";
 
 /// `Some(url)` replays redirects at that gateway; `None` releases the ports
 /// because a local gateway binds them itself.
 type Directive = Option<String>;
 
+static SENDER: OnceLock<Mutex<watch::Sender<Directive>>> = OnceLock::new();
+
 fn channel() -> &'static Mutex<watch::Sender<Directive>> {
-    static SENDER: OnceLock<Mutex<watch::Sender<Directive>>> = OnceLock::new();
     SENDER.get_or_init(|| {
         let (sender, receiver) = watch::channel(Directive::None);
         std::thread::spawn(move || {
@@ -51,6 +55,36 @@ fn channel() -> &'static Mutex<watch::Sender<Directive>> {
     })
 }
 
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(UPSTREAM_TIMEOUT)
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn redact_url_for_log(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(parsed) => match (parsed.host_str(), parsed.port()) {
+            (Some(host), Some(port)) => {
+                format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path())
+            }
+            (Some(host), None) => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
+            (None, _) => format!("{}:{}", parsed.scheme(), parsed.path()),
+        },
+        Err(_) => raw
+            .split_once('?')
+            .map_or(raw, |(base, _)| base)
+            .to_string(),
+    }
+}
+
 /// Points the forwarder at the gateway the app is configured to use.
 ///
 /// Safe to call repeatedly, including with a local gateway, which releases the
@@ -63,7 +97,14 @@ pub fn apply(gateway_url: &str) {
         gateway_url,
         crate::gateway_target_policy(gateway_url) == crate::GatewayTargetPolicy::ManageLocal,
     );
-    let sender = channel().lock().unwrap_or_else(|error| error.into_inner());
+    let Some(cell) = (if directive.is_none() {
+        SENDER.get()
+    } else {
+        Some(channel())
+    }) else {
+        return;
+    };
+    let sender = cell.lock().unwrap_or_else(|error| error.into_inner());
     let _ = sender.send(directive);
 }
 
@@ -140,6 +181,7 @@ async fn serve(port: u16, mut directives: watch::Receiver<Directive>) {
 struct Request {
     method: String,
     target: String,
+    content_type: Option<String>,
     body: Vec<u8>,
 }
 
@@ -161,21 +203,27 @@ async fn handle(mut stream: TcpStream, gateway_url: &str) -> std::io::Result<()>
         }
     );
 
-    let client = match reqwest::Client::builder().timeout(UPSTREAM_TIMEOUT).build() {
+    let client = match http_client() {
         Ok(client) => client,
         Err(error) => {
             tracing::warn!(%error, "oauth callback client unavailable");
             return write_page(&mut stream, 500, "text/plain", "Forwarder unavailable").await;
         }
     };
-    let request = if request.method.eq_ignore_ascii_case("POST") {
-        client.post(&upstream).body(request.body)
+    let outgoing = if request.method.eq_ignore_ascii_case("POST") {
+        let mut builder = client.post(&upstream).body(request.body);
+        if let Some(content_type) = request.content_type {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, content_type);
+        }
+        builder
     } else {
         client.get(&upstream)
     };
-    let response = match request.send().await {
+    let mut response = match outgoing.send().await {
         Ok(response) => response,
         Err(error) => {
+            let error = error.without_url();
+            let upstream = redact_url_for_log(&upstream);
             tracing::warn!(%error, %upstream, "oauth callback forward failed");
             return write_page(
                 &mut stream,
@@ -193,7 +241,15 @@ async fn handle(mut stream: TcpStream, gateway_url: &str) -> std::io::Result<()>
         .and_then(|value| value.to_str().ok())
         .unwrap_or("text/html; charset=utf-8")
         .to_string();
-    let body = response.text().await.unwrap_or_default();
+    let mut body_bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = MAX_RESPONSE_BYTES.saturating_sub(body_bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    let body = String::from_utf8_lossy(&body_bytes);
     write_page(&mut stream, status, &content_type, &body).await
 }
 
@@ -206,10 +262,19 @@ async fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>
         if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
             break index + 4;
         }
-        if buffer.len() >= MAX_REQUEST_BYTES {
+        let remaining = MAX_REQUEST_BYTES.saturating_sub(buffer.len());
+        if remaining == 0 {
             return Ok(None);
         }
-        let read = stream.read(&mut chunk).await?;
+        let to_read = remaining.min(chunk.len());
+        let read = tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk[..to_read]))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "oauth callback request read timed out",
+                )
+            })??;
         if read == 0 {
             return Ok(None);
         }
@@ -223,15 +288,48 @@ async fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
         return Ok(None);
     };
-    let content_length = lines
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let mut content_length = 0_usize;
+    let mut content_type = None;
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value.trim().parse::<usize>().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid oauth callback content-length",
+                )
+            })?;
+        } else if name.eq_ignore_ascii_case("content-type") && content_type.is_none() {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                content_type = Some(trimmed.to_string());
+            }
+        }
+    }
+    if content_length > MAX_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "oauth callback request body exceeds limit",
+        ));
+    }
 
     let mut body = buffer[head_end..].to_vec();
-    while body.len() < content_length && buffer.len() < MAX_REQUEST_BYTES {
-        let read = stream.read(&mut chunk).await?;
+    while body.len() < content_length {
+        let remaining = MAX_REQUEST_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "oauth callback request body exceeds limit",
+            ));
+        }
+        let to_read = remaining.min(chunk.len());
+        let read = tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk[..to_read]))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "oauth callback request read timed out",
+                )
+            })??;
         if read == 0 {
             break;
         }
@@ -242,6 +340,7 @@ async fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>
     Ok(Some(Request {
         method: method.to_string(),
         target: target.to_string(),
+        content_type,
         body,
     }))
 }

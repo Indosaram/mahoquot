@@ -1071,7 +1071,8 @@ pub fn parse_dns_packet(buf: &[u8]) -> Option<DnsMessage> {
     let arcount = u16::from_be_bytes([buf[10], buf[11]]) as usize;
 
     let mut offset = 12;
-    let mut questions = Vec::with_capacity(qdcount);
+    let remaining = buf.len().saturating_sub(offset);
+    let mut questions = Vec::with_capacity(qdcount.min(remaining / 5));
     for _ in 0..qdcount {
         if offset >= buf.len() {
             break;
@@ -1092,7 +1093,8 @@ pub fn parse_dns_packet(buf: &[u8]) -> Option<DnsMessage> {
     }
 
     let total_records = ancount + nscount + arcount;
-    let mut answers = Vec::with_capacity(total_records);
+    let remaining = buf.len().saturating_sub(offset);
+    let mut answers = Vec::with_capacity(total_records.min(remaining / 11));
     for _ in 0..total_records {
         if offset >= buf.len() {
             break;
@@ -1844,6 +1846,10 @@ impl Advertiser for RealAdvertiser {
                     match socket.recv_from(&mut buf) {
                         Ok((n, src)) => {
                             if let Some(msg) = parse_dns_packet(&buf[..n]) {
+                                // Ignore DNS responses (QR bit set)
+                                if msg.flags & 0x8000 != 0 {
+                                    continue;
+                                }
                                 // Check if this is a query for our service
                                 let matches_query =
                                     msg.questions.iter().any(|q| q.name.contains(s_type_query));
@@ -1859,8 +1865,16 @@ impl Advertiser for RealAdvertiser {
                                         120,
                                     );
                                     // Multicast reply according to RFC 6762
-                                    send_multicast_checked(&socket, &resp, &responder_ifaces)?;
-                                    socket.send_to(&resp, src).map_err(|e| e.to_string())?;
+                                    if let Err(error) =
+                                        send_multicast_checked(&socket, &resp, &responder_ifaces)
+                                    {
+                                        tracing::warn!(%error, "discovery multicast reply failed");
+                                        continue;
+                                    }
+                                    if let Err(error) = socket.send_to(&resp, src) {
+                                        tracing::warn!(%error, %src, "discovery unicast reply failed");
+                                        continue;
+                                    }
                                 }
                             }
                         }

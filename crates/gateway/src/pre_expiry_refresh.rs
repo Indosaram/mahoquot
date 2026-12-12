@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -80,13 +81,28 @@ pub async fn refresh_expiring(
     lead: Duration,
     last_rotation: &mut HashMap<String, Instant>,
 ) -> usize {
+    refresh_expiring_with_stop(state, lead, last_rotation, None).await
+}
+
+async fn refresh_expiring_with_stop(
+    state: &Arc<AppState>,
+    lead: Duration,
+    last_rotation: &mut HashMap<String, Instant>,
+    stopped: Option<&Arc<AtomicBool>>,
+) -> usize {
     if !state.auth_refresh_enabled {
+        return 0;
+    }
+    if stopped.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return 0;
     }
     let horizon = now_unix() + lead.as_secs() as i64;
     let now = Instant::now();
     let mut due = Vec::new();
-    for member in state.pool.load().members.clone() {
+    let members = state.pool.load().members.clone();
+    let active: std::collections::HashSet<&str> = members.iter().map(|m| m.id.as_str()).collect();
+    last_rotation.retain(|id, _| active.contains(id.as_str()));
+    for member in members {
         if !is_refreshable(&member) || !member.is_expired(horizon) {
             continue;
         }
@@ -99,9 +115,17 @@ pub async fn refresh_expiring(
         }
         due.push(member);
     }
+    let stopped_flag = stopped.cloned();
     let rotations = futures::stream::iter(due.into_iter().map(|member| {
         let state = Arc::clone(state);
+        let stopped_flag = stopped_flag.clone();
         async move {
+            if stopped_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                return None;
+            }
             let presented = member.access_token();
             // Passing the current token selects refresh()'s stale-token branch,
             // which skips its `is_expired` gate. With `None` a refresh before
@@ -180,14 +204,22 @@ pub fn spawn_from_env(state: Arc<AppState>) -> PreExpiryRefreshHandle {
 
 pub struct PreExpiryRefreshHandle {
     stop: Arc<tokio::sync::Notify>,
+    stopped: Arc<AtomicBool>,
     join: tokio::task::JoinHandle<()>,
 }
 
 impl PreExpiryRefreshHandle {
     pub async fn shutdown(self) {
+        self.stopped.store(true, Ordering::Release);
         self.stop.notify_one();
-        self.join.abort();
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.join).await;
+        let mut join = self.join;
+        if tokio::time::timeout(Duration::from_secs(5), &mut join)
+            .await
+            .is_err()
+        {
+            join.abort();
+            let _ = join.await;
+        }
     }
 }
 
@@ -198,12 +230,18 @@ pub fn spawn_pre_expiry_refresher(
 ) -> PreExpiryRefreshHandle {
     let stop = Arc::new(tokio::sync::Notify::new());
     let stop_signal = Arc::clone(&stop);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped_signal = Arc::clone(&stopped);
     let join = tokio::spawn(async move {
         let mut last_rotation: HashMap<String, Instant> = HashMap::new();
         loop {
-            tokio::select! {
-                _ = refresh_expiring(&state, lead, &mut last_rotation) => {}
-                _ = stop_signal.notified() => break,
+            if stopped_signal.load(Ordering::Acquire) {
+                break;
+            }
+            refresh_expiring_with_stop(&state, lead, &mut last_rotation, Some(&stopped_signal))
+                .await;
+            if stopped_signal.load(Ordering::Acquire) {
+                break;
             }
             tokio::select! {
                 _ = tokio::time::sleep(every) => {}
@@ -211,7 +249,11 @@ pub fn spawn_pre_expiry_refresher(
             }
         }
     });
-    PreExpiryRefreshHandle { stop, join }
+    PreExpiryRefreshHandle {
+        stop,
+        stopped,
+        join,
+    }
 }
 
 #[cfg(test)]

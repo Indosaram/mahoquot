@@ -141,7 +141,7 @@ export const TrayPanel = ({
           type="button"
           className="tray-icon-button"
           aria-label="Copy proxy URL"
-          onClick={() => void navigator.clipboard?.writeText(proxyUrl)}
+          onClick={() => void navigator.clipboard?.writeText(proxyUrl).catch(() => {})}
         >
           <Copy size={13} />
         </button>
@@ -253,7 +253,7 @@ export const TrayPanel = ({
                       </span>
                     </div>
                     <div className={tileTone(tile.usedPercent)}>
-                      <i style={{ width: `${display ?? 0}%` }} />
+                      <i style={{ width: `${Math.max(0, Math.min(100, display ?? 0))}%` }} />
                     </div>
                   </div>
                 );

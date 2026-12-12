@@ -21,7 +21,6 @@ tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-notification = "2.4.0"
 tauri-plugin-updater = "2.11.0"
-axum = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -42,7 +41,7 @@ custom-protocol = ["tauri/custom-protocol"]
 isolated-secret-tests = []
 
 [dev-dependencies]
-
+axum = { workspace = true }
 tempfile = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]

@@ -58,23 +58,27 @@ impl RingBuffer {
         }
     }
 
+    #[allow(dead_code)]
     fn snapshot(&self) -> TtftSnapshot {
-        if self.samples.is_empty() {
-            return TtftSnapshot {
-                p50_ms: 0.0,
-                p90_ms: 0.0,
-                p99_ms: 0.0,
-                samples: 0,
-            };
-        }
-        let mut sorted = self.samples.clone();
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        TtftSnapshot {
-            p50_ms: calc_percentile(&sorted, 0.50),
-            p90_ms: calc_percentile(&sorted, 0.90),
-            p99_ms: calc_percentile(&sorted, 0.99),
-            samples: sorted.len(),
-        }
+        snapshot_from_samples(self.samples.clone())
+    }
+}
+
+fn snapshot_from_samples(mut sorted: Vec<f64>) -> TtftSnapshot {
+    if sorted.is_empty() {
+        return TtftSnapshot {
+            p50_ms: 0.0,
+            p90_ms: 0.0,
+            p99_ms: 0.0,
+            samples: 0,
+        };
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    TtftSnapshot {
+        p50_ms: calc_percentile(&sorted, 0.50),
+        p90_ms: calc_percentile(&sorted, 0.90),
+        p99_ms: calc_percentile(&sorted, 0.99),
+        samples: sorted.len(),
     }
 }
 
@@ -224,22 +228,20 @@ impl MonitorState {
     }
 
     pub fn ttft_percentiles(&self) -> TtftSnapshot {
-        self.global_ttft
+        let samples = self
+            .global_ttft
             .lock()
-            .map(|g| g.snapshot())
-            .unwrap_or_else(|_| TtftSnapshot {
-                p50_ms: 0.0,
-                p90_ms: 0.0,
-                p99_ms: 0.0,
-                samples: 0,
-            })
+            .map(|g| g.samples.clone())
+            .unwrap_or_default();
+        snapshot_from_samples(samples)
     }
 
     pub fn account_ttft(&self, account_id: &str) -> Option<TtftSnapshot> {
-        self.accounts
-            .lock()
-            .ok()
-            .and_then(|accounts| accounts.ttft.get(account_id).map(|buf| buf.snapshot()))
+        let samples =
+            self.accounts.lock().ok().and_then(|accounts| {
+                accounts.ttft.get(account_id).map(|buf| buf.samples.clone())
+            })?;
+        Some(snapshot_from_samples(samples))
     }
 
     /// Records the last error for an account. Once `retain_accounts` has

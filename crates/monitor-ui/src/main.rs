@@ -81,6 +81,9 @@ struct GatewayProcess {
     pid: std::sync::Arc<std::sync::atomic::AtomicI32>,
     transitions: std::sync::Arc<std::sync::Mutex<()>>,
     lifecycle: std::sync::Arc<std::sync::Mutex<Option<GatewayWatchdog>>>,
+    /// Write end of the owned gateway's stdin pipe; closing it signals parent
+    /// death to a gateway launched with `MAHOQUOT_EXIT_ON_STDIN_EOF=1`.
+    stdin_guard: std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>,
     /// Last actionable start failure, or `None` while the gateway is healthy.
     last_failure: std::sync::Arc<std::sync::Mutex<Option<GatewayFailure>>>,
     /// Rolling stderr tail of the live child, drained into `last_failure`.
@@ -119,6 +122,17 @@ impl GatewayProcess {
             .last_failure
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn set_stdin_guard(&self, stdin: Option<std::process::ChildStdin>) {
+        *self
+            .stdin_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stdin;
+    }
+
+    fn clear_stdin_guard(&self) {
+        self.set_stdin_guard(None);
     }
 
     /// Drops the previous child's output so a tail never outlives its process.
@@ -272,10 +286,63 @@ impl StopSignal {
 /// Mirrors the owned child's PID for signals and process exit, which can bypass
 /// `RunEvent::ExitRequested` and otherwise strand the gateway's port.
 static GATEWAY_CHILD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static ACTIVE_CODEX_PIDS: [std::sync::atomic::AtomicU32; 32] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 32];
 static ATEXIT_REGISTERED: std::sync::Once = std::sync::Once::new();
+
+pub(crate) fn register_codex_pid(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    for slot in &ACTIVE_CODEX_PIDS {
+        if slot
+            .compare_exchange(
+                0,
+                pid,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+        {
+            return;
+        }
+    }
+    tracing::warn!(
+        pid,
+        "active codex PID table is full; signal guard will not track this child"
+    );
+}
+
+pub(crate) fn unregister_codex_pid(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    for slot in &ACTIVE_CODEX_PIDS {
+        let _ = slot.compare_exchange(
+            pid,
+            0,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+}
 
 extern "C" fn terminate_gateway_on_exit() {
     tunnel::terminate_tunnel_on_signal();
+    for slot in &ACTIVE_CODEX_PIDS {
+        let pid = slot.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            continue;
+        };
+        if raw_pid > 1 {
+            #[cfg(unix)]
+            unsafe {
+                libc_kill(raw_pid, StopSignal::Terminate.raw());
+            }
+            #[cfg(windows)]
+            terminate_process_windows_raw(raw_pid);
+        }
+    }
     let pid = GATEWAY_CHILD_PID.swap(0, std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
         #[cfg(unix)]
@@ -283,9 +350,7 @@ extern "C" fn terminate_gateway_on_exit() {
             libc_kill(pid, StopSignal::Terminate.raw());
         }
         #[cfg(windows)]
-        {
-            let _ = signal_process_windows(pid);
-        }
+        terminate_process_windows_raw(pid);
     }
 }
 
@@ -301,6 +366,87 @@ extern "C" fn terminate_gateway_on_signal(signal: i32) {
 extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+    fn getppid() -> i32;
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_with_pdeathsig_on_current_thread(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const SIGKILL: usize = 9;
+
+    let parent_pid = std::process::id() as i32;
+    // SAFETY: `pre_exec` runs after fork and before exec; the closure invokes
+    // only async-signal-safe syscalls (`prctl`, `getppid`) with no heap
+    // allocation or locking.
+    unsafe {
+        command.pre_exec(move || {
+            // SAFETY: `PR_SET_PDEATHSIG` with `SIGKILL` is a valid Linux prctl call.
+            if unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `getppid` is always safe and async-signal-safe.
+            if unsafe { getppid() } != parent_pid {
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// Spawns a child process on Linux with `PR_SET_PDEATHSIG(SIGKILL)` from a
+/// single permanent spawner thread.
+///
+/// Linux binds `PR_SET_PDEATHSIG` to the spawning thread, so routing spawns
+/// through one permanent thread ties parent-death delivery to `monitor-ui`
+/// process exit instead of Tokio blocking-worker retirement.
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_with_pdeathsig(
+    cmd: std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use std::sync::{mpsc, Mutex, OnceLock};
+
+    type SpawnJob = (
+        std::process::Command,
+        mpsc::Sender<std::io::Result<std::process::Child>>,
+    );
+    static SPAWNER: OnceLock<Mutex<mpsc::Sender<SpawnJob>>> = OnceLock::new();
+
+    let tx = SPAWNER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<SpawnJob>();
+            let _ = std::thread::Builder::new()
+                .name("linux-child-spawner".into())
+                .spawn(move || {
+                    while let Ok((mut command, reply)) = rx.recv() {
+                        let _ = reply.send(spawn_with_pdeathsig_on_current_thread(&mut command));
+                    }
+                });
+            Mutex::new(tx)
+        })
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    match tx.send((cmd, reply_tx)) {
+        Ok(()) => reply_rx.recv().unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "linux child spawner thread exited unexpectedly",
+            ))
+        }),
+        Err(mpsc::SendError((mut cmd, _))) => spawn_with_pdeathsig_on_current_thread(&mut cmd),
+    }
 }
 
 // signal/raise exist in both libc and the Windows msvcrt; only kill is
@@ -336,6 +482,7 @@ fn install_gateway_signal_guard() {
         let handler = terminate_gateway_on_signal as *const () as usize;
         signal_raw(15, handler);
         signal_raw(2, handler);
+        #[cfg(unix)]
         signal_raw(1, handler);
     }
 }
@@ -349,10 +496,26 @@ struct NotchHoverState {
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(target_os = "macos")]
     last_hit_test_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "macos")]
+    last_cursor: std::sync::Arc<std::sync::Mutex<Option<(i32, i32)>>>,
     /// Monotonic stamp on forwarded wheel deltas. The webview dedupes on it,
     /// so two identical deltas in a row must not collapse into one.
     #[cfg(target_os = "macos")]
     scroll_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "macos")]
+    scroll_throttle: std::sync::Arc<std::sync::Mutex<(u64, f64, bool)>>,
+}
+
+#[cfg(target_os = "macos")]
+impl NotchHoverState {
+    fn clear_scroll_throttle(&self) {
+        let mut throttle = self
+            .scroll_throttle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        throttle.0 = 0;
+        throttle.1 = 0.0;
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -465,30 +628,49 @@ fn observe_scheduler_status<R: Runtime>(app: &AppHandle<R>, status: &serde_json:
 }
 
 fn start_native_state_observer<R: Runtime>(app: AppHandle<R>) {
+    const BASE_INTERVAL: Duration = Duration::from_secs(30);
+    const MAX_INTERVAL: Duration = Duration::from_secs(300);
     let config = app.state::<Config>();
     let base_url = config.base_url.clone();
     let api_key = config.management_key.clone();
     let client = config.client.clone();
     tauri::async_runtime::spawn(async move {
+        let mut backoff = BASE_INTERVAL;
         loop {
+            let mut succeeded = false;
             if let Ok(raw) = fetch_stats(&client, &base_url, &api_key).await {
                 let now_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|duration| duration.as_millis() as i64)
                     .unwrap_or(0);
                 observe_monitor_view(&app, &build_view(&raw, now_ms));
+                succeeded = true;
             }
             let get_management = |path: &str| {
                 client
-                    .get(format!("{base_url}/v0/management/{path}"))
+                    .get(format!(
+                        "{}/v0/management/{path}",
+                        base_url.trim_end_matches('/')
+                    ))
                     .bearer_auth(&api_key)
             };
             if let Ok(response) = get_management("scheduler/status").send().await {
-                if let Ok(status) = response.json::<serde_json::Value>().await {
-                    observe_scheduler_status(&app, &status);
+                if response.status().is_success() {
+                    if let Ok(status) = response.json::<serde_json::Value>().await {
+                        observe_scheduler_status(&app, &status);
+                        succeeded = true;
+                    }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            let delay = if succeeded {
+                backoff = BASE_INTERVAL;
+                BASE_INTERVAL
+            } else {
+                let current = backoff;
+                backoff = backoff.saturating_mul(2).min(MAX_INTERVAL);
+                current
+            };
+            tokio::time::sleep(delay).await;
         }
     });
 }
@@ -532,6 +714,20 @@ fn process_is_running(pid: i32) -> bool {
         let state = WaitForSingleObject(handle, 0);
         CloseHandle(handle);
         state == WAIT_TIMEOUT
+    }
+}
+
+#[cfg(windows)]
+fn terminate_process_windows_raw(pid: i32) {
+    if pid <= 1 {
+        return;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid as u32);
+        if handle != 0 {
+            let _ = TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
     }
 }
 
@@ -643,6 +839,7 @@ fn listener_pids() -> Vec<i32> {
     listener_pids_for(GATEWAY_PORT)
 }
 
+#[cfg(not(windows))]
 fn listener_executable_path(pid: i32) -> Option<std::path::PathBuf> {
     let output = std::process::Command::new("lsof")
         .args(["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"])
@@ -652,6 +849,57 @@ fn listener_executable_path(pid: i32) -> Option<std::path::PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix('n'))
         .map(std::path::PathBuf::from)
+}
+
+#[cfg(windows)]
+fn listener_executable_path(pid: i32) -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::{
+        core::PWSTR,
+        Win32::{
+            Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, WIN32_ERROR},
+            System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+
+    if pid <= 1 {
+        return None;
+    }
+    let handle =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
+    let mut capacity: usize = 1024;
+    let mut result = None;
+    while capacity <= 32768 {
+        let mut buf = vec![0u16; capacity];
+        let mut len = buf.len() as u32;
+        match unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        } {
+            Ok(()) => {
+                if let Some(slice) = buf.get(..len as usize) {
+                    if !slice.is_empty() {
+                        result = Some(std::path::PathBuf::from(OsString::from_wide(slice)));
+                    }
+                }
+                break;
+            }
+            Err(error) if WIN32_ERROR::from_error(&error) == Some(ERROR_INSUFFICIENT_BUFFER) => {
+                capacity *= 2;
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = unsafe { CloseHandle(handle) };
+    result
 }
 
 fn gateway_binary_launchable(path: &std::path::Path) -> bool {
@@ -728,15 +976,19 @@ fn clear_gateway_pid(process_pid: &std::sync::atomic::AtomicI32, pid: i32) {
 /// Spawn the gateway binary once, returning its pid. The child-wait thread is
 /// a watchdog: if the gateway exits before its generation is cancelled, it
 /// respawns automatically with exponential backoff.
-fn spawn_gateway(process: &GatewayProcess, base_url: &str) -> Option<i32> {
+fn spawn_gateway(process: &GatewayProcess, base_url: &str, provision_key: bool) -> Option<i32> {
     let _transition = process
         .transitions
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    spawn_gateway_locked(process, base_url)
+    spawn_gateway_locked(process, base_url, provision_key)
 }
 
-fn spawn_gateway_locked(process: &GatewayProcess, base_url: &str) -> Option<i32> {
+fn spawn_gateway_locked(
+    process: &GatewayProcess,
+    base_url: &str,
+    provision_key: bool,
+) -> Option<i32> {
     if let Err(error) = stop_owned_gateway_locked(process, None) {
         process.record_failure(error);
         return None;
@@ -781,21 +1033,23 @@ fn spawn_gateway_locked(process: &GatewayProcess, base_url: &str) -> Option<i32>
     };
     let auth_dir = tray::default_auth_dir(home);
 
-    let general_store = match secrets::PlainFileBackend::new() {
-        Ok(backend) => secrets::SecretStore::new(backend),
-        Err(error) => {
-            process.record_failure(error);
+    if provision_key {
+        let general_store = match secrets::PlainFileBackend::new() {
+            Ok(backend) => secrets::SecretStore::new(backend),
+            Err(error) => {
+                process.record_failure(error);
+                return None;
+            }
+        };
+        if let Err(error) = gateway_process::provision_management_key_from_profiles(
+            &secrets::SecretStore::new(secrets::KeyringBackend),
+            &general_store,
+            &auth_dir.join("config.yaml"),
+            base_url,
+        ) {
+            process.record_failure(format!("Management key migration failed: {error}"));
             return None;
         }
-    };
-    if let Err(error) = gateway_process::provision_management_key_from_profiles(
-        &secrets::SecretStore::new(secrets::KeyringBackend),
-        &general_store,
-        &auth_dir.join("config.yaml"),
-        base_url,
-    ) {
-        process.record_failure(format!("Management key migration failed: {error}"));
-        return None;
     }
 
     spawn_gateway_child(process, &bin, &auth_dir, port)
@@ -816,21 +1070,60 @@ fn launch_gateway_process(
     let mut cmd = std::process::Command::new(bin);
     cmd.env("AUTH_DIR", auth_dir)
         .env("GATEWAY_PORT", port.to_string())
+        .env("MAHOQUOT_EXIT_ON_STDIN_EOF", "1")
         .args(["--port", &port.to_string()])
+        .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(target_os = "linux")]
+    let mut child = spawn_with_pdeathsig(cmd)?;
+    #[cfg(not(target_os = "linux"))]
     let mut child = cmd.spawn()?;
+    process.set_stdin_guard(child.stdin.take());
     #[cfg(target_os = "macos")]
     native_input_probe::lifecycle(child.id() as i32, "spawned");
     let reader = child.stderr.take().map(|stderr| {
         let sink = process.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
-            for line in std::io::BufReader::new(stderr)
-                .lines()
-                .map_while(Result::ok)
-            {
+            const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
+            let mut reader = std::io::BufReader::new(stderr);
+            let mut buf = Vec::new();
+            let emit = |raw: &mut Vec<u8>| {
+                if raw.last() == Some(&b'\r') {
+                    raw.pop();
+                }
+                let line = String::from_utf8_lossy(raw).into_owned();
+                raw.clear();
                 tracing::info!(target: "mahoquot_gateway_child", "{line}");
                 sink.push_stderr_line(line);
+            };
+            loop {
+                let available = match reader.fill_buf() {
+                    Ok([]) => break,
+                    Ok(chunk) => chunk,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let newline_pos = available.iter().position(|&byte| byte == b'\n');
+                let slice = match newline_pos {
+                    Some(pos) => &available[..pos],
+                    None => available,
+                };
+                let remaining = MAX_STDERR_LINE_BYTES.saturating_sub(buf.len());
+                if remaining > 0 {
+                    buf.extend_from_slice(&slice[..slice.len().min(remaining)]);
+                }
+                let consumed = match newline_pos {
+                    Some(pos) => pos + 1,
+                    None => available.len(),
+                };
+                reader.consume(consumed);
+                if newline_pos.is_some() {
+                    emit(&mut buf);
+                }
+            }
+            if !buf.is_empty() {
+                emit(&mut buf);
             }
         })
     });
@@ -927,6 +1220,7 @@ fn gateway_watchdog_loop(
         );
         let uptime = spawn_time.elapsed();
         clear_gateway_pid(&process.pid, pid);
+        process.clear_stdin_guard();
         // The reader ends at pipe EOF, which the exit above guarantees. Joining
         // it before the tail is read keeps the fatal last line from racing us.
         if let Some(reader) = stderr_reader.take() {
@@ -1016,9 +1310,16 @@ fn gateway_watchdog_loop(
 }
 
 fn wait_for_gateway_ready_port(process: &GatewayProcess, port: u16) -> bool {
+    let mut ready = false;
     wait_until(GATEWAY_READY_TIMEOUT, || {
-        owned_gateway_ready(process, port) || process.pid() <= 1
-    }) && owned_gateway_ready(process, port)
+        if owned_gateway_ready(process, port) {
+            ready = true;
+            true
+        } else {
+            process.pid() <= 1
+        }
+    });
+    ready
 }
 
 #[allow(dead_code)]
@@ -1030,17 +1331,33 @@ fn request_gateway_shutdown(config: &Config) {
     let Ok(url) = reqwest::Url::parse(&config.base_url) else {
         return;
     };
-    if !matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
+    let Some(host) = url.host_str() else {
         return;
-    }
+    };
+    let addrs: &[std::net::IpAddr] = match host {
+        "127.0.0.1" => &[std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+        "[::1]" | "::1" => &[std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)],
+        "localhost" => &[
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ],
+        _ => return,
+    };
     let Some(port) = url.port_or_known_default() else {
         return;
     };
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(300),
-    ) else {
+    let Some(mut stream) = addrs.iter().find_map(|&ip| {
+        std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::new(ip, port),
+            Duration::from_millis(300),
+        )
+        .ok()
+    }) else {
         return;
+    };
+    let host_header = match stream.peer_addr() {
+        Ok(std::net::SocketAddr::V6(_)) => format!("[::1]:{port}"),
+        _ => format!("127.0.0.1:{port}"),
     };
     let authorization = if config.management_key.is_empty() {
         String::new()
@@ -1048,7 +1365,7 @@ fn request_gateway_shutdown(config: &Config) {
         format!("Authorization: Bearer {}\r\n", config.management_key)
     };
     let request = format!(
-        "POST /v0/management/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{authorization}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /v0/management/shutdown HTTP/1.1\r\nHost: {host_header}\r\n{authorization}Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = std::io::Write::write_all(&mut stream, request.as_bytes());
 }
@@ -1075,12 +1392,15 @@ fn stop_owned_gateway_locked(
             request_gateway_shutdown(config);
             wait_until(GATEWAY_STOP_TIMEOUT, || !process_is_running(pid));
         }
+        process.clear_stdin_guard();
         if process_is_running(pid) {
             terminate_process(pid, GATEWAY_STOP_TIMEOUT, || {
                 !process_is_running(pid) || process.pid() != pid
             })?;
         }
         clear_gateway_pid(&process.pid, pid);
+    } else {
+        process.clear_stdin_guard();
     }
     if let Some(watchdog) = lifecycle.as_ref() {
         match watchdog.finished.recv_timeout(GATEWAY_STOP_TIMEOUT) {
@@ -1214,17 +1534,24 @@ async fn install_update(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "no signed update is available".to_string())?;
-    stop_owned_gateway(&gateway, Some(&config)).map_err(|error| error.to_string())?;
-    update
-        .download_and_install(|_, _| {}, || {})
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
         .map_err(|error| error.to_string())?;
+    let gateway = gateway.inner().clone();
+    let config = config.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || stop_owned_gateway(&gateway, Some(&config)))
+        .await
+        .map_err(|error| error.to_string())??;
+    update.install(bytes).map_err(|error| error.to_string())?;
     app.restart();
 }
 
 #[tauri::command]
-fn tunnel_status(manager: tauri::State<'_, tunnel::TunnelManager>) -> tunnel::TunnelStatus {
-    manager.status()
+async fn tunnel_status(app: tauri::AppHandle) -> Result<tunnel::TunnelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<tunnel::TunnelManager>().status())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1236,12 +1563,18 @@ async fn download_cloudflared(
 }
 
 #[tauri::command]
-fn start_tunnel(
+async fn start_tunnel(
     app: tauri::AppHandle,
-    manager: tauri::State<'_, tunnel::TunnelManager>,
     config: tauri::State<'_, Config>,
 ) -> Result<tunnel::TunnelStatus, String> {
-    match manager.start(&config.base_url) {
+    let base_url = config.base_url.clone();
+    let task_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        task_app.state::<tunnel::TunnelManager>().start(&base_url)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    match result {
         Ok(status) => {
             clear_observed_state(
                 &app,
@@ -1264,10 +1597,10 @@ fn start_tunnel(
 }
 
 #[tauri::command]
-fn stop_tunnel(
-    manager: tauri::State<'_, tunnel::TunnelManager>,
-) -> Result<tunnel::TunnelStatus, String> {
-    manager.stop()
+async fn stop_tunnel(app: tauri::AppHandle) -> Result<tunnel::TunnelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<tunnel::TunnelManager>().stop())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1284,38 +1617,51 @@ async fn list_codex_instances_inner(
 ) -> Result<Vec<codex_launcher::CodexInstance>, String> {
     let _ = launcher.reap();
     let instances = launcher.instances();
-    for instance in instances
-        .iter()
-        .filter(|instance| instance.state == codex_launcher::InstanceState::Crashed)
-    {
-        let _ = scheduler_reservation(
+    for instance_id in launcher.unreleased_crashed_ids() {
+        if scheduler_reservation(
             config,
             reqwest::Method::DELETE,
-            &format!(
-                "/v0/management/scheduler/reservations/{}",
-                instance.instance_id
-            ),
+            &format!("/v0/management/scheduler/reservations/{instance_id}"),
             None,
         )
-        .await;
+        .await
+        .is_ok()
+        {
+            launcher.mark_reservation_released(&instance_id);
+        }
     }
     Ok(instances)
 }
 
 #[tauri::command]
 async fn launch_codex_instance(
-    launcher: tauri::State<'_, codex_launcher::CodexLauncher>,
+    app: tauri::AppHandle,
     config: tauri::State<'_, Config>,
     request: codex_launcher::CodexLaunchRequest,
 ) -> Result<codex_launcher::CodexInstance, String> {
-    launch_codex_instance_inner(&launcher, &config, request).await
+    launch_codex_with(&config, request, move |req| async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<codex_launcher::CodexLauncher>()
+                .launch(req)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    })
+    .await
 }
 
-async fn launch_codex_instance_inner(
-    launcher: &codex_launcher::CodexLauncher,
+async fn launch_codex_with<F, Fut>(
     config: &Config,
     request: codex_launcher::CodexLaunchRequest,
-) -> Result<codex_launcher::CodexInstance, String> {
+    launch: F,
+) -> Result<codex_launcher::CodexInstance, String>
+where
+    F: FnOnce(codex_launcher::CodexLaunchRequest) -> Fut,
+    Fut: std::future::Future<Output = Result<codex_launcher::CodexInstance, String>>,
+{
+    codex_launcher::validate_instance_id(&request.instance_id)
+        .map_err(|error| error.to_string())?;
     scheduler_reservation(
         config,
         reqwest::Method::POST,
@@ -1323,41 +1669,79 @@ async fn launch_codex_instance_inner(
         Some(serde_json::json!({ "instance_id": request.instance_id, "account_id": request.account_id })),
     )
     .await?;
-    match launcher.launch(request.clone()) {
+    let instance_id = request.instance_id.clone();
+    match launch(request).await {
         Ok(instance) => Ok(instance),
         Err(error) => {
             let _ = scheduler_reservation(
                 config,
                 reqwest::Method::DELETE,
-                &format!(
-                    "/v0/management/scheduler/reservations/{}",
-                    request.instance_id
-                ),
+                &format!("/v0/management/scheduler/reservations/{instance_id}"),
                 None,
             )
             .await;
-            Err(error.to_string())
+            Err(error)
         }
     }
 }
 
+#[cfg(test)]
+async fn launch_codex_instance_inner(
+    launcher: &codex_launcher::CodexLauncher,
+    config: &Config,
+    request: codex_launcher::CodexLaunchRequest,
+) -> Result<codex_launcher::CodexInstance, String> {
+    launch_codex_with(config, request, move |req| async move {
+        launcher.launch(req).map_err(|error| error.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn stop_codex_instance(
-    launcher: tauri::State<'_, codex_launcher::CodexLauncher>,
+    app: tauri::AppHandle,
     config: tauri::State<'_, Config>,
     instance_id: String,
 ) -> Result<Vec<codex_launcher::CodexInstance>, String> {
-    stop_codex_instance_inner(&launcher, &config, instance_id).await
+    let stop_app = app.clone();
+    stop_codex_with(
+        &config,
+        instance_id,
+        move |id| async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                stop_app
+                    .state::<codex_launcher::CodexLauncher>()
+                    .stop(&id)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        },
+        move || async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                app.state::<codex_launcher::CodexLauncher>().instances()
+            })
+            .await
+            .map_err(|error| error.to_string())
+        },
+    )
+    .await
 }
 
-async fn stop_codex_instance_inner(
-    launcher: &codex_launcher::CodexLauncher,
+async fn stop_codex_with<S, SFut, L, LFut>(
     config: &Config,
     instance_id: String,
-) -> Result<Vec<codex_launcher::CodexInstance>, String> {
-    launcher
-        .stop(&instance_id)
-        .map_err(|error| error.to_string())?;
+    stop: S,
+    list: L,
+) -> Result<Vec<codex_launcher::CodexInstance>, String>
+where
+    S: FnOnce(String) -> SFut,
+    SFut: std::future::Future<Output = Result<(), String>>,
+    L: FnOnce() -> LFut,
+    LFut: std::future::Future<Output = Result<Vec<codex_launcher::CodexInstance>, String>>,
+{
+    codex_launcher::validate_instance_id(&instance_id).map_err(|error| error.to_string())?;
+    stop(instance_id.clone()).await?;
     scheduler_reservation(
         config,
         reqwest::Method::DELETE,
@@ -1365,7 +1749,22 @@ async fn stop_codex_instance_inner(
         None,
     )
     .await?;
-    Ok(launcher.instances())
+    list().await
+}
+
+#[cfg(test)]
+async fn stop_codex_instance_inner(
+    launcher: &codex_launcher::CodexLauncher,
+    config: &Config,
+    instance_id: String,
+) -> Result<Vec<codex_launcher::CodexInstance>, String> {
+    stop_codex_with(
+        config,
+        instance_id,
+        move |id| async move { launcher.stop(&id).map_err(|error| error.to_string()) },
+        move || async move { Ok(launcher.instances()) },
+    )
+    .await
 }
 
 async fn scheduler_reservation(
@@ -1376,7 +1775,10 @@ async fn scheduler_reservation(
 ) -> Result<(), String> {
     let mut request = config
         .client
-        .request(method, format!("{}{path}", config.base_url))
+        .request(
+            method,
+            format!("{}{path}", config.base_url.trim_end_matches('/')),
+        )
         .bearer_auth(&config.management_key);
     if let Some(body) = body {
         request = request.json(&body);
@@ -1407,10 +1809,14 @@ fn gateway_failure(process: tauri::State<'_, GatewayProcess>) -> Option<GatewayF
 /// management API, which is unreachable precisely when a bad configuration has
 /// stopped the gateway from starting. This path stays available.
 #[tauri::command]
-fn read_gateway_config() -> Result<String, String> {
-    let path = gateway_config_path()?;
-    std::fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))
+async fn read_gateway_config() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = gateway_config_path()?;
+        std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Writes `config.yaml` after keeping a timestamped copy.
@@ -1419,32 +1825,57 @@ fn read_gateway_config() -> Result<String, String> {
 /// second bad edit must stay reversible; the backup path is returned for the
 /// console to show.
 #[tauri::command]
-fn write_gateway_config(contents: String) -> Result<String, String> {
-    if contents.trim().is_empty() {
-        return Err("refusing to write an empty gateway configuration".to_string());
-    }
-    let path = gateway_config_path()?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_millis())
-        .unwrap_or_default();
-    let backup = path.with_file_name(format!("config.yaml.bak-{stamp}"));
-    match std::fs::copy(&path, &backup) {
-        Ok(_) => {}
-        // A missing original is the first-write case, not a failure.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "cannot back up {} to {}: {error}",
-                path.display(),
-                backup.display()
-            ))
+async fn write_gateway_config(contents: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if contents.trim().is_empty() {
+            return Err("refusing to write an empty gateway configuration".to_string());
         }
-    }
-    std::fs::write(&path, contents)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    tracing::info!(path = %path.display(), backup = %backup.display(), "gateway configuration rewritten from the console");
-    Ok(backup.display().to_string())
+        let path = gateway_config_path()?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_millis())
+            .unwrap_or_default();
+        let backup = path.with_file_name(format!("config.yaml.bak-{stamp}"));
+        match std::fs::copy(&path, &backup) {
+            Ok(_) => {}
+            // A missing original is the first-write case, not a failure.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot back up {} to {}: {error}",
+                    path.display(),
+                    backup.display()
+                ))
+            }
+        }
+        use std::io::Write;
+        static NEXT_CONFIG_TMP: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT_CONFIG_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stage = path.with_file_name(format!(".config-{}-{seq}.tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = options.open(&stage)?;
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&stage, &path)
+        })();
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&stage);
+            return Err(format!("cannot write {}: {error}", path.display()));
+        }
+        tracing::info!(path = %path.display(), backup = %backup.display(), "gateway configuration rewritten from the console");
+        Ok(backup.display().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn owned_gateway_ready(process: &GatewayProcess, port: u16) -> bool {
@@ -1477,17 +1908,23 @@ fn require_gateway_port(port: u16, binary: &std::path::Path) -> Result<(), Strin
 }
 
 async fn configured_gateway_available(config: &Config) -> bool {
-    config
+    match config
         .client
         .get(format!(
-            "{}/admin/stats",
+            "{}/admin/stats?history_minutes=0",
             config.base_url.trim_end_matches('/')
         ))
         .bearer_auth(&config.management_key)
         .timeout(GATEWAY_READY_TIMEOUT)
         .send()
         .await
-        .is_ok_and(|response| response.status().is_success())
+    {
+        Ok(mut response) if response.status().is_success() => {
+            let _ = response.chunk().await;
+            true
+        }
+        _ => false,
+    }
 }
 
 #[tauri::command]
@@ -1505,40 +1942,54 @@ async fn gateway_status(
 async fn gateway_available(process: &GatewayProcess, config: &Config) -> bool {
     match gateway_target_policy(&config.base_url) {
         GatewayTargetPolicy::ManageLocal => {
-            owned_gateway_ready(process, target_gateway_port(&config.base_url))
+            let process = process.clone();
+            let port = target_gateway_port(&config.base_url);
+            tauri::async_runtime::spawn_blocking(move || owned_gateway_ready(&process, port))
+                .await
+                .unwrap_or(false)
         }
         GatewayTargetPolicy::UseConfigured => configured_gateway_available(config).await,
     }
 }
 
 #[tauri::command]
-fn save_gateway_connection(base_url: String) -> Result<(), String> {
-    let home = tray::current_home()?;
-    connection::save(
-        &connection::store_path(std::path::Path::new(&home)),
-        &base_url,
-    )?;
-    oauth_callback::apply(&base_url);
-    Ok(())
+async fn save_gateway_connection(base_url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = tray::current_home()?;
+        connection::save(
+            &connection::store_path(std::path::Path::new(&home)),
+            &base_url,
+        )?;
+        oauth_callback::apply(&base_url);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn start_gateway(
+async fn start_gateway(
     process: tauri::State<'_, GatewayProcess>,
     config: tauri::State<'_, Config>,
 ) -> Result<GatewayLifecycleStatus, String> {
-    let _transition = process
-        .transitions
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if gateway_target_policy(&config.base_url) == GatewayTargetPolicy::UseConfigured {
-        return Err("gateway lifecycle is unavailable for a configured remote URL".to_string());
-    }
-    let port = target_gateway_port(&config.base_url);
-    start_local_gateway(&process, port, || {
-        spawn_gateway_locked(&process, &config.base_url)
-            .ok_or_else(|| "gateway binary unavailable or local port occupied".to_string())
+    let process = process.inner().clone();
+    let base_url = config.base_url.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _transition = process
+            .transitions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if gateway_target_policy(&base_url) == GatewayTargetPolicy::UseConfigured {
+            return Err("gateway lifecycle is unavailable for a configured remote URL".to_string());
+        }
+        let port = target_gateway_port(&base_url);
+        start_local_gateway(&process, port, || {
+            spawn_gateway_locked(&process, &base_url, true)
+                .ok_or_else(|| "gateway binary unavailable or local port occupied".to_string())
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn start_local_gateway(
@@ -1562,47 +2013,59 @@ fn start_local_gateway(
 }
 
 #[tauri::command]
-fn stop_gateway(
+async fn stop_gateway(
     process: tauri::State<'_, GatewayProcess>,
     config: tauri::State<'_, Config>,
 ) -> Result<GatewayLifecycleStatus, String> {
-    let ownership = if process.pid() > 1 {
-        gateway_process::GatewayOwnership::OwnedLocal
-    } else {
-        gateway_process::GatewayOwnership::Remote
-    };
-    let _shutdown_policy = gateway_process::shutdown_plan(ownership, false);
-    if stop_owned_gateway(&process, Some(&config))? {
-        tracing::info!("mahoquot-gateway terminated");
-    }
-    Ok(GatewayLifecycleStatus::Stopped)
+    let process = process.inner().clone();
+    let config = config.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ownership = if process.pid() > 1 {
+            gateway_process::GatewayOwnership::OwnedLocal
+        } else {
+            gateway_process::GatewayOwnership::Remote
+        };
+        let _shutdown_policy = gateway_process::shutdown_plan(ownership, false);
+        if stop_owned_gateway(&process, Some(&config))? {
+            tracing::info!("mahoquot-gateway terminated");
+        }
+        Ok(GatewayLifecycleStatus::Stopped)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn restart_gateway(
+async fn restart_gateway(
     process: tauri::State<'_, GatewayProcess>,
     config: tauri::State<'_, Config>,
 ) -> Result<GatewayLifecycleStatus, String> {
-    let _transition = process
-        .transitions
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if gateway_target_policy(&config.base_url) == GatewayTargetPolicy::UseConfigured {
-        return Err("gateway lifecycle is unavailable for a configured remote URL".to_string());
-    }
-    stop_owned_gateway_locked(&process, Some(&config))?;
-    spawn_gateway_locked(&process, &config.base_url)
-        .ok_or_else(|| "gateway binary unavailable or local port occupied".to_string())?;
-    let port = target_gateway_port(&config.base_url);
-    if wait_for_gateway_ready_port(&process, port) {
-        Ok(GatewayLifecycleStatus::Running)
-    } else {
-        stop_owned_gateway_locked(&process, None)?;
-        process.record_child_failure(
-            "The restarted gateway did not begin listening within 5 seconds.",
-        );
-        Err("restarted gateway did not begin listening within 5 seconds".to_string())
-    }
+    let process = process.inner().clone();
+    let config = config.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _transition = process
+            .transitions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if gateway_target_policy(&config.base_url) == GatewayTargetPolicy::UseConfigured {
+            return Err("gateway lifecycle is unavailable for a configured remote URL".to_string());
+        }
+        stop_owned_gateway_locked(&process, Some(&config))?;
+        spawn_gateway_locked(&process, &config.base_url, true)
+            .ok_or_else(|| "gateway binary unavailable or local port occupied".to_string())?;
+        let port = target_gateway_port(&config.base_url);
+        if wait_for_gateway_ready_port(&process, port) {
+            Ok(GatewayLifecycleStatus::Running)
+        } else {
+            stop_owned_gateway_locked(&process, None)?;
+            process.record_child_failure(
+                "The restarted gateway did not begin listening within 5 seconds.",
+            );
+            Err("restarted gateway did not begin listening within 5 seconds".to_string())
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn notched_monitor<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Option<tauri::Monitor>> {
@@ -1673,6 +2136,7 @@ fn position_notch_window_sized<R: Runtime>(
     };
     let (x, y) = notch::physical_origin(display, logical, notch_anchor(app), scale_factor);
 
+    note_internal_notch_resize(logical.width, logical.height);
     window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
     window.set_size(LogicalSize::new(logical.width, logical.height))
 }
@@ -1701,6 +2165,7 @@ fn sync_notch_hover(
     collapse_pending: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
     last_hit_test_ms: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    last_cursor: &std::sync::Arc<std::sync::Mutex<Option<(i32, i32)>>>,
 ) {
     use std::sync::atomic::Ordering;
 
@@ -1748,21 +2213,33 @@ fn sync_notch_hover(
             // wry's WKWebView builds its own tracking areas, which stay silent while
             // another app is frontmost, so the webview can never hit-test the icons
             // itself. Forward the pointer the global monitor can still see.
-            if let Some(point) = notch::cursor_to_window_local(&rect, &cursor) {
-                let _ = window.eval(format!(
-                    "window.dispatchEvent(new CustomEvent('mahoquot:notch-cursor',{{detail:{{x:{},y:{}}}}}));",
-                    point.x, point.y
-                ));
-            } else {
-                let _ = window.eval(
-                    "window.dispatchEvent(new CustomEvent('mahoquot:notch-cursor',{detail:null}));",
-                );
+            let next_point = notch::cursor_to_window_local(&rect, &cursor);
+            let next_coord =
+                next_point.map(|point| (point.x.round() as i32, point.y.round() as i32));
+            let mut previous = last_cursor.lock().unwrap_or_else(|e| e.into_inner());
+            if *previous != next_coord {
+                *previous = next_coord;
+                drop(previous);
+                if let Some(point) = next_point {
+                    let _ = window.eval(format!(
+                        "window.dispatchEvent(new CustomEvent('mahoquot:notch-cursor',{{detail:{{x:{},y:{}}}}}));",
+                        point.x, point.y
+                    ));
+                } else {
+                    let _ = window.eval(
+                        "window.dispatchEvent(new CustomEvent('mahoquot:notch-cursor',{detail:null}));",
+                    );
+                }
             }
         }
     }
     match tray::brink_hover_intent(was_open, was_pending, inside) {
         tray::HoverIntent::Expand => {
             collapse_pending.store(false, Ordering::Relaxed);
+            *last_cursor.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(state) = app.try_state::<NotchHoverState>() {
+                state.clear_scroll_throttle();
+            }
             generation.fetch_add(1, Ordering::Relaxed);
             expanded.store(true, Ordering::Relaxed);
             resize_notch(app, notch::EXPANDED.width, notch::EXPANDED.height);
@@ -1780,25 +2257,28 @@ fn sync_notch_hover(
             );
         }
         tray::HoverIntent::ScheduleCollapse => {
-            collapse_pending.store(false, Ordering::Relaxed);
+            collapse_pending.store(true, Ordering::Relaxed);
             let scheduled_generation = generation.fetch_add(1, Ordering::Relaxed) + 1;
             expanded.store(false, Ordering::Relaxed);
+            let state = app.state::<NotchHoverState>();
+            state.clear_scroll_throttle();
+            let expanded = state.expanded.clone();
+            let collapse_pending = state.collapse_pending.clone();
+            let generation = state.generation.clone();
             let _ = window.eval(
                 "window.dispatchEvent(new CustomEvent('mahoquot:notch-hover',{detail:false}));",
             );
             tracing::debug!("notch hover open=false immediate=true");
             let app = app.clone();
-            let state = app.state::<NotchHoverState>();
-            let expanded = state.expanded.clone();
-            let generation = state.generation.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(400));
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
                 let current = generation.load(Ordering::Relaxed);
                 if tray::should_apply_delayed_collapse(
                     scheduled_generation,
                     current,
                     expanded.load(Ordering::Relaxed),
                 ) {
+                    collapse_pending.store(false, Ordering::Relaxed);
                     resize_notch(&app, notch::COMPACT.width, notch::COMPACT.height);
                 }
             });
@@ -1818,11 +2298,16 @@ fn sync_notch_hover(
 #[cfg(target_os = "macos")]
 fn forward_notch_scroll(
     app: &AppHandle,
-    expanded: &std::sync::atomic::AtomicBool,
+    expanded: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     scroll_seq: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    scroll_throttle: &std::sync::Arc<std::sync::Mutex<(u64, f64, bool)>>,
     event: *mut objc::runtime::Object,
 ) {
-    use objc::{msg_send, sel, sel_impl};
+    use objc::{
+        msg_send,
+        runtime::{BOOL, NO},
+        sel, sel_impl,
+    };
     use std::sync::atomic::Ordering;
 
     if !expanded.load(Ordering::Relaxed) || event.is_null() {
@@ -1841,43 +2326,146 @@ fn forward_notch_scroll(
     if !notch::cursor_within(&rect, &cursor) {
         return;
     }
-    let (delta, precise): (f64, bool) = unsafe {
+    let (delta, precise_raw): (f64, BOOL) = unsafe {
         (
             msg_send![event, deltaY],
             msg_send![event, hasPreciseScrollingDeltas],
         )
     };
-    let pixels = crate::notch::normalise_notch_scroll_delta(delta, precise);
+    let pixels = crate::notch::normalise_notch_scroll_delta(delta, precise_raw != NO);
     if pixels == 0.0 {
+        return;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64);
+    let (dispatch_pixels, spawn_trailing_flush) = {
+        let mut throttle = scroll_throttle.lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed_ms = now_ms.saturating_sub(throttle.0);
+        if elapsed_ms > 150 {
+            throttle.1 = 0.0;
+        }
+        throttle.1 += pixels;
+        if elapsed_ms < 16 {
+            let should_spawn = !throttle.2;
+            if should_spawn {
+                throttle.2 = true;
+            }
+            (0.0, should_spawn)
+        } else {
+            throttle.0 = now_ms;
+            let total = throttle.1;
+            throttle.1 = 0.0;
+            (total, false)
+        }
+    };
+    if spawn_trailing_flush {
+        let flush_app = app.clone();
+        let flush_expanded = expanded.clone();
+        let flush_seq = scroll_seq.clone();
+        let flush_throttle = scroll_throttle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            let trailing_pixels = {
+                let mut throttle = flush_throttle.lock().unwrap_or_else(|e| e.into_inner());
+                throttle.2 = false;
+                if !flush_expanded.load(Ordering::Relaxed) {
+                    throttle.1 = 0.0;
+                    return;
+                }
+                let total = throttle.1;
+                throttle.1 = 0.0;
+                if total == 0.0 {
+                    return;
+                }
+                throttle.0 = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |duration| duration.as_millis() as u64);
+                total
+            };
+            let Some(window) = flush_app.get_webview_window(NOTCH_WINDOW_LABEL) else {
+                return;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                return;
+            }
+            let seq = flush_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('mahoquot:notch-scroll',{{detail:{{deltaY:{trailing_pixels:.2},seq:{seq}}}}}));"
+            ));
+        });
+        return;
+    }
+    if dispatch_pixels == 0.0 {
         return;
     }
     let seq = scroll_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = window.eval(format!(
-        "window.dispatchEvent(new CustomEvent('mahoquot:notch-scroll',{{detail:{{deltaY:{pixels:.2},seq:{seq}}}}}));"
+        "window.dispatchEvent(new CustomEvent('mahoquot:notch-scroll',{{detail:{{deltaY:{dispatch_pixels:.2},seq:{seq}}}}}));"
     ));
 }
 
+#[cfg(target_os = "macos")]
+static DISPLAY_BOUNDS_CACHE: std::sync::Mutex<Option<Vec<notch::Rect>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn invalidate_display_bounds_cache() {
+    *DISPLAY_BOUNDS_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// Logical bounds of every connected display in AppKit screen space (origin
-/// bottom-left). Tauri reports physical coordinates with a top-left origin;
-/// positions only flip vertically, so each monitor's y range survives a
-/// straight scale division untouched.
+/// bottom-left). Tauri reports physical coordinates derived from top-left
+/// logical display origins, so each monitor's Y coordinate is flipped relative
+/// to the primary monitor's logical height and cached until screen parameters
+/// change.
 #[cfg(target_os = "macos")]
 fn display_logical_bounds(app: &AppHandle) -> Vec<notch::Rect> {
+    if let Some(cached) = DISPLAY_BOUNDS_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return cached;
+    }
     let monitors = app.available_monitors().unwrap_or_default();
-    monitors
+    let primary_h = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|primary| f64::from(primary.size().height) / primary.scale_factor())
+        .or_else(|| {
+            monitors
+                .first()
+                .map(|first| f64::from(first.size().height) / first.scale_factor())
+        });
+    let bounds: Vec<notch::Rect> = monitors
         .iter()
         .map(|monitor| {
             let scale = monitor.scale_factor();
             let position = monitor.position();
             let size = monitor.size();
+            let x = f64::from(position.x) / scale;
+            let top_y = f64::from(position.y) / scale;
+            let width = f64::from(size.width) / scale;
+            let height = f64::from(size.height) / scale;
+            let y = primary_h.map_or(top_y, |primary_h| primary_h - top_y - height);
             notch::Rect {
-                x: f64::from(position.x) / scale,
-                y: f64::from(position.y) / scale,
-                width: f64::from(size.width) / scale,
-                height: f64::from(size.height) / scale,
+                x,
+                y,
+                width,
+                height,
             }
         })
-        .collect()
+        .collect();
+    if !bounds.is_empty() {
+        *DISPLAY_BOUNDS_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bounds.clone());
+    }
+    bounds
 }
 
 fn toggle_notch_window<R: Runtime>(app: &AppHandle<R>) {
@@ -1901,6 +2489,34 @@ fn toggle_notch_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+const INTERNAL_NOTCH_RESIZE_TOLERANCE_PX: f64 = 2.0;
+const INTERNAL_NOTCH_RESIZE_WINDOW: Duration = Duration::from_millis(500);
+
+static EXPECTED_NOTCH_SIZE: std::sync::Mutex<Option<(f64, f64, Instant)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn note_internal_notch_resize(logical_width: f64, logical_height: f64) {
+    *EXPECTED_NOTCH_SIZE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((logical_width, logical_height, Instant::now()));
+}
+
+fn should_suppress_notch_resized_event(logical_width: f64, logical_height: f64) -> bool {
+    let mut guard = EXPECTED_NOTCH_SIZE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((expected_w, expected_h, recorded_at)) = *guard else {
+        return false;
+    };
+    if recorded_at.elapsed() > INTERNAL_NOTCH_RESIZE_WINDOW {
+        *guard = None;
+        return false;
+    }
+    (logical_width - expected_w).abs() <= INTERNAL_NOTCH_RESIZE_TOLERANCE_PX
+        && (logical_height - expected_h).abs() <= INTERNAL_NOTCH_RESIZE_TOLERANCE_PX
+}
+
 fn resize_notch<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) {
     let Some(window) = app.get_webview_window(NOTCH_WINDOW_LABEL) else {
         return;
@@ -1913,6 +2529,7 @@ fn resize_notch<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) {
         }
     }
     let target = notch::Size { width, height };
+    note_internal_notch_resize(width, height);
     // Hover expand/collapse must be atomic: a position call sized for the
     // target followed by a resize composited the small strip at the expanded
     // anchor for a frame (the black-line flash). The relative setFrame slides
@@ -1931,6 +2548,8 @@ fn expand_notch(app: tauri::AppHandle, state: tauri::State<'_, NotchHoverState>)
     state
         .expanded
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    state.clear_scroll_throttle();
     state
         .generation
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1945,6 +2564,8 @@ fn collapse_notch(app: tauri::AppHandle, state: tauri::State<'_, NotchHoverState
     state
         .expanded
         .store(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    state.clear_scroll_throttle();
     state
         .generation
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2174,6 +2795,7 @@ fn initialize_native_ui(app: &mut App) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+#[derive(Clone)]
 struct Config {
     base_url: String,
     api_key: String,
@@ -2184,9 +2806,9 @@ struct Config {
 type DesktopSecretStore = secrets::SecretStore<secrets::PlainFileBackend>;
 type DesktopCliConfig = std::sync::Mutex<cli_config::CliConfigManager>;
 
-fn cli_config_manager<'a>(
-    state: &'a tauri::State<'a, DesktopCliConfig>,
-) -> Result<std::sync::MutexGuard<'a, cli_config::CliConfigManager>, cli_config::CliConfigError> {
+fn cli_config_manager(
+    state: &DesktopCliConfig,
+) -> Result<std::sync::MutexGuard<'_, cli_config::CliConfigManager>, cli_config::CliConfigError> {
     state.lock().map_err(|_| cli_config::CliConfigError {
         kind: cli_config::CliConfigErrorKind::State,
         message: "CLI configuration manager lock is poisoned".to_string(),
@@ -2194,34 +2816,70 @@ fn cli_config_manager<'a>(
 }
 
 #[tauri::command]
-fn list_cli_agents(
-    state: tauri::State<'_, DesktopCliConfig>,
+async fn list_cli_agents(
+    app: tauri::AppHandle,
 ) -> Result<Vec<cli_config::CliAgentStatus>, cli_config::CliConfigError> {
-    cli_config_manager(&state)?.inspect_all()
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopCliConfig>();
+        let result = cli_config_manager(&state)?.inspect_all();
+        result
+    })
+    .await
+    .map_err(|error| cli_config::CliConfigError {
+        kind: cli_config::CliConfigErrorKind::State,
+        message: error.to_string(),
+    })?
 }
 
 #[tauri::command]
-fn preview_cli_agent(
-    state: tauri::State<'_, DesktopCliConfig>,
+async fn preview_cli_agent(
+    app: tauri::AppHandle,
     request: cli_config::ConfigureCliAgentRequest,
 ) -> Result<cli_config::CliConfigPreview, cli_config::CliConfigError> {
-    cli_config_manager(&state)?.preview(request)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopCliConfig>();
+        let result = cli_config_manager(&state)?.preview(request);
+        result
+    })
+    .await
+    .map_err(|error| cli_config::CliConfigError {
+        kind: cli_config::CliConfigErrorKind::State,
+        message: error.to_string(),
+    })?
 }
 
 #[tauri::command]
-fn configure_cli_agent(
-    state: tauri::State<'_, DesktopCliConfig>,
+async fn configure_cli_agent(
+    app: tauri::AppHandle,
     request: cli_config::ConfigureCliAgentRequest,
 ) -> Result<cli_config::CliAgentActionResult, cli_config::CliConfigError> {
-    cli_config_manager(&state)?.configure(request)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopCliConfig>();
+        let result = cli_config_manager(&state)?.configure(request);
+        result
+    })
+    .await
+    .map_err(|error| cli_config::CliConfigError {
+        kind: cli_config::CliConfigErrorKind::State,
+        message: error.to_string(),
+    })?
 }
 
 #[tauri::command]
-fn restore_cli_agent(
-    state: tauri::State<'_, DesktopCliConfig>,
+async fn restore_cli_agent(
+    app: tauri::AppHandle,
     agent_id: cli_config::CliAgentId,
 ) -> Result<cli_config::CliAgentActionResult, cli_config::CliConfigError> {
-    cli_config_manager(&state)?.restore(agent_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopCliConfig>();
+        let result = cli_config_manager(&state)?.restore(agent_id);
+        result
+    })
+    .await
+    .map_err(|error| cli_config::CliConfigError {
+        kind: cli_config::CliConfigErrorKind::State,
+        message: error.to_string(),
+    })?
 }
 
 fn secret_ref(
@@ -2283,16 +2941,22 @@ struct MigrateLegacySecretRequest {
     endpoint: String,
     profile: String,
     kind: secrets::SecretKind,
+    #[serde(alias = "legacyValue")]
     legacy_value: Option<String>,
 }
 
 #[tauri::command]
-fn read_secret(
-    store: tauri::State<'_, DesktopSecretStore>,
-    config: tauri::State<'_, Config>,
+async fn read_secret(
+    app: tauri::AppHandle,
     request: SecretRequest,
 ) -> Result<Option<String>, secrets::SecretStoreError> {
-    read_secret_inner(&store, &config, request)
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<DesktopSecretStore>();
+        let config = app.state::<Config>();
+        read_secret_inner(&store, &config, request)
+    })
+    .await
+    .map_err(|error| secrets::SecretStoreError::Backend(error.to_string()))?
 }
 
 fn read_secret_inner(
@@ -2332,43 +2996,58 @@ fn read_secret_inner(
 }
 
 #[tauri::command]
-fn write_secret(
-    store: tauri::State<'_, DesktopSecretStore>,
-    config: tauri::State<'_, Config>,
+async fn write_secret(
+    app: tauri::AppHandle,
     request: WriteSecretRequest,
 ) -> Result<(), secrets::SecretStoreError> {
-    store.write(
-        &secret_ref(
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<DesktopSecretStore>();
+        let config = app.state::<Config>();
+        store.write(
+            &secret_ref(
+                &request.endpoint,
+                &request.profile,
+                request.kind,
+                &config.base_url,
+            ),
+            &request.value,
+        )
+    })
+    .await
+    .map_err(|error| secrets::SecretStoreError::Backend(error.to_string()))?
+}
+
+#[tauri::command]
+async fn delete_secret(
+    app: tauri::AppHandle,
+    request: SecretRequest,
+) -> Result<(), secrets::SecretStoreError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<DesktopSecretStore>();
+        let config = app.state::<Config>();
+        store.delete(&secret_ref(
             &request.endpoint,
             &request.profile,
             request.kind,
             &config.base_url,
-        ),
-        &request.value,
-    )
+        ))
+    })
+    .await
+    .map_err(|error| secrets::SecretStoreError::Backend(error.to_string()))?
 }
 
 #[tauri::command]
-fn delete_secret(
-    store: tauri::State<'_, DesktopSecretStore>,
-    config: tauri::State<'_, Config>,
-    request: SecretRequest,
-) -> Result<(), secrets::SecretStoreError> {
-    store.delete(&secret_ref(
-        &request.endpoint,
-        &request.profile,
-        request.kind,
-        &config.base_url,
-    ))
-}
-
-#[tauri::command]
-fn migrate_legacy_secret(
-    store: tauri::State<'_, DesktopSecretStore>,
-    config: tauri::State<'_, Config>,
+async fn migrate_legacy_secret(
+    app: tauri::AppHandle,
     request: MigrateLegacySecretRequest,
 ) -> Result<secrets::MigrationOutcome, secrets::SecretStoreError> {
-    migrate_legacy_secret_inner(&store, &config, request)
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<DesktopSecretStore>();
+        let config = app.state::<Config>();
+        migrate_legacy_secret_inner(&store, &config, request)
+    })
+    .await
+    .map_err(|error| secrets::SecretStoreError::Backend(error.to_string()))?
 }
 
 fn migrate_legacy_secret_inner(
@@ -2433,7 +3112,13 @@ fn open_console(app: tauri::AppHandle) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(rename = "open_external_url")]
+async fn open_external_url_cmd(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_external_url(url))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 fn open_external_url(url: String) -> Result<(), String> {
     open_external_url_with(url, |url| open::that(url))
 }
@@ -2463,7 +3148,7 @@ async fn post_admin(cfg: &Config, path: &str) -> Result<serde_json::Value, Strin
     };
     let resp = cfg
         .client
-        .post(format!("{}{path}", cfg.base_url))
+        .post(format!("{}{path}", cfg.base_url.trim_end_matches('/')))
         .bearer_auth(auth_key)
         .header("x-management-key", auth_key)
         .timeout(std::time::Duration::from_secs(240))
@@ -2483,12 +3168,26 @@ async fn post_admin(cfg: &Config, path: &str) -> Result<serde_json::Value, Strin
     }
 }
 
+fn validate_account_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.chars().any(|c| {
+            matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_control()
+        })
+    {
+        return Err(format!("invalid account id: {id}"));
+    }
+    Ok(())
+}
+
 /// Spend one reset credit to clear an account's 5h window from the app.
 #[tauri::command]
 async fn reset_account(
     state: tauri::State<'_, Config>,
     id: String,
 ) -> Result<serde_json::Value, String> {
+    validate_account_id(&id)?;
     post_admin(&state, &format!("/admin/accounts/{id}/reset")).await
 }
 
@@ -2497,6 +3196,7 @@ async fn warm_account(
     state: tauri::State<'_, Config>,
     id: String,
 ) -> Result<serde_json::Value, String> {
+    validate_account_id(&id)?;
     post_admin(&state, &format!("/admin/accounts/{id}/warmup")).await
 }
 
@@ -2666,7 +3366,7 @@ fn main() {
     if gateway_target_policy(&base_url) != GatewayTargetPolicy::ManageLocal
         || !management_key.is_empty()
     {
-        let _ = spawn_gateway(&gateway, &base_url);
+        let _ = spawn_gateway(&gateway, &base_url, false);
     }
     // The gateway binds the OAuth callback ports on its own loopback, so the app
     // forwards them whenever it did not spawn the gateway itself. A URL cannot
@@ -2711,10 +3411,13 @@ fn main() {
         .manage(tunnel::TunnelManager::new(
             tunnel::default_cloudflared_path().expect("cannot initialize tunnel home"),
         ))
-        .manage(codex_launcher::CodexLauncher::new(
-            codex_launcher::default_codex_binary(),
-            codex_launcher::default_instance_root().expect("cannot initialize Codex home"),
-        ))
+        .manage(
+            codex_launcher::CodexLauncher::new(
+                codex_launcher::default_codex_binary(),
+                codex_launcher::default_instance_root().expect("cannot initialize Codex home"),
+            )
+            .with_global_exit_cleanup(),
+        )
         .manage(secrets::SecretStore::new(
             secrets::PlainFileBackend::new().expect("cannot initialize secret store home"),
         ))
@@ -2728,13 +3431,21 @@ fn main() {
             #[cfg(target_os = "macos")]
             last_hit_test_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(target_os = "macos")]
+            last_cursor: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(target_os = "macos")]
             scroll_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(target_os = "macos")]
+            scroll_throttle: std::sync::Arc::new(std::sync::Mutex::new((0, 0.0, false))),
         })
         .manage(Config {
             base_url,
             api_key,
             management_key,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
         })
         .append_invoke_initialization_script(init_script)
         .invoke_handler(tauri::generate_handler![
@@ -2742,7 +3453,7 @@ fn main() {
             load_stats,
             gateway_url,
             open_console,
-            open_external_url,
+            open_external_url_cmd,
             quit_app,
             gateway_status,
             gateway_failure,
@@ -2782,7 +3493,21 @@ fn main() {
         .setup(initialize_native_ui)
         .on_window_event(|window, event| {
             if window.label() == NOTCH_WINDOW_LABEL {
-                if let tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } = event {
+                let should_reposition = match event {
+                    tauri::WindowEvent::Resized(physical_size) => {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        if scale > 0.0 && scale.is_finite() {
+                            let logical_w = f64::from(physical_size.width) / scale;
+                            let logical_h = f64::from(physical_size.height) / scale;
+                            !should_suppress_notch_resized_event(logical_w, logical_h)
+                        } else {
+                            true
+                        }
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => true,
+                    _ => false,
+                };
+                if should_reposition {
                     let app = window.app_handle();
                     if let Some(notch_webview) = app.get_webview_window(NOTCH_WINDOW_LABEL) {
                         let _ = position_notch_window(app, &notch_webview);

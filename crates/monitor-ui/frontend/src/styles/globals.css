@@ -4723,7 +4723,7 @@ h2 {
   transform: translate(100px, -50%);
   transition: transform 0.38s cubic-bezier(0.32, 0.9, 0.35, 1), height 0.38s
     cubic-bezier(0.32, 0.9, 0.35, 1), opacity 0.18s ease;
-  will-change: transform, height;
+  will-change: transform;
 }
 
 .notch-island-shadow,
@@ -5643,6 +5643,10 @@ h2 {
 
 .notch-empty-spin {
   animation: notch-empty-spin 1.4s linear infinite;
+}
+
+.notch-shell:not(.expanded) .notch-empty-spin {
+  animation-play-state: paused;
 }
 
 /* Full-bleed bands: every account block is a row of the same card, separated

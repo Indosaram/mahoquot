@@ -204,6 +204,22 @@ fn event_json(event: &crate::request_history::HistoryEventRow) -> Value {
     })
 }
 
+async fn run_history_blocking<T, F>(f: F) -> ResponseResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, HistoryError> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(Box::new(history_error(error))),
+        Err(error) => Err(boxed_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "history_task_failed",
+            error,
+        )),
+    }
+}
+
 async fn stats(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -212,10 +228,12 @@ async fn stats(
         Ok(query) => query,
         Err(response) => return *response,
     };
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    match state.history.store().and_then(|store| store.query(&query)) {
+    match run_history_blocking(move || {
+        state.history.flush()?;
+        state.history.store()?.query(&query)
+    })
+    .await
+    {
         Ok(result) => Json(json!({
             "totals": totals_json(&result.totals),
             "groups": result.groups.into_iter().map(|group| json!({
@@ -229,7 +247,7 @@ async fn stats(
             })).collect::<Vec<_>>()
         }))
         .into_response(),
-        Err(error) => history_error(error),
+        Err(response) => *response,
     }
 }
 
@@ -241,12 +259,14 @@ async fn count(
         Ok(query) => query,
         Err(response) => return *response,
     };
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    match state.history.store().and_then(|store| store.count(&query)) {
+    match run_history_blocking(move || {
+        state.history.flush()?;
+        state.history.store()?.count(&query)
+    })
+    .await
+    {
         Ok(count) => Json(json!({ "count": count })).into_response(),
-        Err(error) => history_error(error),
+        Err(response) => *response,
     }
 }
 
@@ -281,24 +301,25 @@ async fn events(
             )
         }
     };
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    match state
-        .history
-        .store()
-        .and_then(|store| store.page(&query, cursor, limit))
+    match run_history_blocking(move || {
+        state.history.flush()?;
+        let store = state.history.store()?;
+        let page = store.page(&query, cursor, limit)?;
+        let mut totals_query = query;
+        totals_query.time_bucket = None;
+        totals_query.group_by.clear();
+        let result = store.query(&totals_query)?;
+        Ok((page, result))
+    })
+    .await
     {
-        Ok(page) => match state.history.store().and_then(|store| store.query(&query)) {
-            Ok(result) => Json(json!({
-                "events": page.events.iter().map(event_json).collect::<Vec<_>>(),
-                "next-cursor": page.next_cursor,
-                "totals": totals_json(&result.totals)
-            }))
-            .into_response(),
-            Err(error) => history_error(error),
-        },
-        Err(error) => history_error(error),
+        Ok((page, result)) => Json(json!({
+            "events": page.events.iter().map(event_json).collect::<Vec<_>>(),
+            "next-cursor": page.next_cursor,
+            "totals": totals_json(&result.totals)
+        }))
+        .into_response(),
+        Err(response) => *response,
     }
 }
 
@@ -321,33 +342,24 @@ async fn clear(
         Ok(query) => query,
         Err(response) => return *response,
     };
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    let mut telemetry_query = query.clone();
-    telemetry_query.time_bucket = Some(TimeBucket::Minute);
-    telemetry_query.group_by = vec![GroupDimension::Provider, GroupDimension::Account];
-    let dashboard_groups = match state
-        .history
-        .store()
-        .and_then(|store| store.query(&telemetry_query))
+    match run_history_blocking(move || {
+        state.history.flush()?;
+        let store = state.history.store()?;
+        let (deleted, dashboard_groups) = store.clear_with_telemetry_groups(&query)?;
+        let dashboard_buckets = state.telemetry.remove_telemetry_groups(&dashboard_groups);
+        let _ = state.telemetry.flush();
+        Ok((deleted, dashboard_buckets))
+    })
+    .await
     {
-        Ok(result) => result.groups,
-        Err(error) => return history_error(error),
-    };
-    match state.history.store().and_then(|store| store.clear(&query)) {
-        Ok(deleted) => {
-            let dashboard_buckets = state.telemetry.remove_history_groups(&dashboard_groups);
-            let _ = state.telemetry.flush();
-            Json(json!({
-                "deleted": deleted,
-                "dashboard-history-removed": true,
-                "dashboard-buckets-removed": dashboard_buckets,
-                "proxy-file-logs-removed": false
-            }))
-            .into_response()
-        }
-        Err(error) => history_error(error),
+        Ok((deleted, dashboard_buckets)) => Json(json!({
+            "deleted": deleted,
+            "dashboard-history-removed": true,
+            "dashboard-buckets-removed": dashboard_buckets,
+            "proxy-file-logs-removed": false
+        }))
+        .into_response(),
+        Err(response) => *response,
     }
 }
 
@@ -369,13 +381,11 @@ async fn clear_compat(
 }
 
 async fn detail(State(state): State<Arc<AppState>>, Path(event_id): Path<String>) -> Response {
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    match state
-        .history
-        .store()
-        .and_then(|store| store.detail(&event_id))
+    match run_history_blocking(move || {
+        state.history.flush()?;
+        state.history.store()?.detail(&event_id)
+    })
+    .await
     {
         Ok(Some(event)) => Json(json!({ "event": event_json(&event) })).into_response(),
         Ok(None) => error_response(
@@ -383,7 +393,7 @@ async fn detail(State(state): State<Arc<AppState>>, Path(event_id): Path<String>
             "history_event_not_found",
             "request history event not found",
         ),
-        Err(error) => history_error(error),
+        Err(response) => *response,
     }
 }
 
@@ -433,12 +443,14 @@ async fn export(
             "format must be json or csv",
         );
     }
-    if let Err(error) = state.history.flush() {
-        return history_error(error);
-    }
-    let events = match state.history.store().and_then(|store| store.export(&query)) {
+    let events = match run_history_blocking(move || {
+        state.history.flush()?;
+        state.history.store()?.export(&query)
+    })
+    .await
+    {
         Ok(events) => events,
-        Err(error) => return history_error(error),
+        Err(response) => return *response,
     };
     if format == "json" {
         return Json(json!({
@@ -494,12 +506,12 @@ fn price_json(price: &ModelPrice) -> Value {
 }
 
 async fn prices(State(state): State<Arc<AppState>>) -> Response {
-    match state.history.store().and_then(|store| store.model_prices()) {
+    match run_history_blocking(move || state.history.store()?.model_prices()).await {
         Ok(prices) => Json(json!({
             "prices": prices.iter().map(price_json).collect::<Vec<_>>()
         }))
         .into_response(),
-        Err(error) => history_error(error),
+        Err(response) => *response,
     }
 }
 
@@ -530,13 +542,14 @@ async fn put_price(
             .and_then(Value::as_i64)
             .unwrap_or(0),
     };
-    match state
-        .history
-        .store()
-        .and_then(|store| store.set_model_price(&price))
+    match run_history_blocking(move || {
+        state.history.store()?.set_model_price(&price)?;
+        Ok(price)
+    })
+    .await
     {
-        Ok(()) => (StatusCode::OK, Json(price_json(&price))).into_response(),
-        Err(error) => history_error(error),
+        Ok(price) => (StatusCode::OK, Json(price_json(&price))).into_response(),
+        Err(response) => *response,
     }
 }
 
@@ -545,11 +558,17 @@ async fn delete_price(
     Path(model): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    match state.history.store().and_then(|store| {
-        store.delete_model_price(&model, params.get("version").map(String::as_str))
-    }) {
+    let version = params.get("version").cloned();
+    match run_history_blocking(move || {
+        state
+            .history
+            .store()?
+            .delete_model_price(&model, version.as_deref())
+    })
+    .await
+    {
         Ok(deleted) => Json(json!({ "deleted": deleted })).into_response(),
-        Err(error) => history_error(error),
+        Err(response) => *response,
     }
 }
 

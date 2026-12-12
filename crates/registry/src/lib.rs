@@ -1135,6 +1135,15 @@ impl RegistrySnapshot {
     }
 
     pub fn provider_supports_model(&self, provider_id: &ProviderId, model: &str) -> bool {
+        if let Ok(model_id) = ModelId::new(model) {
+            if self
+                .models
+                .get(&model_id)
+                .is_some_and(|desc| desc.binding_for(provider_id).is_some())
+            {
+                return true;
+            }
+        }
         let unstripped_kiro = model.strip_prefix("kiro/").unwrap_or(model);
         let mut has_prefix_support = false;
         for desc in self.models.values() {
@@ -1792,17 +1801,19 @@ pub fn embedded_catalog_bytes() -> &'static [u8] {
 }
 
 pub fn embedded_registry_snapshot() -> Result<RegistrySnapshot, RegistryError> {
-    let snapshot = RegistrySnapshot::from_json(embedded_catalog())?;
-    snapshot.validate()?;
-    Ok(snapshot)
+    Ok(embedded_snapshot().clone())
 }
 
 static EMBEDDED_SNAPSHOT: std::sync::OnceLock<RegistrySnapshot> = std::sync::OnceLock::new();
 
 pub fn embedded_snapshot() -> &'static RegistrySnapshot {
     EMBEDDED_SNAPSHOT.get_or_init(|| {
-        embedded_registry_snapshot()
-            .expect("embedded catalog must be valid JSON matching RegistrySnapshot schema")
+        let snapshot = RegistrySnapshot::from_json(embedded_catalog())
+            .expect("embedded catalog must be valid JSON matching RegistrySnapshot schema");
+        snapshot
+            .validate()
+            .expect("embedded catalog must satisfy RegistrySnapshot validation");
+        snapshot
     })
 }
 

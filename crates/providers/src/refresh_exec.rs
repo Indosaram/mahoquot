@@ -203,6 +203,21 @@ pub async fn execute_refresh(
 /// `CLINE_REFRESH_URL`. Hoists `data` to the top level, maps
 /// camelCase, then derives `expires_in` from `expiresAt` so the shared
 /// `Tokens` shape and `apply_refresh_to_file` stamping keep working.
+const MAX_REFRESH_RESPONSE_BYTES: usize = 1024 * 1024;
+
+async fn read_bounded_text(mut resp: reqwest::Response) -> Result<String, RefreshError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > MAX_REFRESH_RESPONSE_BYTES {
+            return Err(RefreshError::Parse(format!(
+                "refresh response exceeded {MAX_REFRESH_RESPONSE_BYTES} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 pub async fn execute_cline_refresh(
     client: &reqwest::Client,
     refresh_token: &str,
@@ -227,7 +242,7 @@ pub async fn execute_cline_refresh_to(
     );
     let resp = request.send().await?;
     let status = resp.status();
-    let body = resp.text().await?;
+    let body = read_bounded_text(resp).await?;
     if !status.is_success() {
         return Err(RefreshError::Status {
             code: status.as_u16(),
@@ -289,7 +304,7 @@ pub async fn execute_refresh_spec(
     let resp = request.send().await?;
 
     let status = resp.status();
-    let body = resp.text().await?;
+    let body = read_bounded_text(resp).await?;
 
     if !status.is_success() {
         return Err(RefreshError::Status {

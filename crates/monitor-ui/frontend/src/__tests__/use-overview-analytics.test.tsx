@@ -411,7 +411,7 @@ describe("useOverviewAnalytics", () => {
     );
 
     // Provider fetch is initiated and waiting on lateProviderRankingPromise
-    expect(historyStatsMock).toHaveBeenCalledTimes(1);
+    expect(historyStatsMock).toHaveBeenCalledTimes(3);
 
     // Switch dimension to model before provider resolves
     currentDimension = "model";
@@ -572,7 +572,7 @@ describe("useOverviewAnalytics", () => {
     );
 
     // Initial round
-    expect(historyStatsMock).toHaveBeenCalledTimes(1);
+    expect(historyStatsMock).toHaveBeenCalledTimes(3);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });

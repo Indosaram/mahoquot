@@ -17,6 +17,7 @@ import {
   type MouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  memo,
   useEffect,
   useRef,
   useState,
@@ -330,7 +331,7 @@ const AccountOverflowMenu = ({
   );
 };
 
-export const AccountCard = ({
+export const AccountCard = memo(function AccountCard({
   warmup,
   account,
   credits,
@@ -353,7 +354,7 @@ export const AccountCard = ({
   onDropCredential,
   onSetDragging,
   onContextMenu,
-}: AccountCardProps) => {
+}: AccountCardProps) {
   // Only work targeting this account disables this card; a mutation on a
   // sibling card, or a settings save, leaves it interactive.
   const isPending = blocks(pending, "account", account.id);
@@ -362,6 +363,8 @@ export const AccountCard = ({
   const reorderLocked = isClaudeSubscriptionAccount(account);
   const rows = quotaRows(account, clineQuotaDisplay);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(refreshTimerRef.current), []);
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null);
   // Inline spend confirmation. A window.confirm cannot gate this action:
   // macOS WKWebView implements no confirm panel, so it answers false without
@@ -381,7 +384,8 @@ export const AccountCard = ({
       await onRefresh(account);
     } finally {
       // Keep spinning briefly so the user clearly sees the feedback
-      setTimeout(() => setRefreshing(false), 400);
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = window.setTimeout(() => setRefreshing(false), 400);
     }
   };
 
@@ -832,4 +836,4 @@ export const AccountCard = ({
       ) : null}
     </Card>
   );
-};
+});

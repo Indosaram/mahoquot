@@ -89,15 +89,17 @@ fn secret_account(kind: SecretKind, endpoint: &str, profile: &str) -> String {
 /// its own gateway. The file is created 0600 and stays inside the sandbox.
 pub struct SecretStore {
     path: Mutex<PathBuf>,
-    cache: Mutex<BTreeMap<String, String>>,
+    cache: Mutex<Result<BTreeMap<String, String>, String>>,
 }
 
 impl SecretStore {
     fn new(path: PathBuf) -> Self {
-        let loaded = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
-            .unwrap_or_default();
+        let loaded = match fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<BTreeMap<String, String>>(&raw)
+                .map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error.to_string()),
+        };
         Self {
             path: Mutex::new(path),
             cache: Mutex::new(loaded),
@@ -105,20 +107,26 @@ impl SecretStore {
     }
 
     fn read(&self, account: &str) -> Result<Option<String>, SecretStoreError> {
-        let cache = self
+        let guard = self
             .cache
             .lock()
             .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
+        let cache = guard
+            .as_ref()
+            .map_err(|error| SecretStoreError::Backend(error.clone()))?;
         Ok(cache.get(account).cloned())
     }
 
     fn write(&self, account: &str, value: &str) -> Result<(), SecretStoreError> {
-        let mut cache = self
+        let mut guard = self
             .cache
             .lock()
             .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
+        let cache = guard
+            .as_mut()
+            .map_err(|error| SecretStoreError::Backend(error.clone()))?;
         let previous = cache.insert(account.to_string(), value.to_string());
-        if let Err(error) = self.persist(&cache) {
+        if let Err(error) = self.persist(cache) {
             match previous {
                 Some(value) => cache.insert(account.to_string(), value),
                 None => cache.remove(account),
@@ -129,12 +137,15 @@ impl SecretStore {
     }
 
     fn delete(&self, account: &str) -> Result<(), SecretStoreError> {
-        let mut cache = self
+        let mut guard = self
             .cache
             .lock()
             .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
+        let cache = guard
+            .as_mut()
+            .map_err(|error| SecretStoreError::Backend(error.clone()))?;
         let previous = cache.remove(account);
-        if let Err(error) = self.persist(&cache) {
+        if let Err(error) = self.persist(cache) {
             if let Some(value) = previous {
                 cache.insert(account.to_string(), value);
             }
@@ -144,50 +155,49 @@ impl SecretStore {
     }
 
     fn persist(&self, cache: &BTreeMap<String, String>) -> Result<(), SecretStoreError> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
         let path = self
             .path
             .lock()
             .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
         let payload = serde_json::to_vec(cache)
             .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
-        let temporary = path.with_extension("json.tmp");
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
         }
-        fs::write(&temporary, payload)
-            .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
-        restrict_to_owner(&temporary)?;
-        fs::rename(&temporary, &*path).map_err(|error| SecretStoreError::Backend(error.to_string()))
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_file_name(format!(".secrets-{}-{seq}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = (|| -> std::io::Result<()> {
+            let mut file = options.open(&temporary)?;
+            file.write_all(&payload)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, &*path)
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temporary);
+            return Err(SecretStoreError::Backend(error.to_string()));
+        }
+        Ok(())
     }
 }
 
-#[cfg(unix)]
-fn restrict_to_owner(path: &std::path::Path) -> Result<(), SecretStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| SecretStoreError::Backend(error.to_string()))
-}
-
-#[cfg(not(unix))]
-fn restrict_to_owner(_path: &std::path::Path) -> Result<(), SecretStoreError> {
-    Ok(())
-}
-
-fn store_for<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<SecretStore, SecretStoreError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| SecretStoreError::Backend(error.to_string()))?;
-    Ok(SecretStore::new(dir.join(SECRETS_FILE)))
-}
-
 #[tauri::command]
-fn read_secret<R: Runtime>(
-    app: tauri::AppHandle<R>,
+fn read_secret(
+    store: tauri::State<'_, SecretStore>,
     request: SecretRequest,
 ) -> Result<Option<String>, SecretStoreError> {
-    let store = store_for(&app)?;
     store.read(&secret_account(
         request.kind,
         &request.endpoint,
@@ -196,11 +206,10 @@ fn read_secret<R: Runtime>(
 }
 
 #[tauri::command]
-fn write_secret<R: Runtime>(
-    app: tauri::AppHandle<R>,
+fn write_secret(
+    store: tauri::State<'_, SecretStore>,
     request: WriteSecretRequest,
 ) -> Result<(), SecretStoreError> {
-    let store = store_for(&app)?;
     store.write(
         &secret_account(request.kind, &request.endpoint, &request.profile),
         &request.value,
@@ -208,11 +217,10 @@ fn write_secret<R: Runtime>(
 }
 
 #[tauri::command]
-fn delete_secret<R: Runtime>(
-    app: tauri::AppHandle<R>,
+fn delete_secret(
+    store: tauri::State<'_, SecretStore>,
     request: SecretRequest,
 ) -> Result<(), SecretStoreError> {
-    let store = store_for(&app)?;
     store.delete(&secret_account(
         request.kind,
         &request.endpoint,
@@ -221,11 +229,10 @@ fn delete_secret<R: Runtime>(
 }
 
 #[tauri::command]
-fn migrate_legacy_secret<R: Runtime>(
-    app: tauri::AppHandle<R>,
+fn migrate_legacy_secret(
+    store: tauri::State<'_, SecretStore>,
     request: MigrateLegacySecretRequest,
 ) -> Result<MigrationOutcome, SecretStoreError> {
-    let store = store_for(&app)?;
     let account = secret_account(request.kind, &request.endpoint, &request.profile);
     if let Some(stored) = store.read(&account)? {
         return Ok(MigrationOutcome {
@@ -282,22 +289,41 @@ fn gateway_failure() -> Option<serde_json::Value> {
 }
 
 #[tauri::command]
-fn save_gateway_connection<R: Runtime>(app: tauri::AppHandle<R>, base_url: String) {
-    let dir = match app.path().app_data_dir() {
-        Ok(dir) => dir,
-        Err(_) => return,
-    };
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(
+fn save_gateway_connection<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    base_url: String,
+) -> Result<(), String> {
+    let trimmed = base_url.trim();
+    if !trimmed.is_empty() {
+        let parsed =
+            tauri::Url::parse(trimmed).map_err(|error| format!("invalid gateway URL: {error}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("Gateway URL must use http:// or https://".to_string());
+        }
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    fs::write(
         dir.join("connection.json"),
-        serde_json::json!({ "base_url": base_url }).to_string(),
-    );
+        serde_json::json!({ "base_url": trimmed }).to_string(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn open_external_url<R: Runtime>(app: tauri::AppHandle<R>, url: String) {
+fn open_external_url<R: Runtime>(app: tauri::AppHandle<R>, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let _ = app.opener().open_url(url, None::<&str>);
+    let parsed =
+        tauri::Url::parse(&url).map_err(|error| format!("invalid external URL: {error}"))?;
+    if parsed.scheme() != "https" {
+        return Err("only https external URLs are allowed".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -474,6 +500,8 @@ pub fn run() {
             write_widget_snapshot,
         ])
         .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            app.manage(SecretStore::new(dir.join(SECRETS_FILE)));
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
             }

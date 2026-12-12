@@ -14,7 +14,7 @@ import {
 } from "@/lib/notch";
 import { quotaTone } from "@/lib/quota-tone";
 import { LoaderCircle, Lock, Plug, PowerOff, TerminalSquare } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CLINE_QUOTA_DISPLAY_DEFAULT } from "../lib/storage";
 import { providerLabel } from "./ProviderGlyph";
 
@@ -223,6 +223,7 @@ export function NotchSurface({
   clineQuotaDisplay = CLINE_QUOTA_DISPLAY_DEFAULT,
 }: NotchSurfaceProps) {
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null);
+  const activeTooltipRef = useRef<string | null>(null);
   const [pageStart, setPageStart] = useState(0);
   // Wheel travel accumulates across events, so it must not trigger renders.
   const wheelState = useRef<NotchWheelState>({ pageStart: 0, carried: 0 });
@@ -241,24 +242,36 @@ export function NotchSurface({
 
   const closeNotchTooltip = () => {
     if (hoverCloseTimer.current) window.clearTimeout(hoverCloseTimer.current);
+    hoverCloseTimer.current = undefined;
+    activeTooltipRef.current = null;
     setActiveTooltip(null);
   };
 
   const openNotchTooltip = useCallback((provider: string) => {
     if (hoverCloseTimer.current) window.clearTimeout(hoverCloseTimer.current);
     hoverCloseTimer.current = undefined;
+    activeTooltipRef.current = provider;
     setActiveTooltip(provider);
   }, []);
 
   const scheduleNotchTooltipClose = useCallback(() => {
-    if (focusedProvider.current) return;
+    if (focusedProvider.current || activeTooltipRef.current === null) return;
     if (hoverCloseTimer.current) window.clearTimeout(hoverCloseTimer.current);
     // Brief grace lets the pointer cross the gap between icon and tooltip.
-    hoverCloseTimer.current = window.setTimeout(() => setActiveTooltip(null), 150);
+    hoverCloseTimer.current = window.setTimeout(() => {
+      hoverCloseTimer.current = undefined;
+      activeTooltipRef.current = null;
+      setActiveTooltip(null);
+    }, 150);
   }, []);
 
   useEffect(() => {
-    if (!notchExpanded) setActiveTooltip(null);
+    if (!notchExpanded) {
+      if (hoverCloseTimer.current) window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = undefined;
+      activeTooltipRef.current = null;
+      setActiveTooltip(null);
+    }
   }, [notchExpanded]);
 
   // The dock always reopens at the first provider: a half-scrolled column
@@ -290,26 +303,29 @@ export function NotchSurface({
     else scheduleNotchTooltipClose();
   }, [nativeCursor, notchExpanded, openNotchTooltip, scheduleNotchTooltipClose]);
 
-  const notchGroups =
-    loadState === "online" && accounts.length
-      ? groupNotchProviders(
-          accounts.map((account) => ({
-            provider: account.provider,
-            label: account.label || account.email || account.id,
-            id: account.id,
-            health: account.health,
-            cooldownSeconds: account.cooldownRemainingSecs,
-            errorStatus: account.lastError?.status ?? null,
-            bankedResets: account.resetCreditsAvailable,
-            rows: quotaRows(account, clineQuotaDisplay).map((row) => ({
-              name: row.name,
-              usedPercent: row.usedPercent,
-              resetSeconds: row.resetSeconds,
+  const notchGroups = useMemo(
+    () =>
+      loadState === "online" && accounts.length
+        ? groupNotchProviders(
+            accounts.map((account) => ({
+              provider: account.provider,
+              label: account.label || account.email || account.id,
+              id: account.id,
+              health: account.health,
+              cooldownSeconds: account.cooldownRemainingSecs,
+              errorStatus: account.lastError?.status ?? null,
+              bankedResets: account.resetCreditsAvailable,
+              rows: quotaRows(account, clineQuotaDisplay).map((row) => ({
+                name: row.name,
+                usedPercent: row.usedPercent,
+                resetSeconds: row.resetSeconds,
+              })),
             })),
-          })),
-          providerOrder,
-        )
-      : [];
+            providerOrder,
+          )
+        : [],
+    [accounts, clineQuotaDisplay, loadState, providerOrder],
+  );
   // The island shows a fixed-size window onto the provider list: six dials is
   // the most the silhouette holds, and the column slides one provider per
   // wheel notch so the last providers stay reachable. Clamping on read (rather

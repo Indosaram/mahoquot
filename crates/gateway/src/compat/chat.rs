@@ -14,10 +14,10 @@ use super::events::{CodexEvent, Usage};
 /// Incremental chat-completions decoder.
 ///
 /// Tool calls arrive as indexed deltas whose `id`/`name` appear on the first
-/// fragment only, so the decoder remembers the per-index identity and reports
-/// it with the first arguments delta. `ToolCallBegin` is therefore emitted at
-/// the first fragment that carries either an id or a name, which keeps a
-/// provider that splits identity across frames working.
+/// fragment(s) only, so the decoder remembers the per-index identity and waits
+/// to emit `ToolCallBegin` until both `id` and `name` are present (or the first
+/// arguments delta or stream completion flushes it), preserving both fields
+/// when a provider splits identity across frames.
 #[derive(Default)]
 pub struct ChatDecoder {
     started: bool,
@@ -127,9 +127,29 @@ impl ChatDecoder {
                 response_id: String::new(),
             });
         }
+        self.flush_pending_tools(out);
         out.push(CodexEvent::Completed {
             usage: self.usage.clone(),
         });
+    }
+
+    fn flush_pending_tools(&mut self, out: &mut Vec<CodexEvent>) {
+        for slot in &self.tools {
+            if (slot.id.is_empty() && slot.name.is_empty()) || self.announced.contains(&slot.index)
+            {
+                continue;
+            }
+            self.announced.push(slot.index);
+            out.push(CodexEvent::ToolCallBegin {
+                output_index: slot.index,
+                call_id: if slot.id.is_empty() {
+                    format!("call_{}", slot.index)
+                } else {
+                    slot.id.clone()
+                },
+                name: slot.name.clone(),
+            });
+        }
     }
 
     fn message(&mut self, message: &Value, out: &mut Vec<CodexEvent>) {
@@ -196,7 +216,8 @@ impl ChatDecoder {
             if slot.id.is_empty() && slot.name.is_empty() && arguments.is_empty() {
                 continue;
             }
-            if !self.announced.contains(&index) {
+            let ready = (!slot.id.is_empty() && !slot.name.is_empty()) || !arguments.is_empty();
+            if ready && !self.announced.contains(&index) {
                 self.announced.push(index);
                 out.push(CodexEvent::ToolCallBegin {
                     output_index: index,
@@ -253,7 +274,7 @@ pub(crate) fn chat_usage(usage: &Value) -> Usage {
     let total_tokens = usage
         .get("total_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or(prompt_tokens + completion_tokens);
+        .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
     let cached_tokens = usage
         .pointer("/prompt_tokens_details/cached_tokens")
         .or_else(|| usage.get("cache_read_input_tokens"))

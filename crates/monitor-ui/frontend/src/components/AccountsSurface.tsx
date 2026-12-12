@@ -436,10 +436,16 @@ export interface CreditSpendProps {
 export const accountMenuItems = (account: NormalizedAccount): ContextMenuItem[] => {
   const identifier = account.runtimeId ?? account.credentialName;
   const items: ContextMenuItem[] = [
-    { label: "Copy account name", run: () => navigator.clipboard.writeText(account.label) },
+    {
+      label: "Copy account name",
+      run: () => void navigator.clipboard.writeText(account.label).catch(() => {}),
+    },
   ];
   if (identifier) {
-    items.push({ label: "Copy account ID", run: () => navigator.clipboard.writeText(identifier) });
+    items.push({
+      label: "Copy account ID",
+      run: () => void navigator.clipboard.writeText(identifier).catch(() => {}),
+    });
   }
   return items;
 };
@@ -561,10 +567,13 @@ export const AccountsSurface = ({
     if (account.health === "healthy") stats.healthy += 1;
     providerTabStats.set(account.provider, stats);
   }
+  const providersKey = providers.join("\0");
   // Runs before paint so a shrunk roster never flashes the stale offset. The
   // roster signature comes from the DOM rather than props: a poll round that
   // republishes the same providers must not yank a strip the user scrolled.
   useLayoutEffect(() => {
+    void providersKey;
+    void selectedProvider;
     const strip = stripRef.current;
     if (!strip) return;
     const checked = strip.querySelector<HTMLInputElement>('input[name="provider"]:checked');
@@ -588,7 +597,7 @@ export const AccountsSurface = ({
     if (cardBox.left < stripBox.left) strip.scrollLeft = settled - (stripBox.left - cardBox.left);
     else if (cardBox.right > stripBox.right)
       strip.scrollLeft = settled + (cardBox.right - stripBox.right);
-  });
+  }, [providersKey, selectedProvider]);
   return (
     <Stack className="content accounts">
       <div className="provider-tabs" role="radiogroup" aria-label="Providers" ref={stripRef}>

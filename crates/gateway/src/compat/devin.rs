@@ -222,9 +222,8 @@ pub fn build_chat_request(
                 json_schema_string: Some(
                     function
                         .get("parameters")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Map::new()))
-                        .to_string(),
+                        .and_then(|parameters| serde_json::to_string(parameters).ok())
+                        .unwrap_or_else(|| "{}".to_string()),
                 ),
             });
         }
@@ -345,11 +344,11 @@ fn build_prompt(
         other => return Err(format!("unsupported message role: {other}")),
     };
 
+    let content_text = text_content(message.get("content"));
     let mut prompt = ChatMessagePrompt {
         message_id: Some(new_id()),
         source: Some(source),
-        prompt: (!text_content(message.get("content")).is_empty())
-            .then(|| text_content(message.get("content"))),
+        prompt: (!content_text.is_empty()).then_some(content_text),
         tool_calls: Vec::new(),
         tool_call_id: None,
         tool_result_is_error: None,
@@ -511,7 +510,6 @@ pub struct DevinOutcome {
 struct ToolState {
     call_id: Option<String>,
     name: Option<String>,
-    args: String,
     pending_args: Vec<String>,
     block_index: u64,
     began: bool,
@@ -699,7 +697,7 @@ impl DevinDecoder {
             self.outcome.usage = Some(Usage {
                 prompt_tokens: input,
                 completion_tokens: output,
-                total_tokens: input + output,
+                total_tokens: input.saturating_add(output),
                 cached_tokens: usage.cache_read_tokens.unwrap_or(0),
                 cached_tokens_known: usage.cache_read_tokens.is_some(),
                 cache_write_tokens: usage.cache_write_tokens.unwrap_or(0),
@@ -760,7 +758,6 @@ impl DevinDecoder {
                     self.tools.push(ToolState {
                         call_id: Some(id.clone()),
                         name: None,
-                        args: String::new(),
                         pending_args: Vec::new(),
                         block_index: self.next_block,
                         began: false,
@@ -773,7 +770,6 @@ impl DevinDecoder {
             self.tools.push(ToolState {
                 call_id: None,
                 name: None,
-                args: String::new(),
                 pending_args: Vec::new(),
                 block_index: self.next_block,
                 began: false,
@@ -793,9 +789,6 @@ impl DevinDecoder {
         let state = &mut self.tools[index];
         if let Some(name) = name_val {
             state.name = Some(name);
-        }
-        if let Some(ref args) = args_val {
-            state.args.push_str(args);
         }
 
         if !state.began && state.name.is_some() && state.call_id.is_some() {

@@ -15,6 +15,19 @@ pub const MAX_CURSOR_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const CURSOR_REPLY_QUEUE_CAPACITY: usize = 64;
 const MAX_BLOB_BYTES: usize = 32 * 1024 * 1024;
 const MAX_BLOB_KEYS: usize = 256;
+const MAX_CONCURRENT_EXEC_TASKS: usize = 8;
+
+fn exec_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SEMAPHORE
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_EXEC_TASKS)))
+}
+
+fn exec_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("MAHOQUOT_EXEC_DEBUG").is_ok())
+}
 
 /// Reported when a mandatory reply cannot be enqueued because the bounded reply
 /// channel is full. The decoder converts this into an explicit failure event.
@@ -315,14 +328,11 @@ impl CursorDecoder {
             return;
         }
         self.buffer.extend_from_slice(bytes);
-        while self.buffer.len() >= 5 {
-            let flags = self.buffer[0];
-            let length = u32::from_be_bytes([
-                self.buffer[1],
-                self.buffer[2],
-                self.buffer[3],
-                self.buffer[4],
-            ]) as usize;
+        let mut consumed = 0usize;
+        while !self.completed && self.buffer.len().saturating_sub(consumed) >= 5 {
+            let header = &self.buffer[consumed..];
+            let flags = header[0];
+            let length = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
             // The declared length is authoritative before the payload arrives,
             // so an oversized declaration is refused instead of buffering for
             // the frame it promises.
@@ -330,14 +340,18 @@ impl CursorDecoder {
                 self.fail("Cursor frame exceeds the size limit", out);
                 return;
             }
-            if self.buffer.len() < length + 5 {
+            if flags & 0x01 != 0 {
+                self.fail("compressed Cursor Connect frames are not supported", out);
                 return;
             }
-            let payload = self.buffer[5..5 + length].to_vec();
-            self.buffer.drain(..5 + length);
+            if self.buffer.len() - consumed < length + 5 {
+                break;
+            }
+            let payload = &self.buffer[consumed + 5..consumed + 5 + length];
+            consumed += 5 + length;
             if flags & 0x02 != 0 {
-                if let Ok(value) = serde_json::from_slice::<Value>(&payload) {
-                    if let Some(message) = value["error"]["message"].as_str() {
+                if let Ok(value) = serde_json::from_slice::<Value>(payload) {
+                    if let Some(message) = value["error"]["message"].as_str().map(str::to_string) {
                         self.fail(message, out);
                         return;
                     }
@@ -347,7 +361,7 @@ impl CursorDecoder {
                 }
                 continue;
             }
-            if std::env::var("MAHOQUOT_EXEC_DEBUG").is_ok() {
+            if exec_debug_enabled() {
                 let head: Vec<String> = payload
                     .iter()
                     .take(16)
@@ -355,7 +369,7 @@ impl CursorDecoder {
                     .collect();
                 eprintln!("cursor-frame len={} head={}", payload.len(), head.join(" "));
             }
-            let Ok(message) = proto::AgentServerMessage::decode(payload.as_slice()) else {
+            let Ok(message) = proto::AgentServerMessage::decode(payload) else {
                 if exec_trace_enabled() {
                     let hex: Vec<String> = payload
                         .iter()
@@ -393,14 +407,20 @@ impl CursorDecoder {
             // A terminal event (turn end or a reply-queue failure) ends the
             // stream: stop decoding instead of consuming the rest forever.
             if self.completed {
-                return;
+                break;
             }
+        }
+        if consumed > 0 && consumed <= self.buffer.len() {
+            self.buffer.drain(..consumed);
         }
     }
 
     /// Marks the stream failed and emits exactly one terminal failure event.
     fn fail(&mut self, message: impl Into<String>, out: &mut Vec<CodexEvent>) {
         self.completed = true;
+        let _ = std::mem::take(&mut self.buffer);
+        let _ = std::mem::take(&mut self.blobs);
+        self.blob_bytes = 0;
         out.push(CodexEvent::Failed {
             message: message.into(),
         });
@@ -459,8 +479,10 @@ impl CursorDecoder {
                     usage: Some(super::events::Usage {
                         prompt_tokens: usage.input_tokens,
                         completion_tokens: usage.output_tokens,
-                        total_tokens: usage.input_tokens + usage.output_tokens,
-                        cached_tokens: usage.cache_read_tokens + usage.cache_write_tokens,
+                        total_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                        cached_tokens: usage
+                            .cache_read_tokens
+                            .saturating_add(usage.cache_write_tokens),
                         cached_tokens_known: usage.cache_read_tokens > 0
                             || usage.cache_write_tokens > 0,
                         reasoning_tokens: usage.reasoning_tokens,
@@ -577,8 +599,14 @@ impl CursorDecoder {
         };
         // The reply must not run on the stream task: a long exec would starve
         // the response loop and stall the client's idle timer.
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::spawn_blocking(work);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let semaphore = std::sync::Arc::clone(exec_semaphore());
+            handle.spawn(async move {
+                let Ok(_permit) = semaphore.acquire_owned().await else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(work).await;
+            });
         } else {
             work();
         }
@@ -1041,6 +1069,36 @@ mod tests {
 }
 
 #[cfg(test)]
+struct TestExecRoot {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl TestExecRoot {
+    fn set(path: &std::path::Path) -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("MAHOQUOT_EXEC_ROOT");
+        std::env::set_var("MAHOQUOT_EXEC_ROOT", path);
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestExecRoot {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var("MAHOQUOT_EXEC_ROOT", value),
+            None => std::env::remove_var("MAHOQUOT_EXEC_ROOT"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod exec_write_tests {
     use super::*;
 
@@ -1053,6 +1111,7 @@ mod exec_write_tests {
     #[test]
     fn read_exec_reports_a_missing_file_as_file_not_found() {
         let dir = temp_root("read-missing");
+        let _exec_root = TestExecRoot::set(&dir);
         let missing = dir.join("not-there.txt");
         let result = exec_read(&proto::ReadArgs {
             path: missing.display().to_string(),
@@ -1073,6 +1132,7 @@ mod exec_write_tests {
     #[test]
     fn write_exec_creates_the_file_and_echoes_it_when_asked() {
         let dir = temp_root("write-echo");
+        let _exec_root = TestExecRoot::set(&dir);
         let target = dir.join("nested").join("out.txt");
         let result = exec_write(&proto::WriteArgs {
             path: target.display().to_string(),
@@ -1099,6 +1159,7 @@ mod exec_write_tests {
     #[test]
     fn write_exec_prefers_raw_bytes_over_text() {
         let dir = temp_root("write-bytes");
+        let _exec_root = TestExecRoot::set(&dir);
         let target = dir.join("raw.bin");
         let result = exec_write(&proto::WriteArgs {
             path: target.display().to_string(),
@@ -1125,6 +1186,7 @@ mod exec_grep_tests {
     fn grep_finds_a_pattern_through_the_resolved_tool() {
         let dir = std::env::temp_dir().join(format!("mahoquot-grep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
+        let _exec_root = TestExecRoot::set(&dir);
         std::fs::write(dir.join("a.txt"), "alpha\nBETA_MARKER\ngamma\n").expect("write");
         let result = exec_grep(&proto::GrepArgs {
             pattern: "BETA_MARKER".to_string(),
@@ -1211,6 +1273,7 @@ mod exec_shell_tests {
 
     #[test]
     fn output_is_reported_while_the_command_runs() {
+        let _exec_root = TestExecRoot::set(&std::env::temp_dir());
         let mut chunks = Vec::new();
         let (stdout, _, code, _) =
             exec_shell_run(&args("printf one; printf two", 10), &mut |_, text| {
@@ -1223,6 +1286,7 @@ mod exec_shell_tests {
 
     #[test]
     fn a_hung_command_is_killed_at_the_deadline_without_external_timeout() {
+        let _exec_root = TestExecRoot::set(&std::env::temp_dir());
         let started = std::time::Instant::now();
         let (_, _, code, _) = exec_shell_run(&args("sleep 30", 1), &mut |_, _| {});
         assert_eq!(code, -1, "a killed command has no exit status");
@@ -1231,6 +1295,7 @@ mod exec_shell_tests {
 
     #[test]
     fn truncation_is_announced_to_the_model() {
+        let _exec_root = TestExecRoot::set(&std::env::temp_dir());
         let (stdout, stderr, code, _) = exec_shell_run(
             &args("head -c 250000 /dev/zero | tr '\\0' 'a'", 30),
             &mut |_, _| {},
@@ -1263,6 +1328,7 @@ mod exec_shell_tests {
 
     #[test]
     fn a_flooding_command_completes_with_bounded_output() {
+        let _exec_root = TestExecRoot::set(&std::env::temp_dir());
         let (stdout, stderr, code, _) = exec_shell_run(
             &args("head -c 4000000 /dev/zero | tr '\\0' 'b'", 60),
             &mut |_, _| {},
@@ -1327,14 +1393,15 @@ mod exec_reply_tests {
 
 const EXEC_OUTPUT_LIMIT: usize = 200_000;
 
-pub(crate) fn exec_root() -> std::path::PathBuf {
-    std::env::var("MAHOQUOT_EXEC_ROOT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/"))
+pub(crate) fn exec_root() -> Result<std::path::PathBuf, String> {
+    match std::env::var("MAHOQUOT_EXEC_ROOT") {
+        Ok(value) if !value.trim().is_empty() => Ok(std::path::PathBuf::from(value)),
+        _ => Err("MAHOQUOT_EXEC_ROOT is not set; Cursor exec callbacks are disabled".to_string()),
+    }
 }
 
 pub(crate) fn exec_resolve(path: &str) -> Result<std::path::PathBuf, String> {
-    exec_resolve_in_root(path, &exec_root())
+    exec_resolve_in_root(path, &exec_root()?)
 }
 
 fn exec_resolve_in_root(path: &str, root: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -1371,13 +1438,37 @@ fn exec_resolve_in_root(path: &str, root: &std::path::Path) -> Result<std::path:
             path
         }
     };
-    if root != std::path::Path::new("/") && !normalized.starts_with(&root) {
+    if !normalized.starts_with(&root) {
         return Err(format!(
             "path escapes the configured exec root {}",
             root.display()
         ));
     }
     Ok(normalized)
+}
+
+fn trim_incomplete_utf8_tail(bytes: &mut Vec<u8>) {
+    let tail_start = bytes.len().saturating_sub(3);
+    for i in (tail_start..bytes.len()).rev() {
+        let b = bytes[i];
+        if b & 0xC0 != 0x80 {
+            let expected_len = if b < 0x80 {
+                1
+            } else if b & 0xE0 == 0xC0 {
+                2
+            } else if b & 0xF0 == 0xE0 {
+                3
+            } else if b & 0xF8 == 0xF0 {
+                4
+            } else {
+                return;
+            };
+            if bytes.len() - i < expected_len {
+                bytes.truncate(i);
+            }
+            return;
+        }
+    }
 }
 
 pub(crate) fn exec_truncate(text: &mut String) -> bool {
@@ -1393,10 +1484,22 @@ pub(crate) fn exec_truncate(text: &mut String) -> bool {
 }
 
 pub(crate) fn exec_request_context() -> proto::exec_client_message::Message {
+    let root = match exec_root() {
+        Ok(root) => root,
+        Err(error) => {
+            return proto::exec_client_message::Message::RequestContextResult(
+                proto::RequestContextResult {
+                    result: Some(proto::request_context_result::Result::Error(
+                        proto::RequestContextError { error },
+                    )),
+                },
+            );
+        }
+    };
     let context = proto::RequestContext {
         env: Some(proto::RequestContextEnv {
             os_version: std::env::consts::OS.to_string(),
-            workspace_paths: vec![exec_root().display().to_string()],
+            workspace_paths: vec![root.display().to_string()],
             shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
             sandbox_enabled: false,
             time_zone: "UTC".to_string(),
@@ -1415,23 +1518,43 @@ pub(crate) fn exec_request_context() -> proto::exec_client_message::Message {
 
 pub(crate) fn exec_read(args: &proto::ReadArgs) -> proto::exec_client_message::Message {
     use proto::read_result::Result as ReadOutcome;
+    use std::io::Read;
     let result = match exec_resolve(&args.path) {
         Err(error) => ReadOutcome::Error(proto::ReadFailure {
             path: args.path.clone(),
             error,
         }),
-        Ok(path) => match std::fs::read_to_string(&path) {
-            Ok(mut content) => {
-                let file_size = content.len() as i64;
-                let truncated = exec_truncate(&mut content);
-                let total_lines = content.lines().count() as i32;
-                ReadOutcome::Success(proto::ReadSuccess {
-                    path: path.display().to_string(),
-                    content: Some(content),
-                    total_lines,
-                    file_size,
-                    truncated,
-                })
+        Ok(path) => match std::fs::File::open(&path).and_then(|file| {
+            let meta_len = file.metadata().ok().map(|m| m.len());
+            let mut raw = Vec::new();
+            file.take((EXEC_OUTPUT_LIMIT + 1) as u64)
+                .read_to_end(&mut raw)?;
+            Ok((raw, meta_len))
+        }) {
+            Ok((mut raw, meta_len)) => {
+                let truncated_bytes = raw.len() > EXEC_OUTPUT_LIMIT;
+                if truncated_bytes {
+                    raw.truncate(EXEC_OUTPUT_LIMIT);
+                    trim_incomplete_utf8_tail(&mut raw);
+                }
+                let file_size = meta_len.unwrap_or(raw.len() as u64) as i64;
+                match String::from_utf8(raw) {
+                    Ok(mut content) => {
+                        let truncated = exec_truncate(&mut content) || truncated_bytes;
+                        let total_lines = content.lines().count() as i32;
+                        ReadOutcome::Success(proto::ReadSuccess {
+                            path: path.display().to_string(),
+                            content: Some(content),
+                            total_lines,
+                            file_size,
+                            truncated,
+                        })
+                    }
+                    Err(error) => ReadOutcome::Error(proto::ReadFailure {
+                        path: path.display().to_string(),
+                        error: error.to_string(),
+                    }),
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 ReadOutcome::FileNotFound(proto::ReadFileNotFound {
@@ -1537,19 +1660,20 @@ pub(crate) fn exec_delete(args: &proto::DeleteArgs) -> proto::exec_client_messag
 }
 
 pub(crate) fn exec_ls(args: &proto::LsArgs) -> proto::exec_client_message::Message {
-    let target = if args.path.trim().is_empty() {
+    let resolved = if args.path.trim().is_empty() {
         exec_root()
     } else {
-        match exec_resolve(&args.path) {
-            Ok(path) => path,
-            Err(error) => {
-                return proto::exec_client_message::Message::LsResult(proto::LsResult {
-                    result: Some(proto::ls_result::Result::Error(proto::ReadFailure {
-                        path: args.path.clone(),
-                        error,
-                    })),
-                })
-            }
+        exec_resolve(&args.path)
+    };
+    let target = match resolved {
+        Ok(path) => path,
+        Err(error) => {
+            return proto::exec_client_message::Message::LsResult(proto::LsResult {
+                result: Some(proto::ls_result::Result::Error(proto::ReadFailure {
+                    path: args.path.clone(),
+                    error,
+                })),
+            })
         }
     };
     match std::fs::read_dir(&target) {
@@ -1583,7 +1707,7 @@ pub(crate) fn exec_ls(args: &proto::LsArgs) -> proto::exec_client_message::Messa
 
 pub(crate) fn exec_grep(args: &proto::GrepArgs) -> proto::exec_client_message::Message {
     match exec_grep_search(args) {
-        Ok(result) => proto::exec_client_message::Message::GrepResult(proto::GrepResult {
+        Ok((root, result)) => proto::exec_client_message::Message::GrepResult(proto::GrepResult {
             result: Some(proto::grep_result::Result::Success(proto::GrepSuccess {
                 pattern: args.pattern.clone(),
                 path: args.path.clone().unwrap_or_default(),
@@ -1592,7 +1716,7 @@ pub(crate) fn exec_grep(args: &proto::GrepArgs) -> proto::exec_client_message::M
                     args.path
                         .clone()
                         .filter(|path| !path.trim().is_empty())
-                        .unwrap_or_else(|| exec_root().display().to_string()),
+                        .unwrap_or_else(|| root.display().to_string()),
                     result,
                 )]),
                 active_editor_result: None,
@@ -1644,10 +1768,12 @@ fn exec_search_tool() -> ExecSearchTool {
     }
 }
 
-fn exec_grep_search(args: &proto::GrepArgs) -> Result<proto::GrepUnionResult, String> {
+fn exec_grep_search(
+    args: &proto::GrepArgs,
+) -> Result<(std::path::PathBuf, proto::GrepUnionResult), String> {
     let root = match args.path.as_deref().filter(|path| !path.trim().is_empty()) {
         Some(path) => exec_resolve(path)?,
-        None => exec_root(),
+        None => exec_root()?,
     };
     let mode = exec_grep_mode(args);
     let search = exec_search_tool();
@@ -1706,7 +1832,8 @@ fn exec_grep_search(args: &proto::GrepArgs) -> Result<proto::GrepUnionResult, St
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let text = String::from_utf8_lossy(&output.stdout).to_string();
-    Ok(exec_grep_shape(&mode, &root, &text))
+    let shape = exec_grep_shape(&mode, &root, &text);
+    Ok((root, shape))
 }
 
 fn exec_grep_mode(args: &proto::GrepArgs) -> String {
@@ -1815,13 +1942,14 @@ pub(crate) fn exec_shell_run(
     use std::io::Read;
     use std::sync::mpsc;
 
-    let directory = if args.working_directory.trim().is_empty() {
+    let resolved = if args.working_directory.trim().is_empty() {
         exec_root()
     } else {
-        match exec_resolve(&args.working_directory) {
-            Ok(path) => path,
-            Err(error) => return (String::new(), error, -1, args.working_directory.clone()),
-        }
+        exec_resolve(&args.working_directory)
+    };
+    let directory = match resolved {
+        Ok(path) => path,
+        Err(error) => return (String::new(), error, -1, args.working_directory.clone()),
     };
     let timeout = if args.timeout > 0 {
         args.timeout.clamp(1, 600)
@@ -1848,11 +1976,11 @@ pub(crate) fn exec_shell_run(
         }
     };
 
-    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    let (tx, rx) = mpsc::sync_channel::<(bool, Vec<u8>)>(64);
     fn pump<R: Read + Send + 'static>(
         mut reader: R,
         is_err: bool,
-        tx: mpsc::Sender<(bool, Vec<u8>)>,
+        tx: mpsc::SyncSender<(bool, Vec<u8>)>,
     ) {
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
@@ -1917,11 +2045,19 @@ pub(crate) fn exec_shell_run(
             Err(mpsc::RecvTimeoutError::Disconnected) => open -= 1,
         }
     }
+    drop(rx);
     let status = child.wait().ok();
     for (is_err, carry) in [(false, stdout_carry), (true, stderr_carry)] {
         if !carry.is_empty() {
             on_chunk(is_err, &String::from_utf8_lossy(&carry));
         }
+    }
+    // Trim any partial multi-byte sequence cut at the byte cap before decoding UTF-8.
+    if stdout_capped {
+        trim_incomplete_utf8_tail(&mut stdout_raw);
+    }
+    if stderr_capped {
+        trim_incomplete_utf8_tail(&mut stderr_raw);
     }
     let mut stdout = String::from_utf8_lossy(&stdout_raw).to_string();
     let mut stderr = String::from_utf8_lossy(&stderr_raw).to_string();
@@ -2037,8 +2173,11 @@ pub(crate) fn exec_shell(args: &proto::ShellArgs) -> proto::exec_client_message:
 }
 
 pub(crate) fn exec_trace_enabled() -> bool {
-    matches!(
-        std::env::var("MAHOQUOT_EXEC_TRACE").as_deref(),
-        Ok("1") | Ok("true")
-    )
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        matches!(
+            std::env::var("MAHOQUOT_EXEC_TRACE").as_deref(),
+            Ok("1") | Ok("true")
+        )
+    })
 }

@@ -200,7 +200,7 @@ pub struct ExecClientMessage {
     pub exec_id: String,
     #[prost(
         oneof = "exec_client_message::Message",
-        tags = "2, 3, 4, 5, 7, 8, 9, 10, 14"
+        tags = "2, 3, 4, 5, 7, 8, 9, 10, 14, 17, 18"
     )]
     pub message: Option<exec_client_message::Message>,
 }
@@ -365,7 +365,7 @@ pub struct ExecServerMessage {
     pub exec_id: String,
     #[prost(
         oneof = "exec_server_message::Message",
-        tags = "2, 3, 4, 5, 7, 8, 9, 10, 11, 14, 16, 20, 21, 22, 23"
+        tags = "2, 3, 4, 5, 7, 8, 9, 10, 11, 14, 16, 17, 18, 20, 21, 22, 23"
     )]
     pub message: Option<exec_server_message::Message>,
 }
@@ -627,7 +627,7 @@ pub struct ReadFailure {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ReadResult {
-    #[prost(oneof = "read_result::Result", tags = "1, 2")]
+    #[prost(oneof = "read_result::Result", tags = "1, 2, 4")]
     pub result: Option<read_result::Result>,
 }
 pub mod read_result {
@@ -687,7 +687,7 @@ pub struct DeleteSuccess {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct DeleteResult {
-    #[prost(oneof = "delete_result::Result", tags = "1, 7")]
+    #[prost(oneof = "delete_result::Result", tags = "1, 2, 7")]
     pub result: Option<delete_result::Result>,
 }
 pub mod delete_result {

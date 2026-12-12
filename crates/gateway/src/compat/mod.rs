@@ -144,12 +144,12 @@ fn preview(bytes: &[u8]) -> String {
         .to_string()
 }
 
-pub async fn open_stream(
-    resp: reqwest::Response,
+fn validate_stream_head(
+    first: Option<reqwest::Result<Bytes>>,
+    stream: UpstreamStream,
     protocol: Protocol,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let mut stream: UpstreamStream = Box::pin(resp.bytes_stream());
-    match stream.next().await {
+    match first {
         Some(Ok(first))
             if matches!(
                 protocol,
@@ -165,6 +165,80 @@ pub async fn open_stream(
         Some(Err(err)) => Err(err.to_string()),
         None => Err("upstream body is not an event stream: empty response".to_string()),
     }
+}
+
+pub async fn open_stream(
+    resp: reqwest::Response,
+    protocol: Protocol,
+) -> Result<(Bytes, UpstreamStream), String> {
+    let mut stream: UpstreamStream = Box::pin(resp.bytes_stream());
+    let first = stream.next().await;
+    validate_stream_head(first, stream, protocol)
+}
+
+async fn open_stream_until(
+    resp: reqwest::Response,
+    protocol: Protocol,
+    until: tokio::time::Instant,
+) -> Result<(Bytes, UpstreamStream), String> {
+    let mut stream: UpstreamStream = Box::pin(resp.bytes_stream());
+    let first = tokio::time::timeout_at(until, stream.next())
+        .await
+        .map_err(|_| "upstream stream timed out waiting for initial chunk".to_string())?;
+    validate_stream_head(first, stream, protocol)
+}
+
+/// Incremental SSE blank-line frame cursor over a growing raw byte buffer.
+/// Handles `\n\n`, `\r\n\r\n`, `\r\n\n`, and `\n\r\n` without rewriting prior bytes.
+#[derive(Default)]
+struct SseFrameCursor {
+    cursor: usize,
+    scan: usize,
+}
+
+impl SseFrameCursor {
+    fn next<'a>(&mut self, buf: &'a [u8]) -> Option<&'a [u8]> {
+        let start = self.cursor;
+        let mut i = self.scan.max(start);
+        while i < buf.len() {
+            if buf[i] == b'\n' {
+                if i + 1 < buf.len() && buf[i + 1] == b'\n' {
+                    self.cursor = i + 2;
+                    self.scan = i + 2;
+                    return Some(&buf[start..i]);
+                }
+                if i + 2 < buf.len() && buf[i + 1] == b'\r' && buf[i + 2] == b'\n' {
+                    self.cursor = i + 3;
+                    self.scan = i + 3;
+                    return Some(&buf[start..i]);
+                }
+            } else if buf[i] == b'\r' && i + 1 < buf.len() && buf[i + 1] == b'\n' {
+                if i + 2 < buf.len() && buf[i + 2] == b'\n' {
+                    self.cursor = i + 3;
+                    self.scan = i + 3;
+                    return Some(&buf[start..i]);
+                }
+                if i + 3 < buf.len() && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+                    self.cursor = i + 4;
+                    self.scan = i + 4;
+                    return Some(&buf[start..i]);
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        self.scan = buf.len().saturating_sub(3).max(start);
+        None
+    }
+}
+
+fn extract_sse_data(frame: &str) -> String {
+    frame
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim_start)
+        .collect()
 }
 
 /// Upper bound on the Anthropic preamble buffered while looking for the first
@@ -185,93 +259,106 @@ enum AnthropicPreamble {
     Refused(Option<Value>),
 }
 
-fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
-    let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
-    let mut frames: Vec<&str> = text.split("\n\n").collect();
-    // The trailing piece is an incomplete frame (or empty after the final
-    // delimiter); it is judged once its delimiter arrives.
-    frames.pop();
-    for frame in frames {
-        let data: String = frame
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim_start)
-            .collect();
-        let Ok(value) = serde_json::from_str::<Value>(&data) else {
-            if frame.trim().is_empty() || frame.lines().all(|l| l.starts_with(':')) {
-                continue;
-            }
-            return AnthropicPreamble::Served;
-        };
-        match value.get("type").and_then(Value::as_str) {
-            // A deterministic stop is this turn's answer even with no visible
-            // output: every account returns the same verdict, so failing over
-            // only burns the pool and hands the client a retryable 503 it
-            // will repeat forever. The renderers carry the reason downstream
-            // (`refusal` / `content_filter`, `max_tokens` / `length`).
-            Some("message_delta") if value["delta"]["stop_reason"] == "refusal" => {
-                return AnthropicPreamble::Refused(refusal_stop_details(&value))
-            }
-            Some("message_delta")
-                if value["delta"]["stop_reason"]
-                    .as_str()
-                    .is_some_and(anthropic_stop_is_final) =>
-            {
-                return AnthropicPreamble::Served
-            }
-            Some("message_start")
-            | Some("ping")
-            | Some("message_delta")
-            | Some("content_block_stop") => continue,
-            // Reasoning is not a deliverable answer: an upstream that thinks
-            // and then stops without text or a tool call must stay retryable.
-            Some("content_block_start")
-                if matches!(
-                    value["content_block"]["type"].as_str(),
-                    Some("thinking") | Some("redacted_thinking")
-                ) || (value["content_block"]["type"] == "text"
-                    && value["content_block"]["text"]
+#[derive(Default)]
+struct AnthropicPreambleScanner {
+    frames: SseFrameCursor,
+    stop_reason: Option<String>,
+}
+
+impl AnthropicPreambleScanner {
+    fn advance(&mut self, buf: &[u8]) -> AnthropicPreamble {
+        while let Some(raw_frame) = self.frames.next(buf) {
+            let frame = String::from_utf8_lossy(raw_frame);
+            let data = extract_sse_data(&frame);
+            let Ok(value) = serde_json::from_str::<Value>(&data) else {
+                if frame.trim().is_empty() || frame.lines().all(|l| l.starts_with(':')) {
+                    continue;
+                }
+                return AnthropicPreamble::Served;
+            };
+            match value.get("type").and_then(Value::as_str) {
+                // A deterministic stop is this turn's answer even with no visible
+                // output: every account returns the same verdict, so failing over
+                // only burns the pool and hands the client a retryable 503 it
+                // will repeat forever. The renderers carry the reason downstream
+                // (`refusal` / `content_filter`, `max_tokens` / `length`).
+                Some("message_delta") if value["delta"]["stop_reason"] == "refusal" => {
+                    return AnthropicPreamble::Refused(refusal_stop_details(&value))
+                }
+                Some("message_delta")
+                    if value["delta"]["stop_reason"]
                         .as_str()
-                        .unwrap_or("")
-                        .is_empty()) =>
-            {
-                continue
+                        .is_some_and(anthropic_stop_is_final) =>
+                {
+                    return AnthropicPreamble::Served
+                }
+                Some("message_delta") => {
+                    if self.stop_reason.is_none() {
+                        self.stop_reason =
+                            value["delta"]["stop_reason"].as_str().map(str::to_string);
+                    }
+                }
+                Some("message_start") | Some("ping") | Some("content_block_stop") => continue,
+                // Reasoning is not a deliverable answer: an upstream that thinks
+                // and then stops without text or a tool call must stay retryable.
+                Some("content_block_start")
+                    if matches!(
+                        value["content_block"]["type"].as_str(),
+                        Some("thinking") | Some("redacted_thinking")
+                    ) || (value["content_block"]["type"] == "text"
+                        && value["content_block"]["text"]
+                            .as_str()
+                            .unwrap_or("")
+                            .is_empty()) =>
+                {
+                    continue
+                }
+                Some("content_block_delta")
+                    if matches!(
+                        value["delta"]["type"].as_str(),
+                        Some("thinking_delta") | Some("signature_delta")
+                    ) || (value["delta"]["type"] == "text_delta"
+                        && value["delta"]["text"].as_str().unwrap_or("").is_empty()) =>
+                {
+                    continue
+                }
+                Some("message_stop") => {
+                    let stop_reason = self.stop_reason.as_deref().unwrap_or("<missing>");
+                    return AnthropicPreamble::Failed(format!(
+                        "unavailable: upstream message ended without text or tool calls (stop_reason={stop_reason})"
+                    ));
+                }
+                Some("error") => {
+                    let error = value.get("error");
+                    let kind = error
+                        .and_then(|e| e.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let message = error
+                        .and_then(|e| e.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("upstream error");
+                    let code = match kind {
+                        "rate_limit_error" => "resource_exhausted",
+                        "overloaded_error" | "api_error" => "unavailable",
+                        "permission_error" => "permission_denied",
+                        _ if message == "Request not allowed" => "permission_denied",
+                        // A request-shaped error repeats on every account; let
+                        // it reach the client as the upstream sent it.
+                        _ => return AnthropicPreamble::Served,
+                    };
+                    return AnthropicPreamble::Failed(format!("{code}: {message}"));
+                }
+                _ => return AnthropicPreamble::Served,
             }
-            Some("content_block_delta")
-                if matches!(
-                    value["delta"]["type"].as_str(),
-                    Some("thinking_delta") | Some("signature_delta")
-                ) || (value["delta"]["type"] == "text_delta"
-                    && value["delta"]["text"].as_str().unwrap_or("").is_empty()) =>
-            {
-                continue
-            }
-            Some("message_stop") => return AnthropicPreamble::Failed(empty_message_reason(&text)),
-            Some("error") => {
-                let error = value.get("error");
-                let kind = error
-                    .and_then(|e| e.get("type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let message = error
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("upstream error");
-                let code = match kind {
-                    "rate_limit_error" => "resource_exhausted",
-                    "overloaded_error" | "api_error" => "unavailable",
-                    "permission_error" => "permission_denied",
-                    _ if message == "Request not allowed" => "permission_denied",
-                    // A request-shaped error repeats on every account; let
-                    // it reach the client as the upstream sent it.
-                    _ => return AnthropicPreamble::Served,
-                };
-                return AnthropicPreamble::Failed(format!("{code}: {message}"));
-            }
-            _ => return AnthropicPreamble::Served,
         }
+        AnthropicPreamble::Pending
     }
-    AnthropicPreamble::Pending
+}
+
+#[allow(dead_code)]
+fn classify_anthropic_preamble(buf: &[u8]) -> AnthropicPreamble {
+    AnthropicPreambleScanner::default().advance(buf)
 }
 
 /// Whether an Anthropic `stop_reason` settles the turn on its own.
@@ -308,26 +395,6 @@ pub fn refusal_retry_reason(reason: &str) -> Option<&str> {
     reason.strip_prefix(REFUSAL_RETRY_MARKER)
 }
 
-/// Failure reason for an upstream message that finished with neither text nor
-/// a tool call. `unavailable` routes it through ordinary failover without
-/// cooling the account down.
-fn empty_message_reason(text: &str) -> String {
-    let stop_reason = text
-        .split("\n\n")
-        .filter_map(|frame| {
-            let data: String = frame
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(str::trim_start)
-                .collect();
-            serde_json::from_str::<Value>(&data).ok()
-        })
-        .filter(|value| value["type"] == "message_delta")
-        .find_map(|value| value["delta"]["stop_reason"].as_str().map(str::to_string))
-        .unwrap_or_else(|| "<missing>".to_string());
-    format!("unavailable: upstream message ended without text or tool calls (stop_reason={stop_reason})")
-}
-
 /// Opens an Anthropic SSE stream, holding back its preamble (including leading
 /// thinking) until the first text or tool-call event. Relays such as CCAPI
 /// report a spent account on streaming requests as HTTP 200 + `message_start` +
@@ -341,77 +408,84 @@ enum KiroResponsesPreamble {
     Failed { status: u16, raw_json: String },
 }
 
-fn classify_kiro_responses_preamble(buf: &[u8]) -> KiroResponsesPreamble {
-    let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
-    let mut frames: Vec<&str> = text.split("\n\n").collect();
-    frames.pop();
-    for frame in frames {
-        let data: String = frame
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim_start)
-            .collect();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&data) else {
-            continue;
-        };
-        let event_type = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        match event_type {
-            "kiro:keep_alive" | "response.created" | "response.in_progress" => continue,
-            "error" | "response.failed" => {
-                let err_obj = if event_type == "error" {
-                    value.get("error").unwrap_or(&value)
-                } else {
-                    value.pointer("/response/error").unwrap_or(&value)
-                };
-                let mut err_type = err_obj.get("type").and_then(Value::as_str);
-                let mut err_code = err_obj
-                    .get("code")
-                    .or_else(|| err_obj.get("reason"))
-                    .and_then(Value::as_str);
-                if err_type == Some("error") {
-                    err_type = None;
-                }
-                if err_type.is_none()
-                    && matches!(
-                        err_code,
-                        Some(
-                            "invalid_request"
-                                | "not_found"
-                                | "too_many_requests"
-                                | "insufficient_quota"
-                                | "server_error"
-                                | "model_error"
-                        )
-                    )
-                {
-                    err_type = err_code;
-                    err_code = None;
-                }
-                let status = kiro::infer_kiro_responses_stream_error_status(err_type, err_code);
-                let raw_json = serde_json::json!({ "error": err_obj }).to_string();
-                return KiroResponsesPreamble::Failed { status, raw_json };
+#[derive(Default)]
+struct KiroResponsesPreambleScanner {
+    frames: SseFrameCursor,
+}
+
+impl KiroResponsesPreambleScanner {
+    fn advance(&mut self, buf: &[u8]) -> KiroResponsesPreamble {
+        while let Some(raw_frame) = self.frames.next(buf) {
+            let frame = String::from_utf8_lossy(raw_frame);
+            let data = extract_sse_data(&frame);
+            if data.is_empty() || data == "[DONE]" {
+                continue;
             }
-            _ => return KiroResponsesPreamble::Served,
+            let Ok(value) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            let event_type = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match event_type {
+                "kiro:keep_alive" | "response.created" | "response.in_progress" => continue,
+                "error" | "response.failed" => {
+                    let err_obj = if event_type == "error" {
+                        value.get("error").unwrap_or(&value)
+                    } else {
+                        value.pointer("/response/error").unwrap_or(&value)
+                    };
+                    let mut err_type = err_obj.get("type").and_then(Value::as_str);
+                    let mut err_code = err_obj
+                        .get("code")
+                        .or_else(|| err_obj.get("reason"))
+                        .and_then(Value::as_str);
+                    if err_type == Some("error") {
+                        err_type = None;
+                    }
+                    if err_type.is_none()
+                        && matches!(
+                            err_code,
+                            Some(
+                                "invalid_request"
+                                    | "not_found"
+                                    | "too_many_requests"
+                                    | "insufficient_quota"
+                                    | "server_error"
+                                    | "model_error"
+                            )
+                        )
+                    {
+                        err_type = err_code;
+                        err_code = None;
+                    }
+                    let status = kiro::infer_kiro_responses_stream_error_status(err_type, err_code);
+                    let raw_json = serde_json::json!({ "error": err_obj }).to_string();
+                    return KiroResponsesPreamble::Failed { status, raw_json };
+                }
+                _ => return KiroResponsesPreamble::Served,
+            }
         }
+        KiroResponsesPreamble::Pending
     }
-    KiroResponsesPreamble::Pending
+}
+
+#[allow(dead_code)]
+fn classify_kiro_responses_preamble(buf: &[u8]) -> KiroResponsesPreamble {
+    KiroResponsesPreambleScanner::default().advance(buf)
 }
 
 pub async fn open_kiro_responses_stream(
     resp: reqwest::Response,
     deadline: std::time::Duration,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let (first, mut stream) = open_stream(resp, Protocol::KiroResponses).await?;
     let until = tokio::time::Instant::now() + deadline;
+    let (first, mut stream) = open_stream_until(resp, Protocol::KiroResponses, until).await?;
     let mut buf = bytes::BytesMut::from(&first[..]);
+    let mut scanner = KiroResponsesPreambleScanner::default();
     loop {
-        match classify_kiro_responses_preamble(&buf) {
+        match scanner.advance(&buf) {
             KiroResponsesPreamble::Failed { status, raw_json } => {
                 return Err(format!("kiro_http_error:{status}:{raw_json}"));
             }
@@ -425,12 +499,8 @@ pub async fn open_kiro_responses_stream(
             Ok(Some(Ok(chunk))) => buf.extend_from_slice(&chunk),
             Ok(Some(Err(err))) => return Err(err.to_string()),
             Ok(None) => {
-                buf.extend_from_slice(
-                    b"
-
-",
-                );
-                return match classify_kiro_responses_preamble(&buf) {
+                buf.extend_from_slice(b"\n\n");
+                return match scanner.advance(&buf) {
                     KiroResponsesPreamble::Failed { status, raw_json } => {
                         Err(format!("kiro_http_error:{status}:{raw_json}"))
                     }
@@ -438,7 +508,10 @@ pub async fn open_kiro_responses_stream(
                         "unavailable: upstream Kiro CreateResponse stream ended without output"
                             .to_string(),
                     ),
-                    KiroResponsesPreamble::Served => Ok((buf.freeze(), stream)),
+                    KiroResponsesPreamble::Served => {
+                        let ended: UpstreamStream = Box::pin(futures::stream::empty());
+                        Ok((buf.freeze(), ended))
+                    }
                 };
             }
             Err(_) => return Ok((buf.freeze(), stream)),
@@ -455,20 +528,32 @@ pub async fn open_anthropic_stream(
     deadline: std::time::Duration,
     retry_refusal: bool,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let (first, stream) = open_stream(resp, Protocol::Anthropic).await?;
-    hold_anthropic_preamble(first, stream, deadline, retry_refusal).await
+    let until = tokio::time::Instant::now() + deadline;
+    let (first, stream) = open_stream_until(resp, Protocol::Anthropic, until).await?;
+    hold_anthropic_preamble_until(first, stream, until, retry_refusal).await
 }
 
+#[allow(dead_code)]
 async fn hold_anthropic_preamble(
     first: Bytes,
-    mut stream: UpstreamStream,
+    stream: UpstreamStream,
     deadline: std::time::Duration,
     retry_refusal: bool,
 ) -> Result<(Bytes, UpstreamStream), String> {
     let until = tokio::time::Instant::now() + deadline;
+    hold_anthropic_preamble_until(first, stream, until, retry_refusal).await
+}
+
+async fn hold_anthropic_preamble_until(
+    first: Bytes,
+    mut stream: UpstreamStream,
+    until: tokio::time::Instant,
+    retry_refusal: bool,
+) -> Result<(Bytes, UpstreamStream), String> {
     let mut buf = bytes::BytesMut::from(&first[..]);
+    let mut scanner = AnthropicPreambleScanner::default();
     loop {
-        match classify_anthropic_preamble(&buf) {
+        match scanner.advance(&buf) {
             AnthropicPreamble::Failed(reason) => return Err(reason),
             AnthropicPreamble::Refused(details) if retry_refusal => {
                 return Err(refusal_retry_failure(details.as_ref()))
@@ -487,7 +572,7 @@ async fn hold_anthropic_preamble(
             Ok(None) => {
                 // A truncated tail frame may still hold the decisive event.
                 buf.extend_from_slice(b"\n\n");
-                return match classify_anthropic_preamble(&buf) {
+                return match scanner.advance(&buf) {
                     AnthropicPreamble::Failed(reason) => Err(reason),
                     AnthropicPreamble::Pending => Err(
                         "unavailable: upstream stream ended before any text or tool calls"
@@ -663,55 +748,60 @@ fn codex_frame_has_content(value: &Value) -> Option<bool> {
     }
 }
 
+#[derive(Default)]
+struct CodexPreambleScanner {
+    frames: SseFrameCursor,
+    terminal: bool,
+}
+
+impl CodexPreambleScanner {
+    fn advance(&mut self, buf: &[u8]) -> CodexPreamble {
+        while let Some(raw_frame) = self.frames.next(buf) {
+            let frame = String::from_utf8_lossy(raw_frame);
+            let data = extract_sse_data(&frame);
+            let trimmed = data.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "[DONE]" {
+                self.terminal = true;
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                // Unparseable payloads are not evidence of content, but they are not
+                // evidence of an empty turn either: let the stream through.
+                return CodexPreamble::Served;
+            };
+            if codex_frame_has_content(&value) == Some(true) {
+                return CodexPreamble::Served;
+            }
+            if value["type"] == "response.completed" {
+                self.terminal = true;
+                continue;
+            }
+            if value
+                .get("choices")
+                .and_then(Value::as_array)
+                .is_some_and(|choices| {
+                    choices
+                        .iter()
+                        .any(|c| c.get("finish_reason").is_some_and(|r| !r.is_null()))
+                })
+            {
+                self.terminal = true;
+            }
+        }
+        if self.terminal {
+            CodexPreamble::Empty
+        } else {
+            CodexPreamble::Pending
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn classify_codex_preamble(buf: &[u8]) -> CodexPreamble {
-    let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
-    let mut frames: Vec<&str> = text.split("\n\n").collect();
-    // The trailing piece is an incomplete frame; judge it once its delimiter lands.
-    frames.pop();
-    let mut terminal = false;
-    for frame in frames {
-        let data: String = frame
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim_start)
-            .collect();
-        if data.trim().is_empty() {
-            continue;
-        }
-        let trimmed = data.trim();
-        if trimmed == "[DONE]" {
-            terminal = true;
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            // Unparseable payloads are not evidence of content, but they are not
-            // evidence of an empty turn either: let the stream through.
-            return CodexPreamble::Served;
-        };
-        if codex_frame_has_content(&value) == Some(true) {
-            return CodexPreamble::Served;
-        }
-        if value["type"] == "response.completed" {
-            terminal = true;
-            continue;
-        }
-        if value
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| {
-                choices
-                    .iter()
-                    .any(|c| c.get("finish_reason").is_some_and(|r| !r.is_null()))
-            })
-        {
-            terminal = true;
-        }
-    }
-    if terminal {
-        CodexPreamble::Empty
-    } else {
-        CodexPreamble::Pending
-    }
+    CodexPreambleScanner::default().advance(buf)
 }
 
 /// Opens an OpenAI-shaped stream, holding back its preamble until the first
@@ -726,19 +816,20 @@ pub async fn open_codex_stream(
     resp: reqwest::Response,
     deadline: std::time::Duration,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let (first, stream) = open_stream(resp, Protocol::Codex).await?;
-    hold_codex_preamble(first, stream, deadline).await
+    let until = tokio::time::Instant::now() + deadline;
+    let (first, stream) = open_stream_until(resp, Protocol::Codex, until).await?;
+    hold_codex_preamble(first, stream, until).await
 }
 
 async fn hold_codex_preamble(
     first: Bytes,
     mut stream: UpstreamStream,
-    deadline: std::time::Duration,
+    until: tokio::time::Instant,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let until = tokio::time::Instant::now() + deadline;
     let mut buf = bytes::BytesMut::from(&first[..]);
+    let mut scanner = CodexPreambleScanner::default();
     loop {
-        match classify_codex_preamble(&buf) {
+        match scanner.advance(&buf) {
             CodexPreamble::Served => return Ok((buf.freeze(), stream)),
             CodexPreamble::Empty => {
                 return Err(
@@ -753,12 +844,20 @@ async fn hold_codex_preamble(
         match tokio::time::timeout_at(until, stream.next()).await {
             Ok(Some(Ok(chunk))) => buf.extend_from_slice(&chunk),
             Ok(Some(Err(err))) => return Err(err.to_string()),
-            // End of stream with nothing content-bearing: this turn is empty by
-            // construction, so fail over rather than commit it to the client.
+            // End of stream before any decisive frame: flush a trailing
+            // delimiter so a complete final frame without blank line is judged.
             Ok(None) => {
-                return Err(
-                    "empty_response: upstream stream ended without text or tool calls".to_string(),
-                )
+                buf.extend_from_slice(b"\n\n");
+                return match scanner.advance(&buf) {
+                    CodexPreamble::Served => {
+                        let ended: UpstreamStream = Box::pin(futures::stream::empty());
+                        Ok((buf.freeze(), ended))
+                    }
+                    CodexPreamble::Empty | CodexPreamble::Pending => Err(
+                        "empty_response: upstream stream ended without text or tool calls"
+                            .to_string(),
+                    ),
+                };
             }
             Err(_) => return Ok((buf.freeze(), stream)),
         }
@@ -873,43 +972,48 @@ fn gemini_frame_verdict(value: &Value) -> Option<Result<(), String>> {
     None
 }
 
+#[derive(Default)]
+struct GeminiPreambleScanner {
+    frames: SseFrameCursor,
+    served: bool,
+    terminal_failure: Option<String>,
+}
+
+impl GeminiPreambleScanner {
+    fn advance(&mut self, buf: &[u8]) -> GeminiPreamble {
+        // Every buffered frame is judged before the hold is released. The observed
+        // failure arrives as a text fragment (`}`) in one frame and the terminal
+        // `finishReason` in the next one of the same read: releasing on the
+        // fragment alone would commit the very turn this gate exists to retry.
+        while let Some(raw_frame) = self.frames.next(buf) {
+            let frame = String::from_utf8_lossy(raw_frame);
+            let data = extract_sse_data(&frame);
+            let trimmed = data.trim();
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                // Unparseable payloads are not evidence of content, but they are
+                // not evidence of an empty turn either: let the stream through.
+                return GeminiPreamble::Served;
+            };
+            match gemini_frame_verdict(&value) {
+                Some(Ok(())) => self.served = true,
+                Some(Err(reason)) => self.terminal_failure = Some(reason),
+                None => {}
+            }
+        }
+        match self.terminal_failure.clone() {
+            Some(reason) => GeminiPreamble::Failed(reason),
+            None if self.served => GeminiPreamble::Served,
+            None => GeminiPreamble::Pending,
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn classify_gemini_preamble(buf: &[u8]) -> GeminiPreamble {
-    let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
-    let mut frames: Vec<&str> = text.split("\n\n").collect();
-    // The trailing piece is an incomplete frame; judge it once its delimiter lands.
-    frames.pop();
-    // Every buffered frame is judged before the hold is released. The observed
-    // failure arrives as a text fragment (`}`) in one frame and the terminal
-    // `finishReason` in the next one of the same read: releasing on the
-    // fragment alone would commit the very turn this gate exists to retry.
-    let mut served = false;
-    let mut terminal_failure: Option<String> = None;
-    for frame in frames {
-        let data: String = frame
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim_start)
-            .collect();
-        let trimmed = data.trim();
-        if trimmed.is_empty() || trimmed == "[DONE]" {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            // Unparseable payloads are not evidence of content, but they are
-            // not evidence of an empty turn either: let the stream through.
-            return GeminiPreamble::Served;
-        };
-        match gemini_frame_verdict(&value) {
-            Some(Ok(())) => served = true,
-            Some(Err(reason)) => terminal_failure = Some(reason),
-            None => {}
-        }
-    }
-    match terminal_failure {
-        Some(reason) => GeminiPreamble::Failed(reason),
-        None if served => GeminiPreamble::Served,
-        None => GeminiPreamble::Pending,
-    }
+    GeminiPreambleScanner::default().advance(buf)
 }
 
 /// Opens an Antigravity stream, holding back its preamble until the first
@@ -932,19 +1036,30 @@ pub async fn open_gemini_stream(
     resp: reqwest::Response,
     deadline: std::time::Duration,
 ) -> Result<(Bytes, UpstreamStream), String> {
-    let (first, stream) = open_stream(resp, Protocol::Antigravity).await?;
-    hold_gemini_preamble(first, stream, deadline).await
+    let until = tokio::time::Instant::now() + deadline;
+    let (first, stream) = open_stream_until(resp, Protocol::Antigravity, until).await?;
+    hold_gemini_preamble_until(first, stream, until).await
 }
 
+#[allow(dead_code)]
 async fn hold_gemini_preamble(
     first: Bytes,
-    mut stream: UpstreamStream,
+    stream: UpstreamStream,
     deadline: std::time::Duration,
 ) -> Result<(Bytes, UpstreamStream), String> {
     let until = tokio::time::Instant::now() + deadline;
+    hold_gemini_preamble_until(first, stream, until).await
+}
+
+async fn hold_gemini_preamble_until(
+    first: Bytes,
+    mut stream: UpstreamStream,
+    until: tokio::time::Instant,
+) -> Result<(Bytes, UpstreamStream), String> {
     let mut buf = bytes::BytesMut::from(&first[..]);
+    let mut scanner = GeminiPreambleScanner::default();
     loop {
-        match classify_gemini_preamble(&buf) {
+        match scanner.advance(&buf) {
             GeminiPreamble::Served => return Ok((buf.freeze(), stream)),
             GeminiPreamble::Failed(reason) => return Err(reason),
             GeminiPreamble::Pending if buf.len() >= GEMINI_PREAMBLE_CAP => {
@@ -961,9 +1076,12 @@ async fn hold_gemini_preamble(
             // genuinely empty turn is truncated.
             Ok(None) => {
                 buf.extend_from_slice(b"\n\n");
-                return match classify_gemini_preamble(&buf) {
+                return match scanner.advance(&buf) {
                     GeminiPreamble::Failed(reason) => Err(reason),
-                    GeminiPreamble::Served => Ok((buf.freeze(), stream)),
+                    GeminiPreamble::Served => {
+                        let ended: UpstreamStream = Box::pin(futures::stream::empty());
+                        Ok((buf.freeze(), ended))
+                    }
                     GeminiPreamble::Pending => {
                         Err("stream truncated before finish reason".to_string())
                     }
@@ -984,30 +1102,31 @@ async fn hold_gemini_preamble(
 /// that field, so it is the only place a caller can learn that the id it asked
 /// for was not the id that ran.
 pub fn served_codex_model(buf: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(buf).ok()?;
-    for block in text.split("\n\n") {
-        for line in block.lines() {
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
-                continue;
-            };
-            if !matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("response.created" | "response.completed" | "response.in_progress")
-            ) {
-                continue;
-            }
-            if let Some(model) = value
-                .get("response")
-                .and_then(|response| response.get("model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
-            {
-                return Some(model.to_string());
-            }
+    for raw_line in buf.split(|&byte| byte == b'\n') {
+        let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let Ok(line) = std::str::from_utf8(raw_line) else {
+            continue;
+        };
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
+            continue;
+        };
+        if !matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("response.created" | "response.completed" | "response.in_progress")
+        ) {
+            continue;
+        }
+        if let Some(model) = value
+            .get("response")
+            .and_then(|response| response.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            return Some(model.to_string());
         }
     }
     None
@@ -1666,6 +1785,9 @@ pub fn aggregate(
     parser.finish(&mut events);
 
     let mut aggregator = Aggregator::new(model, created).with_replay(replay);
+    if !matches!(shape, ReplyShape::Gemini | ReplyShape::Responses) {
+        aggregator = aggregator.without_native_events();
+    }
     for event in events {
         aggregator.push(event);
     }

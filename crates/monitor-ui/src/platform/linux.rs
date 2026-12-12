@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk::glib::prelude::Cast;
 use gtk::prelude::{BinExt, GtkWindowExt, WidgetExt};
@@ -13,7 +13,11 @@ use crate::notch::{
     resize_backend, CursorPoint, DesktopSession, PlatformTarget, Rect, ResizeBackend, Size,
 };
 
-const HOVER_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
+const HOVER_ACTIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+const HOVER_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const HOVER_HIDDEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+static HOVER_WATCH_STOP: AtomicBool = AtomicBool::new(false);
 
 fn session() -> DesktopSession {
     let session_type = std::env::var("XDG_SESSION_TYPE")
@@ -45,6 +49,7 @@ pub fn set_notch_window_frame<R: Runtime>(
     _window_label: &'static str,
     size: Size,
 ) -> tauri::Result<()> {
+    crate::note_internal_notch_resize(size.width, size.height);
     let session = session();
     if session == DesktopSession::X11 {
         if let Ok(gtk_window) = window.gtk_window() {
@@ -104,6 +109,7 @@ fn apply_kde_layer_surface_size<R: Runtime>(
         if let Some(child) = gtk_window.child() {
             child.set_size_request(size.width as i32, size.height as i32);
         }
+        crate::note_internal_notch_resize(size.width, size.height);
         gtk_window.resize(size.width as i32, size.height as i32);
         gtk_window.queue_resize();
     };
@@ -161,42 +167,84 @@ fn apply_kde_layer_shell<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), St
     Ok(())
 }
 
+struct X11WmStateConn {
+    connection: RustConnection,
+    root: u32,
+    above: u32,
+    sticky: u32,
+    state: u32,
+}
+
+impl X11WmStateConn {
+    fn connect() -> Result<Self, String> {
+        let (connection, screen) =
+            RustConnection::connect(None).map_err(|error| error.to_string())?;
+        let root = connection.setup().roots[screen].root;
+        let above = connection
+            .intern_atom(false, b"_NET_WM_STATE_ABOVE")
+            .map_err(|error| error.to_string())?
+            .reply()
+            .map_err(|error| error.to_string())?
+            .atom;
+        let sticky = connection
+            .intern_atom(false, b"_NET_WM_STATE_STICKY")
+            .map_err(|error| error.to_string())?
+            .reply()
+            .map_err(|error| error.to_string())?
+            .atom;
+        let state = connection
+            .intern_atom(false, b"_NET_WM_STATE")
+            .map_err(|error| error.to_string())?
+            .reply()
+            .map_err(|error| error.to_string())?
+            .atom;
+        Ok(Self {
+            connection,
+            root,
+            above,
+            sticky,
+            state,
+        })
+    }
+
+    fn send_above_sticky(&self, id: u32) -> Result<(), String> {
+        let event = ClientMessageEvent::new(
+            32,
+            id,
+            self.state,
+            ClientMessageData::from([1, self.above, self.sticky, 1, 0]),
+        );
+        self.connection
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            )
+            .map_err(|error| error.to_string())?;
+        self.connection.flush().map_err(|error| error.to_string())
+    }
+}
+
+static X11_WM_STATE_CONN: std::sync::Mutex<Option<X11WmStateConn>> = std::sync::Mutex::new(None);
+
 fn apply_x11_window_type<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
-    let (connection, screen) = RustConnection::connect(None).map_err(|error| error.to_string())?;
     let id = x11_window_id(window).ok_or("notch X11 window ID unavailable")?;
-    let above = connection
-        .intern_atom(false, b"_NET_WM_STATE_ABOVE")
-        .map_err(|error| error.to_string())?
-        .reply()
-        .map_err(|error| error.to_string())?
-        .atom;
-    let sticky = connection
-        .intern_atom(false, b"_NET_WM_STATE_STICKY")
-        .map_err(|error| error.to_string())?
-        .reply()
-        .map_err(|error| error.to_string())?
-        .atom;
-    let state = connection
-        .intern_atom(false, b"_NET_WM_STATE")
-        .map_err(|error| error.to_string())?
-        .reply()
-        .map_err(|error| error.to_string())?
-        .atom;
-    let event = ClientMessageEvent::new(
-        32,
-        id,
-        state,
-        ClientMessageData::from([1, above, sticky, 1, 0]),
-    );
-    connection
-        .send_event(
-            false,
-            connection.setup().roots[screen].root,
-            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-            event,
-        )
-        .map_err(|error| error.to_string())?;
-    connection.flush().map_err(|error| error.to_string())
+    let mut cached = X11_WM_STATE_CONN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(conn) = cached.as_ref() {
+        if conn.send_above_sticky(id).is_ok() {
+            return Ok(());
+        }
+        *cached = None;
+    }
+    let conn = X11WmStateConn::connect()?;
+    let result = conn.send_above_sticky(id);
+    if result.is_ok() {
+        *cached = Some(conn);
+    }
+    result
 }
 
 fn kde_layer_attributes<R: Runtime>(window: &WebviewWindow<R>) -> Option<(i64, bool)> {
@@ -331,25 +379,38 @@ pub fn foreground_process_id() -> Option<i32> {
     i32::try_from(active_window).ok()
 }
 
-pub fn notch_screen_rect<R: Runtime>(window: &WebviewWindow<R>) -> Option<Rect> {
+fn notch_screen_rect_with_scale<R: Runtime>(window: &WebviewWindow<R>) -> Option<(Rect, f64)> {
     let scale = window.scale_factor().ok()?;
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
+    }
     let position = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
-    Some(Rect {
-        x: f64::from(position.x) / scale,
-        y: f64::from(position.y) / scale,
-        width: f64::from(size.width) / scale,
-        height: f64::from(size.height) / scale,
-    })
+    Some((
+        Rect {
+            x: f64::from(position.x) / scale,
+            y: f64::from(position.y) / scale,
+            width: f64::from(size.width) / scale,
+            height: f64::from(size.height) / scale,
+        },
+        scale,
+    ))
 }
 
-fn x11_cursor_location(cached: &mut Option<(RustConnection, usize)>) -> Option<CursorPoint> {
+pub fn notch_screen_rect<R: Runtime>(window: &WebviewWindow<R>) -> Option<Rect> {
+    notch_screen_rect_with_scale(window).map(|(rect, _)| rect)
+}
+
+fn x11_cursor_location(
+    cached: &mut Option<(RustConnection, usize)>,
+    scale: f64,
+) -> Option<CursorPoint> {
     let query = |(connection, screen): &(RustConnection, usize)| {
         let root = connection.setup().roots[*screen].root;
         let reply = connection.query_pointer(root).ok()?.reply().ok()?;
         Some(CursorPoint {
-            x: f64::from(reply.root_x),
-            y: f64::from(reply.root_y),
+            x: f64::from(reply.root_x) / scale,
+            y: f64::from(reply.root_y) / scale,
         })
     };
     if let Some(cursor) = cached.as_ref().and_then(&query) {
@@ -368,40 +429,70 @@ pub fn start_notch_hover_watch(app: &AppHandle, state: &crate::NotchHoverState) 
         start_kde_surface_hover_watch(app, state);
         return;
     }
+    HOVER_WATCH_STOP.store(false, Ordering::SeqCst);
     let handle = app.clone();
     let expanded = state.expanded.clone();
     let generation = state.generation.clone();
     let mut connection = None;
-    std::thread::spawn(move || loop {
-        std::thread::sleep(HOVER_SAMPLE_INTERVAL);
-        let Some(window) = handle.get_webview_window(crate::NOTCH_WINDOW_LABEL) else {
-            break;
-        };
-        if !window.is_visible().unwrap_or(false) {
-            continue;
+    let mut last_cursor: Option<CursorPoint> = None;
+    let mut sleep_duration = HOVER_ACTIVE_INTERVAL;
+    std::thread::spawn(move || {
+        while !HOVER_WATCH_STOP.load(Ordering::SeqCst) {
+            std::thread::sleep(sleep_duration);
+            if HOVER_WATCH_STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            let Some(window) = handle.get_webview_window(crate::NOTCH_WINDOW_LABEL) else {
+                break;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                sleep_duration = HOVER_HIDDEN_INTERVAL;
+                continue;
+            }
+            let Some((rect, scale)) = notch_screen_rect_with_scale(&window) else {
+                sleep_duration = HOVER_IDLE_INTERVAL;
+                continue;
+            };
+            let Some(cursor) = x11_cursor_location(&mut connection, scale) else {
+                sleep_duration = HOVER_IDLE_INTERVAL;
+                continue;
+            };
+            let moved = last_cursor != Some(cursor);
+            last_cursor = Some(cursor);
+            let was_open = expanded.load(Ordering::Relaxed);
+            let inside = crate::notch::hover_cursor_inside(&rect, None, &cursor, was_open);
+            sleep_duration = if moved || was_open || inside {
+                HOVER_ACTIVE_INTERVAL
+            } else {
+                HOVER_IDLE_INTERVAL
+            };
+            if inside == was_open {
+                continue;
+            }
+            generation.fetch_add(1, Ordering::Relaxed);
+            expanded.store(inside, Ordering::Relaxed);
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('mahoquot:notch-hover',{{detail:{inside}}}));"
+            ));
+            let target = if inside {
+                crate::notch::EXPANDED
+            } else {
+                crate::notch::COMPACT
+            };
+            let frame_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let Some(window) = frame_handle.get_webview_window(crate::NOTCH_WINDOW_LABEL)
+                else {
+                    return;
+                };
+                let _ = set_notch_window_frame(
+                    &frame_handle,
+                    &window,
+                    crate::NOTCH_WINDOW_LABEL,
+                    target,
+                );
+            });
         }
-        let Some(rect) = notch_screen_rect(&window) else {
-            continue;
-        };
-        let Some(cursor) = x11_cursor_location(&mut connection) else {
-            continue;
-        };
-        let was_open = expanded.load(Ordering::Relaxed);
-        let inside = crate::notch::hover_cursor_inside(&rect, None, &cursor, was_open);
-        if inside == was_open {
-            continue;
-        }
-        generation.fetch_add(1, Ordering::Relaxed);
-        expanded.store(inside, Ordering::Relaxed);
-        let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent('mahoquot:notch-hover',{{detail:{inside}}}));"
-        ));
-        let target = if inside {
-            crate::notch::EXPANDED
-        } else {
-            crate::notch::COMPACT
-        };
-        let _ = set_notch_window_frame(&handle, &window, crate::NOTCH_WINDOW_LABEL, target);
     });
 }
 
@@ -450,4 +541,6 @@ fn start_kde_surface_hover_watch(app: &AppHandle, state: &crate::NotchHoverState
     });
 }
 
-pub fn cleanup_notch_hover_watch(_app: &AppHandle) {}
+pub fn cleanup_notch_hover_watch(_app: &AppHandle) {
+    HOVER_WATCH_STOP.store(true, Ordering::SeqCst);
+}

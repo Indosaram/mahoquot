@@ -60,13 +60,35 @@ const toHistoryEvent = (record: LogRecord, index: number): HistoryEvent => ({
   fast: record.fast === true,
 });
 
+const timeFormatter24 = new Intl.DateTimeFormat([], {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+const proxyTimeFormatter = new Intl.DateTimeFormat([], {
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 const formatTime = (occurredAtMs: number): string => {
   if (occurredAtMs <= 0) return "-";
-  return new Date(occurredAtMs).toLocaleTimeString([], { hour12: false });
+  return timeFormatter24.format(occurredAtMs);
 };
 
 const formatDateTime = (occurredAtMs: number): string =>
-  occurredAtMs > 0 ? new Date(occurredAtMs).toLocaleString() : "-";
+  occurredAtMs > 0 ? dateTimeFormatter.format(occurredAtMs) : "-";
 
 const formatCost = (value: number): string => `$${value.toFixed(2)}`;
 
@@ -151,17 +173,60 @@ export function DurableLogs({
   const actionSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const pendingActionRef = useRef<number | null>(null);
+  const bgInFlightRef = useRef(false);
+  const bgQueuedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const proxyRecords = useMemo(
-    () => (tab === "proxy" ? records.filter((record) => record.kind === "proxy").reverse() : []),
-    [records, tab],
-  );
+  useEffect(() => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    return () => {
+      controller.abort();
+      bgInFlightRef.current = false;
+      bgQueuedRef.current = false;
+    };
+  }, []);
+
+  const proxyRecords = useMemo(() => {
+    if (tab !== "proxy") return [];
+    const seen = new Map<string, number>();
+    const keyed: Array<{ readonly record: LogRecord; readonly rowKey: string }> = [];
+    for (const record of records) {
+      if (record.kind !== "proxy") continue;
+      const raw = record as Record<string, unknown>;
+      const event = raw.event;
+      const requestId =
+        typeof raw["request-id"] === "string" && raw["request-id"]
+          ? String(raw["request-id"])
+          : null;
+      const baseKey =
+        requestId !== null
+          ? `req-${requestId}`
+          : `${record.timestamp ?? 0}|${typeof event === "string" ? event : ""}|${record.message ?? ""}`;
+      const occurrence = seen.get(baseKey) ?? 0;
+      seen.set(baseKey, occurrence + 1);
+      // Suffix duplicate chronological occurrences so identical timestamps
+      // never collide without shifting keys of older rows when new ones append.
+      const rowKey = occurrence === 0 ? baseKey : `${baseKey}|${occurrence}`;
+      keyed.push({ record, rowKey });
+    }
+    return keyed.reverse();
+  }, [records, tab]);
 
   const fetchLatestPage = useCallback(
     async (isBackground = false) => {
       if (!loadHistory) return;
+      if (isBackground) {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (pendingActionRef.current !== null) return;
+        if (bgInFlightRef.current) {
+          bgQueuedRef.current = true;
+          return;
+        }
+        bgInFlightRef.current = true;
+      }
+      const signal = abortControllerRef.current?.signal;
       const actionSeq = isBackground ? actionSeqRef.current : ++actionSeqRef.current;
-      const blockedByAction = isBackground && pendingActionRef.current !== null;
       if (!isBackground) setPending(true);
       else setRefreshing(true);
       requestSeqRef.current += 1;
@@ -171,7 +236,7 @@ export function DurableLogs({
           providers: providerRef.current === "all" ? undefined : [providerRef.current],
           limit: PAGE_LIMIT,
         });
-        if (seq < settledSeqRef.current || actionSeq !== actionSeqRef.current || blockedByAction)
+        if (signal?.aborted || seq < settledSeqRef.current || actionSeq !== actionSeqRef.current)
           return;
         settledSeqRef.current = seq;
         // A successful load supersedes any earlier failure banner.
@@ -189,13 +254,35 @@ export function DurableLogs({
           return [...distinct].sort();
         });
       } catch (error) {
-        if (!isBackground && seq >= settledSeqRef.current && actionSeq === actionSeqRef.current) {
+        if (
+          !signal?.aborted &&
+          !isBackground &&
+          seq >= settledSeqRef.current &&
+          actionSeq === actionSeqRef.current
+        ) {
           setActionError(error instanceof Error ? error.message : "History unavailable");
           setHistoryUnavailable(true);
         }
       } finally {
-        if (!isBackground && actionSeq === actionSeqRef.current) setPending(false);
-        if (isBackground && seq >= settledSeqRef.current) setRefreshing(false);
+        if (!signal?.aborted) {
+          if (!isBackground && actionSeq === actionSeqRef.current) setPending(false);
+          if (isBackground && seq >= settledSeqRef.current) setRefreshing(false);
+        }
+        if (isBackground) {
+          bgInFlightRef.current = false;
+          if (
+            bgQueuedRef.current &&
+            !signal?.aborted &&
+            pageHistoryRef.current.length === 0 &&
+            pendingActionRef.current === null &&
+            (typeof document === "undefined" || !document.hidden)
+          ) {
+            bgQueuedRef.current = false;
+            void fetchLatestPage(true);
+          } else {
+            bgQueuedRef.current = false;
+          }
+        }
       }
     },
     [loadHistory],
@@ -274,7 +361,7 @@ export function DurableLogs({
         cursor: nextCursor,
       });
       if (seq !== actionSeqRef.current) return;
-      setPageHistory((history) => [...history, { events, nextCursor, loadedBefore }]);
+      setPageHistory((history) => [...history, { events, nextCursor, loadedBefore }].slice(-20));
       setEvents(page.events);
       setTotals(page.totals);
       setLoadedBefore((current) => current + events.length);
@@ -318,7 +405,7 @@ export function DurableLogs({
   };
 
   const providerEvents =
-    loadHistory || provider === "all"
+    (loadHistory && !historyUnavailable) || provider === "all"
       ? events
       : events.filter((event) => event.provider === provider);
   const searchActive = query.length > 0;
@@ -564,25 +651,12 @@ export function DurableLogs({
                 File logging is disabled. Showing the bounded memory tail.
               </div>
             ) : null}
-            {proxyRecords.map((record) => {
-              const raw = record as Record<string, unknown>;
-              const event = raw.event;
-              const requestId =
-                typeof raw["request-id"] === "string" && raw["request-id"]
-                  ? String(raw["request-id"])
-                  : null;
-              // Stable identity: request-id when present, else timestamp + content,
-              // so a new line never shifts indices and remounts the whole tail.
-              const rowKey =
-                requestId !== null
-                  ? `req-${requestId}`
-                  : `${record.timestamp ?? 0}|${typeof event === "string" ? event : ""}|${record.message ?? ""}`;
+            {proxyRecords.map(({ record, rowKey }) => {
+              const event = (record as Record<string, unknown>).event;
               return (
                 <article key={rowKey}>
                   <time>
-                    {record.timestamp
-                      ? new Date(record.timestamp * 1000).toLocaleTimeString()
-                      : "-"}
+                    {record.timestamp ? proxyTimeFormatter.format(record.timestamp * 1000) : "-"}
                   </time>
                   {typeof event === "string" ? <strong>{event}</strong> : null}
                   <span>{record.message ?? "-"}</span>

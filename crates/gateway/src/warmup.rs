@@ -398,33 +398,32 @@ pub fn resolve_window_state(
     }
     (false, None)
 }
-fn due(state: &AppState, m: &AccountMember) -> bool {
-    due_at(state, m, tokio::time::Instant::now())
-}
-fn due_at(state: &AppState, m: &AccountMember, time: tokio::time::Instant) -> bool {
-    let p = policy(state, m);
-    if !p.enabled {
-        return false;
-    }
-    if m.active_requests.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-        return false;
-    }
+fn select_model(state: &AppState, m: &AccountMember) -> Result<String, &'static str> {
     let models = available_models(state, m);
-    let selected = p.model.as_ref().or_else(|| {
+    let selected = policy(state, m).model.or_else(|| {
         models
             .iter()
             .find(|id| {
                 let (active, _) = is_quota_window_active(m, id, now());
                 !active && eligibility(state, m, id).is_none()
             })
-            .or_else(|| models.first())
+            .cloned()
+            .or_else(|| models.first().cloned())
     });
     let Some(model) = selected.filter(|s| models.contains(s)) else {
-        return false;
+        return Err("model_unavailable");
     };
-    if eligibility(state, m, model).is_some() {
-        return false;
+    if let Some(reason) = eligibility(state, m, &model) {
+        return Err(reason);
     }
+    Ok(model)
+}
+fn due_with_model(
+    state: &AppState,
+    m: &AccountMember,
+    model: &str,
+    time: tokio::time::Instant,
+) -> bool {
     let recent = state
         .warmup
         .inner
@@ -438,6 +437,22 @@ fn due_at(state: &AppState, m: &AccountMember, time: tokio::time::Instant) -> bo
     }
     let (window_active, _) = resolve_window_state(state, m, model, now());
     !window_active
+}
+fn due(state: &AppState, m: &AccountMember) -> bool {
+    due_at(state, m, tokio::time::Instant::now())
+}
+fn due_at(state: &AppState, m: &AccountMember, time: tokio::time::Instant) -> bool {
+    let p = policy(state, m);
+    if !p.enabled {
+        return false;
+    }
+    if m.active_requests.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        return false;
+    }
+    let Ok(model) = select_model(state, m) else {
+        return false;
+    };
+    due_with_model(state, m, &model, time)
 }
 type WarmupRequest = (String, Value, Vec<(String, String)>);
 fn warmup_request(m: &AccountMember, model: &str) -> Option<WarmupRequest> {
@@ -611,25 +626,18 @@ async fn execute(state: &Arc<AppState>, id: &str, automatic: bool) -> WarmupResu
     if !supported(&m) {
         return result(&m, "unsupported");
     }
-    if automatic && !due(state, &m) {
+    if automatic
+        && (!policy(state, &m).enabled
+            || m.active_requests.load(std::sync::atomic::Ordering::Relaxed) != 0)
+    {
         return result(&m, "not_due");
     }
-    let models = available_models(state, &m);
-    let selected = policy(state, &m).model.or_else(|| {
-        models
-            .iter()
-            .find(|id| {
-                let (active, _) = is_quota_window_active(&m, id, now());
-                !active && eligibility(state, &m, id).is_none()
-            })
-            .cloned()
-            .or_else(|| models.first().cloned())
-    });
-    let Some(model) = selected.filter(|s| models.contains(s)) else {
-        return result(&m, "model_unavailable");
+    let model = match select_model(state, &m) {
+        Ok(model) => model,
+        Err(reason) => return result(&m, if automatic { "not_due" } else { reason }),
     };
-    if let Some(reason) = eligibility(state, &m, &model) {
-        return result(&m, reason);
+    if automatic && !due_with_model(state, &m, &model, tokio::time::Instant::now()) {
+        return result(&m, "not_due");
     }
     {
         let previous = state
@@ -677,7 +685,7 @@ async fn execute(state: &Arc<AppState>, id: &str, automatic: bool) -> WarmupResu
         let token = m.access_token();
         let mut resp = send(token.clone()).await.map_err(|e| e.to_string())?;
         if resp.status().as_u16() == 401 {
-            if let Err(error) = m.refresh(&client, &state.refresh_url, Some(&token)).await {
+            if let Err(error) = state.refresh_member(&m, Some(&token)).await {
                 if error.is_auth_failure() {
                     m.set_health(Health::AuthFailed);
                 }

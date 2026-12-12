@@ -17,6 +17,7 @@ use crate::management::settings::Settings;
 use crate::management::store::SettingsStore;
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_HANDSHAKES: usize = 1024;
 
 pub trait ConnectionIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin> ConnectionIo for T {}
@@ -44,7 +45,7 @@ pub async fn sniff(stream: &mut ProtocolStream) -> anyhow::Result<Protocol> {
     Ok(protocol_prefix(*byte))
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TlsSettings {
     pub enable: bool,
     pub cert: String,
@@ -125,11 +126,13 @@ fn tls_config(cert: &[u8], key: &[u8]) -> anyhow::Result<rustls::ServerConfig> {
 pub struct ProtocolListener {
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
+    tls_settings: TlsSettings,
     settings: Option<Arc<SettingsStore>>,
     attempts: Arc<std::sync::Mutex<ManagementAttempts>>,
     hub: Arc<crate::resp::RedisQueueHub>,
     updates: watch::Receiver<Settings>,
     updates_open: bool,
+    handshake_permits: Arc<tokio::sync::Semaphore>,
     connections: JoinSet<anyhow::Result<(ProtocolStream, SocketAddr)>>,
     resp_sessions: Arc<std::sync::Mutex<Option<JoinSet<()>>>>,
 }
@@ -141,15 +144,18 @@ impl ProtocolListener {
             let _ = tx.send(next.clone());
         }));
         let initial = (*settings.current()).clone();
-        let tls = TlsSettings::from_settings(&initial)?.prepare().await?;
+        let tls_settings = TlsSettings::from_settings(&initial)?;
+        let tls = tls_settings.prepare().await?;
         Ok(Self {
             listener,
             tls,
+            tls_settings,
             settings: None,
             attempts: Arc::new(std::sync::Mutex::new(ManagementAttempts::default())),
             hub: crate::resp::global_redis_hub().clone(),
             updates,
             updates_open: true,
+            handshake_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HANDSHAKES)),
             connections: JoinSet::new(),
             resp_sessions: Arc::new(std::sync::Mutex::new(Some(JoinSet::new()))),
         })
@@ -206,8 +212,18 @@ impl axum::serve::Listener for ProtocolListener {
                     match change {
                         Ok(()) => {
                             let next = self.updates.borrow().clone();
-                            if let Err(e) = reload_tls(&mut self.tls, &next).await {
-                                tracing::warn!(error = %e, "TLS configuration reload rejected; retaining previous listener configuration");
+                            match TlsSettings::from_settings(&next) {
+                                Ok(parsed) if parsed == self.tls_settings => {}
+                                Ok(parsed) => {
+                                    if let Err(e) = reload_tls(&mut self.tls, &next).await {
+                                        tracing::warn!(error = %e, "TLS configuration reload rejected; retaining previous listener configuration");
+                                    } else {
+                                        self.tls_settings = parsed;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "TLS configuration reload rejected; retaining previous listener configuration");
+                                }
                             }
                         }
                         Err(_) => {
@@ -227,12 +243,19 @@ impl axum::serve::Listener for ProtocolListener {
                 accepted = self.listener.accept() => {
                     match accepted {
                         Ok((stream, peer)) => {
+                            let _ = stream.set_nodelay(true);
+                            let Ok(permit) = self.handshake_permits.clone().try_acquire_owned()
+                            else {
+                                tracing::warn!(%peer, "protocol handshake capacity reached; dropping connection");
+                                continue;
+                            };
                             let tls = self.tls.clone();
                             let settings = self.settings.clone();
                             let attempts = self.attempts.clone();
                             let hub = self.hub.clone();
                             let resp_sessions = self.resp_sessions.clone();
                             self.connections.spawn(async move {
+                                let _permit = permit;
                                 tokio::time::timeout(HANDSHAKE_TIMEOUT, async move {
                                     let io: Box<dyn ConnectionIo> = match tls {
                                         Some(acceptor) => Box::new(acceptor.accept(stream).await?),
@@ -265,6 +288,7 @@ impl axum::serve::Listener for ProtocolListener {
                         }
                         Err(e) => {
                             tracing::warn!(error = %e, "TCP accept failed");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
                         }
                     }
                 }

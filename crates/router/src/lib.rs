@@ -70,6 +70,33 @@ const AFFINITY_MAX_IDLE: u64 = 10_000;
 
 const AFFINITY_MAX_ENTRIES: usize = 1024;
 
+fn prune_affinity(affinity: &mut HashMap<String, (String, u64)>, current_seq: u64) {
+    if affinity.len() <= AFFINITY_MAX_ENTRIES {
+        return;
+    }
+    let cutoff = current_seq.saturating_sub(AFFINITY_MAX_IDLE);
+    affinity.retain(|_, (_, s)| *s >= cutoff);
+    if affinity.len() > AFFINITY_MAX_ENTRIES {
+        let mut seqs: Vec<u64> = affinity.values().map(|(_, s)| *s).collect();
+        let split = seqs.len() - AFFINITY_MAX_ENTRIES;
+        let (_, nth, _) = seqs.select_nth_unstable(split);
+        let min_keep = *nth;
+        affinity.retain(|_, (_, s)| *s >= min_keep);
+        if affinity.len() > AFFINITY_MAX_ENTRIES {
+            let excess = affinity.len() - AFFINITY_MAX_ENTRIES;
+            let mut tied: Vec<String> = affinity
+                .iter()
+                .filter(|(_, (_, s))| *s == min_keep)
+                .map(|(k, _)| k.clone())
+                .collect();
+            tied.sort_unstable();
+            for key in tied.into_iter().take(excess) {
+                affinity.remove(&key);
+            }
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Router {
     strategy: AtomicU8,
@@ -151,10 +178,7 @@ impl Router {
 
                     if let Some(key) = hint.affinity_key.as_deref() {
                         state.affinity.insert(key.to_string(), (chosen_id, seq));
-                        if state.affinity.len() > AFFINITY_MAX_ENTRIES {
-                            let cutoff = seq.saturating_sub(AFFINITY_MAX_IDLE);
-                            state.affinity.retain(|_, (_, s)| *s >= cutoff);
-                        }
+                        prune_affinity(&mut state.affinity, seq);
                     }
                 }
 
@@ -203,10 +227,7 @@ impl Router {
                         state
                             .affinity
                             .insert(key.to_string(), (chosen_id, next_seq));
-                        if state.affinity.len() > AFFINITY_MAX_ENTRIES {
-                            let cutoff = next_seq.saturating_sub(AFFINITY_MAX_IDLE);
-                            state.affinity.retain(|_, (_, seq)| *seq >= cutoff);
-                        }
+                        prune_affinity(&mut state.affinity, next_seq);
                     }
                 }
 

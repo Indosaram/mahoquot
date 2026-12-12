@@ -439,11 +439,19 @@ export function SharedKeysCard({
     setCopied(true);
   };
 
+  const copyPrefixTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyPrefixTimerRef.current), []);
+
   const handleCopyPrefix = async (key: ScopedApiKey) => {
     const toCopy = key.raw_key ?? key.key_prefix;
-    await navigator.clipboard.writeText(toCopy);
-    setCopiedPrefixId(key.id);
-    setTimeout(() => setCopiedPrefixId(null), 1500);
+    try {
+      await navigator.clipboard.writeText(toCopy);
+      setCopiedPrefixId(key.id);
+      window.clearTimeout(copyPrefixTimerRef.current);
+      copyPrefixTimerRef.current = window.setTimeout(() => setCopiedPrefixId(null), 1500);
+    } catch {
+      // Ignore denied or unavailable clipboard writes.
+    }
   };
 
   const topUpTokens = Number.parseInt(topUpAmount, 10);

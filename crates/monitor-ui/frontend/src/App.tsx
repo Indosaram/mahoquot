@@ -174,6 +174,8 @@ type AuthorizationSession = {
 
 export default function App() {
   const [surface, setSurface] = useState<Surface>(getInitialSurface);
+  const isCompactSurface = surface === "notch" || surface === "tray";
+  const [notchExpanded, setNotchExpanded] = useState(false);
   const { menu, openMenu, closeMenu } = useContextMenu();
 
   useEffect(() => {
@@ -196,10 +198,12 @@ export default function App() {
   const [committedBaseUrl, setCommittedBaseUrl] = useState(getGatewayBaseUrl);
   const endpoint = resolveGatewayEndpoint(committedBaseUrl);
   const [relayKey, setRelayKeyState] = useState(() => getLegacyRelayKey() ?? "");
-  const [secretResolved, setSecretResolved] = useState(() => Boolean(getLegacyRelayKey()));
+  const [secretResolved, setSecretResolved] = useState(
+    () => Boolean(getLegacyRelayKey()) || !Reflect.get(window, "__TAURI_INTERNALS__"),
+  );
   const [secretStoreError, setSecretStoreError] = useState<SecretStoreError | null>(null);
   const [secretRetry, setSecretRetry] = useState(0);
-  const [showRemaining, setShowRemainingState] = useState(getQuotaShowRemaining());
+  const [showRemaining, setShowRemainingState] = useState(() => getQuotaShowRemaining());
 
   const setShowRemaining = useCallback((value: boolean) => {
     setQuotaShowRemaining(value);
@@ -344,7 +348,11 @@ export default function App() {
   const [nativeSettingsBusy, setNativeSettingsBusy] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
-  const totp = useTotpVault(endpoint, surface !== "notch" && surface !== "tray");
+  const totp = useTotpVault(
+    endpoint,
+    surface !== "notch" && surface !== "tray",
+    surface === "settings",
+  );
 
   const reloadCliAgents = useCallback(async () => {
     const agents = await listCliAgents();
@@ -630,8 +638,16 @@ export default function App() {
   }, [clients]);
 
   useEffect(() => {
-    void reloadScopedKeys();
-  }, [reloadScopedKeys]);
+    if (!secretResolved || surface !== "settings") return;
+    if (typeof document === "undefined" || !document.hidden) {
+      void reloadScopedKeys();
+    }
+    const onVisibility = () => {
+      if (!document.hidden) void reloadScopedKeys();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [reloadScopedKeys, secretResolved, surface]);
 
   const historyRequest = useRef(0);
   const queryHistory = useCallback(
@@ -663,18 +679,44 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (surface !== "logs" && surface !== "settings") return;
+    if (!secretResolved || surface !== "settings") return;
     void queryHistory();
-  }, [queryHistory, surface]);
+  }, [queryHistory, secretResolved, surface]);
+
+  const missedLogTickWhileHiddenRef = useRef(false);
 
   // The gateway streams every new log line; the Logs surface consumes the tick
   // instead of polling. Only subscribe while that surface is mounted.
   useEffect(() => {
     if (surface !== "logs") return;
     liveLogsClosed.current = false;
-    return clients.management.subscribeLogs(
+    missedLogTickWhileHiddenRef.current = false;
+    let tickTimer: number | undefined;
+    const onVisibility = () => {
+      if (document.hidden || !missedLogTickWhileHiddenRef.current) return;
+      missedLogTickWhileHiddenRef.current = false;
+      window.clearTimeout(tickTimer);
+      tickTimer = undefined;
+      setLiveLogTick((tick) => tick + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribe = clients.management.subscribeLogs(
       (record) => {
-        if (record.kind === "request") setLiveLogTick((tick) => tick + 1);
+        if (record.kind !== "request") return;
+        if (document.hidden) {
+          missedLogTickWhileHiddenRef.current = true;
+          return;
+        }
+        if (tickTimer !== undefined) return;
+        tickTimer = window.setTimeout(() => {
+          tickTimer = undefined;
+          if (document.hidden) {
+            missedLogTickWhileHiddenRef.current = true;
+            return;
+          }
+          missedLogTickWhileHiddenRef.current = false;
+          setLiveLogTick((tick) => tick + 1);
+        }, 500);
       },
       // A dropped stream is an operational state, not an actionable failure:
       // record it without a banner (EventSource reconnects unless CLOSED).
@@ -682,6 +724,12 @@ export default function App() {
         liveLogsClosed.current = closed;
       },
     );
+    return () => {
+      missedLogTickWhileHiddenRef.current = false;
+      window.clearTimeout(tickTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe();
+    };
   }, [clients, surface]);
 
   const clearHistory = useCallback(
@@ -807,7 +855,17 @@ export default function App() {
     refreshNow,
     setCredentials,
     setLoadState,
-  } = useGatewayPolling(clients, rangeHistoryMinutes(overviewRange), surface === "logs");
+  } = useGatewayPolling(
+    clients,
+    isCompactSurface ? 0 : rangeHistoryMinutes(overviewRange),
+    surface === "logs",
+    {
+      includeTelemetry: !isCompactSurface,
+      includeModels: surface === "accounts" || surface === "settings",
+      paused: !secretResolved || (surface === "notch" && !notchExpanded),
+      allowInitialWhenPaused: secretResolved && surface === "notch" && !notchExpanded,
+    },
+  );
 
   // The tray's Refresh Usage asks the console to refresh instead of reloading
   // the webview: a reload re-parses the whole bundle and repeats every window's
@@ -835,7 +893,8 @@ export default function App() {
       .then((release) => {
         if (cancelled) release();
         else releases.push(release);
-      });
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       for (const release of releases) release();
@@ -1010,7 +1069,14 @@ export default function App() {
     setSettingsLoaded,
     saveProxySettings,
     saveProviderProxySettings,
-  } = useConnectionSettings({ clients, loadState, surface, setNotice, setPending });
+  } = useConnectionSettings({
+    clients,
+    loadState,
+    surface,
+    enabled: secretResolved && !isCompactSurface,
+    setNotice,
+    setPending,
+  });
 
   const [devinStatusBySlug, setDevinStatusBySlug] = useState<Record<string, DevinAccountStatus>>(
     {},
@@ -1072,13 +1138,15 @@ export default function App() {
   // so this keeps re-reading while degraded and stops once the gateway answers.
   useEffect(() => {
     // A phone shell supervises no gateway, so there is no failure record to read.
-    if (isRemoteOnlyShell()) return;
+    if (isCompactSurface || isRemoteOnlyShell()) return;
     if (loadState === "online") {
       setGatewayFailure(null);
       return;
     }
+    if (loadState === "relay-locked") return;
     let cancelled = false;
     const read = () => {
+      if (document.hidden) return;
       void getGatewayFailure()
         .then((failure) => {
           if (!cancelled) setGatewayFailure(failure);
@@ -1086,12 +1154,28 @@ export default function App() {
         .catch(() => undefined);
     };
     read();
-    const timer = window.setInterval(read, 3_000);
+    if (loadState === "stopped") {
+      return () => {
+        cancelled = true;
+      };
+    }
+    let timer = document.hidden ? undefined : window.setInterval(read, 3_000);
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearInterval(timer);
+        timer = undefined;
+      } else {
+        read();
+        if (timer === undefined) timer = window.setInterval(read, 3_000);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadState]);
+  }, [isCompactSurface, loadState]);
 
   useEffect(() => {
     if (surface !== "settings") return;
@@ -1193,7 +1277,6 @@ export default function App() {
   // Native hover is the sole notch-expansion owner (AGENTS). The shell
   // delivers it either through the synchronous DOM bridge or Tauri events;
   // App owns both subscriptions and NotchSurface only renders the result.
-  const [notchExpanded, setNotchExpanded] = useState(false);
   const [nativeCursor, setNativeCursor] = useState<NotchLocalPoint | null>(null);
   const [notchScroll, setNotchScroll] = useState<NotchScrollDelta | null>(null);
   useEffect(() => {
@@ -1308,7 +1391,7 @@ export default function App() {
     metric: overviewMetric,
     accounts,
     samples: telemetry,
-    enabled: surface === "overview",
+    enabled: secretResolved && surface === "overview",
   });
   // Empty saved order keeps alphabetical tabs. A saved order is display-only.
   const providers = useMemo(
@@ -2413,10 +2496,10 @@ export default function App() {
         clineQuotaDisplay={clineQuotaDisplay}
         fetchedAgoSecs={fetchedAt === null ? null : Math.round((Date.now() - fetchedAt) / 1000)}
         onRefresh={() => void refreshNow()}
-        onOpenConsole={() => void api?.core?.invoke("open_console")}
-        onQuit={() => void api?.core?.invoke("quit_app")}
-        onStartGateway={() => void api?.core?.invoke("start_gateway")}
-        onStopGateway={() => void api?.core?.invoke("stop_gateway")}
+        onOpenConsole={() => void api?.core?.invoke("open_console").catch(() => {})}
+        onQuit={() => void api?.core?.invoke("quit_app").catch(() => {})}
+        onStartGateway={() => void api?.core?.invoke("start_gateway").catch(() => {})}
+        onStopGateway={() => void api?.core?.invoke("stop_gateway").catch(() => {})}
       />
     );
   }
@@ -3213,7 +3296,9 @@ export default function App() {
                     <ChevronRight size={16} />
                   </button>
                 ))}
-                {authorization && authorization.provider === step.provider.glyph ? (
+                {authorization &&
+                (authorization.provider === step.provider.glyph ||
+                  step.provider.methods.some((method) => method.id === authorization.provider)) ? (
                   <div className="authorization-status">
                     <div>
                       <strong>{providerLabel(authorization.provider)} authorization</strong>

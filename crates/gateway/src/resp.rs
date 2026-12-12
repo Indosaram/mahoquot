@@ -20,6 +20,7 @@ pub const USAGE_REFRESH_PAYLOAD: &str = "{\"refresh\":true}";
 
 const DEFAULT_RETENTION_SECS: i64 = 60;
 const MAX_RETENTION_SECS: i64 = 3600;
+const MAX_QUEUE_ITEMS: usize = 16_384;
 const USAGE_SUBSCRIBER_BUFFER: usize = 256;
 const ERROR_SUBSCRIBER_BUFFER: usize = 256;
 
@@ -50,9 +51,10 @@ impl Queue {
             self.head = 0;
             return;
         }
-        let cutoff = now.checked_sub(retention).unwrap_or(now);
-        while self.head < self.items.len() && self.items[self.head].enqueued_at < cutoff {
-            self.head += 1;
+        if let Some(cutoff) = now.checked_sub(retention) {
+            while self.head < self.items.len() && self.items[self.head].enqueued_at < cutoff {
+                self.head += 1;
+            }
         }
     }
 
@@ -79,6 +81,10 @@ impl Queue {
 
     fn enqueue(&mut self, payload: Bytes, now: Instant, retention: Duration) {
         self.prune(now, retention);
+        let live = self.items.len().saturating_sub(self.head);
+        if live >= MAX_QUEUE_ITEMS {
+            self.head += live - MAX_QUEUE_ITEMS + 1;
+        }
         self.items.push(QueueItem {
             enqueued_at: now,
             payload,
@@ -90,10 +96,11 @@ impl Queue {
         if self.subscribers.is_empty() {
             return false;
         }
+        let mut delivered = 0usize;
         let mut disconnected = Vec::new();
         for (&id, sender) in &self.subscribers {
             match sender.try_send(payload.clone()) {
-                Ok(()) => {}
+                Ok(()) => delivered += 1,
                 Err(mpsc::error::TrySendError::Full(_))
                 | Err(mpsc::error::TrySendError::Closed(_)) => {
                     disconnected.push(id);
@@ -103,7 +110,7 @@ impl Queue {
         for id in disconnected {
             self.subscribers.remove(&id);
         }
-        true
+        delivered > 0
     }
 
     fn subscribe(
@@ -140,6 +147,23 @@ impl Queue {
         self.maybe_compact();
         out
     }
+
+    fn pop_newest(&mut self, count: usize, now: Instant, retention: Duration) -> Vec<Bytes> {
+        self.prune(now, retention);
+        let available = self.items.len().saturating_sub(self.head);
+        if available == 0 || count == 0 {
+            return Vec::new();
+        }
+        let pop_count = count.min(available);
+        let mut out = Vec::with_capacity(pop_count);
+        for _ in 0..pop_count {
+            if let Some(item) = self.items.pop() {
+                out.push(item.payload);
+            }
+        }
+        self.maybe_compact();
+        out
+    }
 }
 
 pub struct RedisQueueHub {
@@ -172,8 +196,14 @@ impl RedisQueueHub {
     pub fn set_enabled(&self, value: bool) {
         self.enabled.store(value, Ordering::SeqCst);
         if !value {
-            self.global_usage.lock().unwrap().clear();
-            self.global_errors.lock().unwrap().clear();
+            self.global_usage
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+            self.global_errors
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
         }
     }
 
@@ -213,7 +243,7 @@ impl RedisQueueHub {
         if !self.enabled() || !self.usage_statistics_enabled() || payload.is_empty() {
             return;
         }
-        let mut q = self.global_usage.lock().unwrap();
+        let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
         if q.publish_to_subscribers(&payload) {
             return;
         }
@@ -226,7 +256,7 @@ impl RedisQueueHub {
         if !self.enabled() || payload.is_empty() {
             return;
         }
-        let mut q = self.global_errors.lock().unwrap();
+        let mut q = self.global_errors.lock().unwrap_or_else(|p| p.into_inner());
         q.publish_to_subscribers(&payload);
     }
 
@@ -234,10 +264,20 @@ impl RedisQueueHub {
         if !self.enabled() || count == 0 {
             return Vec::new();
         }
-        let mut q = self.global_usage.lock().unwrap();
+        let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         let retention = self.retention_duration();
         q.pop_oldest(count, now, retention)
+    }
+
+    pub fn pop_newest_usage(&self, count: usize) -> Vec<Bytes> {
+        if !self.enabled() || count == 0 {
+            return Vec::new();
+        }
+        let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        let retention = self.retention_duration();
+        q.pop_newest(count, now, retention)
     }
 
     pub fn queue_len(&self, channel: &str) -> Option<usize> {
@@ -246,7 +286,7 @@ impl RedisQueueHub {
         }
         match channel.to_ascii_lowercase().trim() {
             REDIS_USAGE_CHANNEL => {
-                let mut q = self.global_usage.lock().unwrap();
+                let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
                 let now = Instant::now();
                 let retention = self.retention_duration();
                 Some(q.len(now, retention))
@@ -257,23 +297,23 @@ impl RedisQueueHub {
     }
 
     pub fn subscribe_usage(&self) -> (mpsc::Receiver<Bytes>, Box<dyn FnOnce() + Send + 'static>) {
-        let mut q = self.global_usage.lock().unwrap();
+        let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
         let initial = Bytes::from_static(USAGE_SUPPORT_REFRESH_PAYLOAD.as_bytes());
         let (rx, id) = q.subscribe(USAGE_SUBSCRIBER_BUFFER, Some(initial));
         let queue = Arc::clone(&self.global_usage);
         let unsub = Box::new(move || {
-            let mut q = queue.lock().unwrap();
+            let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
             q.unsubscribe(id);
         });
         (rx, unsub)
     }
 
     pub fn subscribe_errors(&self) -> (mpsc::Receiver<Bytes>, Box<dyn FnOnce() + Send + 'static>) {
-        let mut q = self.global_errors.lock().unwrap();
+        let mut q = self.global_errors.lock().unwrap_or_else(|p| p.into_inner());
         let (rx, id) = q.subscribe(ERROR_SUBSCRIBER_BUFFER, None);
         let queue = Arc::clone(&self.global_errors);
         let unsub = Box::new(move || {
-            let mut q = queue.lock().unwrap();
+            let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
             q.unsubscribe(id);
         });
         (rx, unsub)
@@ -283,7 +323,7 @@ impl RedisQueueHub {
         if !self.enabled() {
             return;
         }
-        let mut q = self.global_usage.lock().unwrap();
+        let mut q = self.global_usage.lock().unwrap_or_else(|p| p.into_inner());
         let payload = Bytes::from_static(USAGE_REFRESH_PAYLOAD.as_bytes());
         q.publish_to_subscribers(&payload);
     }
@@ -526,23 +566,42 @@ fn check_management_auth(
             .as_ref()
             .is_some_and(|s| s.remote_management.allow_remote);
     let missing = password.is_empty();
+    let now = Instant::now();
+    if !missing && secret.starts_with("$2") {
+        let cached = attempts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .verify_cached(ip, allow_remote, secret, password, now)?;
+        if cached {
+            return Ok(());
+        }
+    }
     let _permit = attempts
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .begin_verification(ip, allow_remote, Instant::now())?;
+        .begin_verification(ip, allow_remote, now)?;
 
-    let valid = if missing {
-        false
+    let (valid, cache_bcrypt) = if missing {
+        (false, false)
     } else if !env_secret.is_empty() && constant_time_eq(&env_secret, password) {
-        true
+        (true, false)
     } else if secret.starts_with("$2") {
-        bcrypt::verify(password, secret).unwrap_or(false)
+        let matched = bcrypt::verify(password, secret).unwrap_or(false);
+        (matched, matched)
     } else {
-        !secret.is_empty() && constant_time_eq(secret, password)
+        (
+            !secret.is_empty() && constant_time_eq(secret, password),
+            false,
+        )
     };
 
+    let finish_now = Instant::now();
     let mut lock = attempts.lock().unwrap_or_else(|p| p.into_inner());
-    lock.authenticate(ip, allow_remote, valid, missing, Instant::now())
+    let result = lock.authenticate(ip, allow_remote, valid, missing, finish_now);
+    if result.is_ok() && cache_bcrypt {
+        lock.record_verified_cache(secret, password, finish_now);
+    }
+    result
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -578,6 +637,89 @@ fn parse_pop_count(args: &[String]) -> Result<(usize, bool), String> {
         return Err("value is not an integer or out of range".to_string());
     }
     Ok((count as usize, true))
+}
+
+async fn check_management_auth_async(
+    settings: Option<Arc<SettingsStore>>,
+    attempts: Arc<Mutex<ManagementAttempts>>,
+    peer: SocketAddr,
+    password: String,
+) -> Result<(), (axum::http::StatusCode, String)> {
+    use axum::http::StatusCode;
+    if password.is_empty() {
+        return check_management_auth(settings.as_deref(), &attempts, peer, "");
+    }
+    let (secret, allow_remote_cfg) = settings
+        .as_ref()
+        .map(|s| {
+            let current = s.current();
+            (
+                current.remote_management.secret_key.clone(),
+                current.remote_management.allow_remote,
+            )
+        })
+        .unwrap_or_default();
+    let env_secret = std::env::var("MANAGEMENT_PASSWORD").unwrap_or_default();
+
+    if secret.is_empty() && env_secret.is_empty() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "remote management disabled".to_string(),
+        ));
+    }
+
+    let ip = peer.ip();
+    let allow_remote = !env_secret.is_empty() || allow_remote_cfg;
+    let now = Instant::now();
+    if secret.starts_with("$2") {
+        let cached = attempts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .verify_cached(ip, allow_remote, &secret, &password, now)?;
+        if cached {
+            return Ok(());
+        }
+    }
+
+    let permit = attempts
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .begin_verification(ip, allow_remote, now)?;
+
+    let (valid, cache_bcrypt) =
+        if !env_secret.is_empty() && constant_time_eq(&env_secret, &password) {
+            drop(permit);
+            (true, false)
+        } else if secret.starts_with("$2") {
+            let verify_password = password.clone();
+            let verify_secret = secret.clone();
+            let matched = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                bcrypt::verify(&verify_password, &verify_secret).unwrap_or(false)
+            })
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "authentication worker failed".to_string(),
+                )
+            })?;
+            (matched, matched)
+        } else {
+            drop(permit);
+            (
+                !secret.is_empty() && constant_time_eq(&secret, &password),
+                false,
+            )
+        };
+
+    let finish_now = Instant::now();
+    let mut lock = attempts.lock().unwrap_or_else(|p| p.into_inner());
+    let result = lock.authenticate(ip, allow_remote, valid, false, finish_now);
+    if result.is_ok() && cache_bcrypt {
+        lock.record_verified_cache(&secret, &password, finish_now);
+    }
+    result
 }
 
 pub async fn handle_redis_connection(
@@ -618,7 +760,13 @@ pub async fn handle_redis_connection(
         let cmd = args[0].to_ascii_uppercase();
 
         if cmd != "AUTH" && !authed {
-            let auth_res = check_management_auth(settings.as_deref(), &attempts, peer, "");
+            let auth_res = check_management_auth_async(
+                settings.clone(),
+                Arc::clone(&attempts),
+                peer,
+                String::new(),
+            )
+            .await;
             if let Err((status, msg)) = auth_res {
                 if status == axum::http::StatusCode::FORBIDDEN && msg.starts_with("IP banned") {
                     let _ = write_error(&mut stream, &format!("ERR {msg}")).await;
@@ -634,7 +782,13 @@ pub async fn handle_redis_connection(
         match cmd.as_str() {
             "AUTH" => {
                 let Some(password) = parse_auth_password(&args) else {
-                    let auth_res = check_management_auth(settings.as_deref(), &attempts, peer, "");
+                    let auth_res = check_management_auth_async(
+                        settings.clone(),
+                        Arc::clone(&attempts),
+                        peer,
+                        String::new(),
+                    )
+                    .await;
                     if let Err((status, msg)) = auth_res {
                         if status == axum::http::StatusCode::FORBIDDEN
                             && msg.starts_with("IP banned")
@@ -651,7 +805,14 @@ pub async fn handle_redis_connection(
                     continue;
                 };
 
-                match check_management_auth(settings.as_deref(), &attempts, peer, &password) {
+                match check_management_auth_async(
+                    settings.clone(),
+                    Arc::clone(&attempts),
+                    peer,
+                    password,
+                )
+                .await
+                {
                     Ok(()) => {
                         authed = true;
                         if write_simple_string(&mut stream, "OK").await.is_err() {
@@ -729,7 +890,11 @@ pub async fn handle_redis_connection(
                     .await;
                     continue;
                 }
-                let items = hub.pop_oldest_usage(count);
+                let items = if cmd == "RPOP" {
+                    hub.pop_newest_usage(count)
+                } else {
+                    hub.pop_oldest_usage(count)
+                };
                 if has_count {
                     if write_array_of_bulk_strings(&mut stream, &items)
                         .await
@@ -920,7 +1085,7 @@ mod tests {
         let local: SocketAddr = "127.0.0.1:18840".parse().unwrap();
         let remote: SocketAddr = "192.0.2.1:18840".parse().unwrap();
         let mut permits = Vec::new();
-        for _ in 0..128 {
+        for _ in 0..crate::management::gate::MAX_CONCURRENT_VERIFIERS {
             permits.push(
                 attempts
                     .lock()

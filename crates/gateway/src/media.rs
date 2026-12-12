@@ -23,6 +23,25 @@ use tokio::sync::RwLock;
 const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
 const MAX_FIELD: usize = 64 * 1024;
 const VIDEO_BINDING_TTL: Duration = Duration::from_secs(3 * 60 * 60);
+const MAX_VIDEO_BINDINGS: usize = 4096;
+const MAX_MEDIA_UPSTREAM_BYTES: usize = 64 * 1024 * 1024;
+
+async fn read_bounded_bytes(mut response: reqwest::Response, limit: usize) -> Result<Bytes, ()> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(());
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
 
 #[derive(Clone)]
 struct VideoBinding {
@@ -73,6 +92,16 @@ async fn bind_video(
             .next_expiry
             .map_or(expires_at, |next| next.min(expires_at)),
     );
+    if !bindings.entries.contains_key(id) && bindings.entries.len() >= MAX_VIDEO_BINDINGS {
+        if let Some(oldest) = bindings
+            .entries
+            .iter()
+            .min_by_key(|(_, value)| value.expires_at)
+            .map(|(key, _)| key.clone())
+        {
+            bindings.entries.remove(&oldest);
+        }
+    }
     bindings.entries.insert(
         id.to_owned(),
         VideoBinding {
@@ -87,11 +116,20 @@ async fn bind_video(
 }
 
 async fn bound_video(id: &str) -> Option<VideoBinding> {
+    let now = Instant::now();
+    {
+        let bindings = video_bindings().read().await;
+        match bindings.entries.get(id) {
+            Some(binding) if binding.expires_at > now => return Some(binding.clone()),
+            None => return None,
+            Some(_) => {}
+        }
+    }
     let mut bindings = video_bindings().write().await;
     if bindings
         .entries
         .get(id)
-        .is_some_and(|binding| binding.expires_at <= Instant::now())
+        .is_some_and(|binding| binding.expires_at <= now)
     {
         bindings.entries.remove(id);
     }
@@ -174,7 +212,7 @@ async fn video_request(
     };
     let status = response.status();
     let source_headers = response.headers().clone();
-    let bytes = match response.bytes().await {
+    let bytes = match read_bounded_bytes(response, MAX_MEDIA_UPSTREAM_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => return error(StatusCode::BAD_GATEWAY, "media_upstream_failed"),
     };
@@ -215,6 +253,9 @@ pub async fn videos(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    if content_type.starts_with("multipart/form-data") {
+        return error(StatusCode::NOT_IMPLEMENTED, "video_multipart_unsupported");
+    }
     let raw = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD as usize).await {
         Ok(raw) => raw,
         Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "video_upload_too_large"),
@@ -223,9 +264,6 @@ pub async fn videos(
         Ok(value) if value.is_object() => value,
         _ => return error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
-    if content_type.starts_with("multipart/form-data") {
-        return error(StatusCode::NOT_IMPLEMENTED, "video_multipart_unsupported");
-    }
     let model = payload
         .get("model")
         .and_then(Value::as_str)
@@ -241,7 +279,6 @@ pub async fn videos(
         return error(StatusCode::BAD_REQUEST, "invalid_video_request");
     }
     let path = video_upstream_path(&path).to_owned();
-    let original = payload.clone();
     let (member, mapped) = match select(&state, &auth, &model, ModelCapability::Video) {
         Ok(selected) => selected,
         Err(_) => {
@@ -252,25 +289,27 @@ pub async fn videos(
             );
         }
     };
+    let settings = state.settings.current();
+    let original = (!settings.payload.extra.is_empty()).then(|| payload.clone());
     payload["model"] = json!(mapped);
-    if state
-        .settings
-        .current()
-        .payload
-        .apply(
-            &mut payload,
-            &crate::management::settings::PayloadContext {
-                model: &mapped,
-                requested_model: &model,
-                protocol: "openai",
-                from_protocol: "openai-video",
-                headers: &headers,
-                original: &original,
-            },
-        )
-        .is_err()
-    {
-        return error(StatusCode::BAD_REQUEST, "invalid_payload");
+    if let Some(original) = original.as_ref() {
+        if settings
+            .payload
+            .apply(
+                &mut payload,
+                &crate::management::settings::PayloadContext {
+                    model: &mapped,
+                    requested_model: &model,
+                    protocol: "openai",
+                    from_protocol: "openai-video",
+                    headers: &headers,
+                    original,
+                },
+            )
+            .is_err()
+        {
+            return error(StatusCode::BAD_REQUEST, "invalid_payload");
+        }
     }
     let idempotency = headers
         .get("x-idempotency-key")
@@ -300,7 +339,7 @@ pub async fn videos(
         Err(_) => return error(StatusCode::BAD_GATEWAY, "media_upstream_failed"),
     };
     let status = response.status();
-    let bytes = match response.bytes().await {
+    let bytes = match read_bounded_bytes(response, MAX_MEDIA_UPSTREAM_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => return error(StatusCode::BAD_GATEWAY, "media_upstream_failed"),
     };
@@ -440,7 +479,7 @@ pub async fn openai_videos(
         let source_headers = response.headers().clone();
         if !status.is_success() {
             drop(activity);
-            let bytes = match response.bytes().await {
+            let bytes = match read_bounded_bytes(response, MAX_MEDIA_UPSTREAM_BYTES).await {
                 Ok(bytes) => bytes,
                 Err(_) => return error(StatusCode::BAD_GATEWAY, "media_upstream_failed"),
             };
@@ -767,26 +806,27 @@ pub async fn speech(
         Ok(selected) => selected,
         Err(response) => return response,
     };
-    let original = payload.clone();
+    let settings = state.settings.current();
+    let original = (!settings.payload.extra.is_empty()).then(|| payload.clone());
     payload["model"] = json!(mapped);
-    if state
-        .settings
-        .current()
-        .payload
-        .apply(
-            &mut payload,
-            &crate::management::settings::PayloadContext {
-                model: &mapped,
-                requested_model: &model,
-                protocol: "openai",
-                from_protocol: "openai-speech",
-                headers: &headers,
-                original: &original,
-            },
-        )
-        .is_err()
-    {
-        return error(StatusCode::BAD_REQUEST, "invalid_payload");
+    if let Some(original) = original.as_ref() {
+        if settings
+            .payload
+            .apply(
+                &mut payload,
+                &crate::management::settings::PayloadContext {
+                    model: &mapped,
+                    requested_model: &model,
+                    protocol: "openai",
+                    from_protocol: "openai-speech",
+                    headers: &headers,
+                    original,
+                },
+            )
+            .is_err()
+        {
+            return error(StatusCode::BAD_REQUEST, "invalid_payload");
+        }
     }
     relay(
         state,
@@ -941,26 +981,27 @@ pub async fn image_edits(
             Ok(selected) => selected,
             Err(response) => return response,
         };
-        let original = payload.clone();
+        let settings = state.settings.current();
+        let original = (!settings.payload.extra.is_empty()).then(|| payload.clone());
         payload["model"] = json!(mapped);
-        if state
-            .settings
-            .current()
-            .payload
-            .apply(
-                &mut payload,
-                &crate::management::settings::PayloadContext {
-                    model: &mapped,
-                    requested_model: &model,
-                    protocol: "openai",
-                    from_protocol: "openai",
-                    headers: &parts.headers,
-                    original: &original,
-                },
-            )
-            .is_err()
-        {
-            return error(StatusCode::BAD_REQUEST, "invalid_payload");
+        if let Some(original) = original.as_ref() {
+            if settings
+                .payload
+                .apply(
+                    &mut payload,
+                    &crate::management::settings::PayloadContext {
+                        model: &mapped,
+                        requested_model: &model,
+                        protocol: "openai",
+                        from_protocol: "openai",
+                        headers: &parts.headers,
+                        original,
+                    },
+                )
+                .is_err()
+            {
+                return error(StatusCode::BAD_REQUEST, "invalid_payload");
+            }
         }
         return relay(
             state,

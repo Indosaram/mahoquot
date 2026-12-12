@@ -5,6 +5,7 @@ import { type ChartContextValue, useChart } from "./chart-context";
 import {
   backingSize,
   bloomLayerStyle,
+  createPixelBuffer,
   easeInOutCubic,
   paintColumn,
   prefersReducedMotion,
@@ -53,6 +54,7 @@ function startCartesianLoop({
   off.height = rows;
   const octx = off.getContext("2d");
   if (!octx) return undefined;
+  const buffer = createPixelBuffer(octx, cols, rows);
 
   // Bloom layer: a blurred, additive copy of the crisp canvas.
   const bloomCtx = bloomCanvas?.getContext("2d") ?? null;
@@ -69,7 +71,8 @@ function startCartesianLoop({
 
   // `reveal` (0–1) sweeps the fill in left-to-right on first paint.
   const paintFill = (intensity: number, reveal: number) => {
-    octx.clearRect(0, 0, cols, rows);
+    if (buffer) buffer.clear();
+    else octx.clearRect(0, 0, cols, rows);
     const s = state.current;
     const stacked = s.stackType === "stacked" || s.stackType === "percent";
     const revealCols = Math.ceil(reveal * cols);
@@ -92,18 +95,30 @@ function startCartesianLoop({
         // so order the pair (a no-op for the common positive case).
         const a = cur.top[x] ?? 0;
         const b = cur.floor[x] ?? 0;
-        paintColumn(octx, x, Math.min(a, b), Math.max(a, b), seed, {
-          variant,
-          intensity,
-          dim,
-          stacked: stacked && !isLine,
-          sparse,
-        });
+        paintColumn(
+          octx,
+          x,
+          Math.min(a, b),
+          Math.max(a, b),
+          seed,
+          {
+            variant,
+            intensity,
+            dim,
+            stacked: stacked && !isLine,
+            sparse,
+          },
+          buffer,
+        );
       }
     });
+    if (buffer) buffer.flush(octx);
   };
 
+  const WINK_INTERVAL_MS = 100;
   let raf = 0;
+  let winkTimer: number | null = null;
+  let winkPending = false;
   let tick = 0;
   let last = 0;
   let animStart = 0;
@@ -112,22 +127,61 @@ function startCartesianLoop({
   let entranceReported = !animate;
   let intensity = 0;
   let needsFill = true;
+  let bloomWasActive = false;
   let lastPaintSig = "";
   let lastSelected: string | null | undefined = Symbol() as never;
   let lastMarker: number | null | undefined = Symbol() as never;
 
+  const isHidden = () => document.hidden || document.visibilityState === "hidden";
+  const clearWinkTimer = () => {
+    if (winkTimer !== null) {
+      window.clearTimeout(winkTimer);
+      winkTimer = null;
+    }
+  };
   const requestDraw = () => {
-    if (raf || document.visibilityState === "hidden") return;
+    if (raf || isHidden()) return;
     raf = requestAnimationFrame(draw);
   };
+  const scheduleWink = () => {
+    if (winkTimer !== null || raf || reduce || isHidden()) return;
+    winkTimer = window.setTimeout(() => {
+      winkTimer = null;
+      if (isHidden()) return;
+      const s = state.current;
+      if (!(s.isMouseInChart || s.hovered) || reduce) return;
+      winkPending = true;
+      requestDraw();
+    }, WINK_INTERVAL_MS);
+  };
+  const wake = () => {
+    const s = state.current;
+    if (!(s.isMouseInChart || s.hovered) || reduce || isHidden()) {
+      clearWinkTimer();
+      winkPending = false;
+    }
+    requestDraw();
+  };
   const onVisibilityChange = () => {
-    if (document.visibilityState === "visible") requestDraw();
+    if (isHidden()) {
+      clearWinkTimer();
+      winkPending = false;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      return;
+    }
+    requestDraw();
   };
 
   const draw = (now: number) => {
     raf = 0;
     const s = state.current;
-    if (!s.ready) return;
+    if (!s.ready) {
+      clearWinkTimer();
+      return;
+    }
     const tgt = targets.current;
     if (s.revision !== lastRevision) {
       lastRevision = s.revision;
@@ -194,7 +248,10 @@ function startCartesianLoop({
     const markerChanged = marker !== lastMarker;
     lastMarker = marker;
     const hoverActive = s.isMouseInChart || s.hovered;
-    const winkDue = hoverActive && !reduce && now - last >= 100;
+    const bloomActive = s.bloom !== "off" && (!s.bloomOnHover || hoverActive);
+    const bloomChanged = bloomCtx !== null && bloomActive !== bloomWasActive;
+    const winkDue = hoverActive && !reduce && (winkPending || now - last >= WINK_INTERVAL_MS);
+    winkPending = false;
     // Repaint when a tweak-driven paint input changes (variant, stacking) so
     // the panel updates the fill live — without resetting the entrance reveal.
     const paintSig = `${s.stackType}|${s.configKeys
@@ -208,7 +265,18 @@ function startCartesianLoop({
     if (
       !(needsFill || moving || settling || winkDue || markerChanged || progChanged || sigChanged)
     ) {
-      if (hoverActive && !reduce) requestDraw();
+      if (bloomChanged && bloomCtx) {
+        if (bloomActive) {
+          bloomCtx.clearRect(0, 0, cols, rows);
+          bloomCtx.drawImage(canvas, 0, 0);
+          bloomWasActive = true;
+        } else {
+          bloomCtx.clearRect(0, 0, cols, rows);
+          bloomWasActive = false;
+        }
+      }
+      if (hoverActive && !reduce) scheduleWink();
+      else clearWinkTimer();
       return;
     }
     if (progChanged) {
@@ -216,6 +284,7 @@ function startCartesianLoop({
       needsFill = true;
     }
     if (winkDue) {
+      clearWinkTimer();
       last = now;
       tick += 1;
     }
@@ -245,7 +314,7 @@ function startCartesianLoop({
         // Full-height column + a chunky marker block at the point — the
         // series colour at higher opacity, so it reads on either theme.
         c.fillStyle = rgb(seed.fill, 1, 0.55);
-        for (let y = my; y < rows; y++) c.fillRect(mx, y, 1, 1);
+        if (my < rows) c.fillRect(mx, my, 1, rows - my);
         c.fillStyle = rgb(seed.fill);
         c.fillRect(mx - 1, my - 1, 3, 3);
       }
@@ -279,19 +348,33 @@ function startCartesianLoop({
     }
 
     if (bloomCtx) {
-      bloomCtx.clearRect(0, 0, cols, rows);
-      bloomCtx.drawImage(canvas, 0, 0);
+      if (bloomActive) {
+        bloomCtx.clearRect(0, 0, cols, rows);
+        bloomCtx.drawImage(canvas, 0, 0);
+        bloomWasActive = true;
+      } else if (bloomWasActive) {
+        bloomCtx.clearRect(0, 0, cols, rows);
+        bloomWasActive = false;
+      }
     }
-    if (moving || settling || prog < 1 || (hoverActive && !reduce)) requestDraw();
+    if (moving || settling || prog < 1) {
+      clearWinkTimer();
+      requestDraw();
+    } else if (hoverActive && !reduce) {
+      scheduleWink();
+    } else {
+      clearWinkTimer();
+    }
   };
 
-  installWake(requestDraw);
+  installWake(wake);
   document.addEventListener("visibilitychange", onVisibilityChange);
   requestDraw();
   return () => {
     installWake(null);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     cancelAnimationFrame(raf);
+    clearWinkTimer();
   };
 }
 
@@ -366,7 +449,7 @@ export function CartesianCanvas() {
     targetsRef.current = targets;
     starsRef.current = stars;
     wakeRef.current?.();
-  });
+  }, [ctx, targets, stars]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

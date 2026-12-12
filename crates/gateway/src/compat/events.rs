@@ -142,35 +142,35 @@ impl SseParser {
     }
 
     fn decode_codex(&mut self, frame: &[u8], out: &mut Vec<CodexEvent>) {
-        if self.terminal {
+        if self.terminal || frame == b"[DONE]" {
             return;
         }
+        let Ok(value) = serde_json::from_slice::<Value>(frame) else {
+            return;
+        };
         let start = out.len();
-        if let Ok(value) = serde_json::from_slice::<Value>(frame) {
-            let index = value
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let arguments = match value.get("type").and_then(Value::as_str) {
-                Some("response.function_call_arguments.done") => value.get("arguments"),
-                Some("response.output_item.done")
-                    if value.pointer("/item/type").and_then(Value::as_str)
-                        == Some("function_call") =>
-                {
-                    value.pointer("/item/arguments")
-                }
-                _ => None,
-            };
-            if let Some(arguments) = arguments.and_then(Value::as_str) {
-                if !arguments.is_empty() && self.arguments_delivered.insert(index) {
-                    out.push(CodexEvent::ToolArgsDelta {
-                        output_index: index,
-                        delta: arguments.to_string(),
-                    });
-                }
+        let index = value
+            .get("output_index")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let arguments = match value.get("type").and_then(Value::as_str) {
+            Some("response.function_call_arguments.done") => value.get("arguments"),
+            Some("response.output_item.done")
+                if value.pointer("/item/type").and_then(Value::as_str) == Some("function_call") =>
+            {
+                value.pointer("/item/arguments")
+            }
+            _ => None,
+        };
+        if let Some(arguments) = arguments.and_then(Value::as_str) {
+            if !arguments.is_empty() && self.arguments_delivered.insert(index) {
+                out.push(CodexEvent::ToolArgsDelta {
+                    output_index: index,
+                    delta: arguments.to_string(),
+                });
             }
         }
-        Self::decode(frame, out);
+        Self::decode_value(&value, out);
         for event in &out[start..] {
             if let CodexEvent::ToolArgsDelta {
                 output_index,
@@ -196,28 +196,45 @@ impl SseParser {
     /// is emitted exactly once instead of on every remaining chunk.
     pub fn push_raw_data(
         &mut self,
-        chunk: &[u8],
+        mut chunk: &[u8],
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), SseLimitError> {
         if self.failure.is_some() {
             return Ok(());
         }
-        for &byte in chunk {
-            if self.after_cr && byte == b'\n' {
+        while !chunk.is_empty() {
+            if self.after_cr {
                 self.after_cr = false;
-                continue;
+                if chunk[0] == b'\n' {
+                    chunk = &chunk[1..];
+                    continue;
+                }
             }
-            self.after_cr = byte == b'\r';
-            if byte == b'\r' || byte == b'\n' {
-                let line = std::mem::take(&mut self.buf);
-                if let Err(error) = self.consume_line(&line, out) {
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n' || b == b'\r') {
+                let delim = chunk[pos];
+                let segment = &chunk[..pos];
+                chunk = &chunk[pos + 1..];
+                self.after_cr = delim == b'\r';
+                if self.buf.len().saturating_add(segment.len()) > MAX_SSE_LINE_BYTES {
+                    return Err(self.record_failure(SseLimitError::Line));
+                }
+                let result = if self.buf.is_empty() {
+                    Self::consume_line_data(&mut self.data, segment, out)
+                } else {
+                    self.buf.extend_from_slice(segment);
+                    let res = Self::consume_line_data(&mut self.data, &self.buf, out);
+                    self.buf.clear();
+                    res
+                };
+                if let Err(error) = result {
                     return Err(self.record_failure(error));
                 }
             } else {
-                self.buf.push(byte);
-                if self.buf.len() > MAX_SSE_LINE_BYTES {
+                if self.buf.len().saturating_add(chunk.len()) > MAX_SSE_LINE_BYTES {
                     return Err(self.record_failure(SseLimitError::Line));
                 }
+                self.buf.extend_from_slice(chunk);
+                break;
             }
         }
         Ok(())
@@ -249,40 +266,41 @@ impl SseParser {
         self.failure = Some(error);
         // Release the buffers immediately: a breached stream must not keep the
         // memory it already accumulated while the failure works downstream.
-        self.buf.clear();
-        self.data.clear();
+        let _ = std::mem::take(&mut self.buf);
+        let _ = std::mem::take(&mut self.data);
         error
     }
 
     fn consume_line(&mut self, line: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), SseLimitError> {
+        Self::consume_line_data(&mut self.data, line, out)
+    }
+
+    fn consume_line_data(
+        data: &mut Vec<u8>,
+        line: &[u8],
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), SseLimitError> {
         if line.is_empty() {
-            if !self.data.is_empty() {
-                self.data.pop();
-                out.push(std::mem::take(&mut self.data));
+            if !data.is_empty() {
+                data.pop();
+                out.push(std::mem::take(data));
             }
         } else if let Some(payload) = line.strip_prefix(b"data:") {
-            self.data
-                .extend_from_slice(payload.strip_prefix(b" ").unwrap_or(payload));
-            self.data.push(b'\n');
-            if self.data.len() > MAX_SSE_FRAME_BYTES {
+            data.extend_from_slice(payload.strip_prefix(b" ").unwrap_or(payload));
+            data.push(b'\n');
+            if data.len() > MAX_SSE_FRAME_BYTES {
                 return Err(SseLimitError::Frame);
             }
         } else if line == b"data" {
-            self.data.push(b'\n');
-            if self.data.len() > MAX_SSE_FRAME_BYTES {
+            data.push(b'\n');
+            if data.len() > MAX_SSE_FRAME_BYTES {
                 return Err(SseLimitError::Frame);
             }
         }
         Ok(())
     }
 
-    fn decode(payload: &[u8], out: &mut Vec<CodexEvent>) {
-        if payload == b"[DONE]" {
-            return;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(payload) else {
-            return;
-        };
+    fn decode_value(value: &Value, out: &mut Vec<CodexEvent>) {
         if value.get("type").and_then(Value::as_str) == Some("response.incomplete")
             && value.pointer("/response/error").is_none_or(Value::is_null)
             && matches!(
@@ -306,7 +324,7 @@ impl SseParser {
             });
             return;
         }
-        if let Some(event) = classify(&value) {
+        if let Some(event) = classify(value) {
             out.push(event);
         }
     }
@@ -408,7 +426,7 @@ fn parse_usage(usage: &Value) -> Usage {
     let total_tokens = usage
         .get("total_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or_else(|| prompt_tokens + completion_tokens);
+        .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
     let cached_tokens = usage
         .pointer("/input_tokens_details/cached_tokens")
         .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))

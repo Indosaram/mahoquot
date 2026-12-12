@@ -31,22 +31,67 @@ pub type ProxyPublisher = Arc<dyn Fn(Arc<crate::proxy_policy::ProxySnapshot>) + 
 
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), SettingsError> {
     use std::io::Write;
-    let temp = path.with_extension(format!("tmp{}", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    const MAX_TEMP_ATTEMPTS: usize = 32;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|source| SettingsError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut opened = None;
+    let mut last_err = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+        match options.open(&temp) {
+            Ok(file) => {
+                opened = Some((temp, file));
+                break;
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(source);
+            }
+            Err(source) => {
+                return Err(SettingsError::Write {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+    let (temp, mut file) = match opened {
+        Some(pair) => pair,
+        None => {
+            return Err(SettingsError::Write {
+                path: path.to_path_buf(),
+                source: last_err.unwrap_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "exhausted temp file attempts",
+                    )
+                }),
+            });
+        }
+    };
     let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-        }
+        drop(file);
         std::fs::rename(&temp, path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
         Ok(())
     })();
     result.map_err(|source| {
@@ -56,6 +101,27 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), Settings
             source,
         }
     })
+}
+
+fn only_scoped_key_token_used_changed(prev: &Settings, next: &Settings) -> bool {
+    if prev.scoped_api_keys.len() != next.scoped_api_keys.len()
+        || !prev
+            .scoped_api_keys
+            .iter()
+            .zip(&next.scoped_api_keys)
+            .any(|(a, b)| a.token_used != b.token_used)
+    {
+        return false;
+    }
+    let mut prev_norm = prev.clone();
+    let mut next_norm = next.clone();
+    for key in &mut prev_norm.scoped_api_keys {
+        key.token_used = 0;
+    }
+    for key in &mut next_norm.scoped_api_keys {
+        key.token_used = 0;
+    }
+    prev_norm == next_norm
 }
 
 fn v8_store_error(error: v8_config::ConfigError) -> SettingsError {
@@ -299,11 +365,16 @@ impl SettingsStore {
             .mutate_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut next = self.configured();
+        let prev_doc = self.current.load_full();
+        let mut next = prev_doc.configured();
         edit(&mut next)?;
 
         Ok((|| {
             let document = SettingsDocument::new(next, &self.auth_dir_fallback);
+            let proxy_changed = prev_doc.effective.proxy_url != document.effective.proxy_url
+                || prev_doc.effective.proxy_providers != document.effective.proxy_providers;
+            let only_token_used = prev_doc.configured_auth_dir == document.configured_auth_dir
+                && only_scoped_key_token_used_changed(&prev_doc.effective, &document.effective);
             // Payload rules are validated before anything is persisted or
             // published, for every write path (v0 config.yaml, scalar PUTs, v8).
             document.effective.payload.validate().map_err(|error| {
@@ -313,14 +384,25 @@ impl SettingsStore {
             })?;
             document.effective.validate_proxy_settings()?;
             document.effective.validate_claude_egress()?;
-            let active_snapshot = self.active_snapshot();
-            let candidate_registry = document
-                .effective
-                .validate_against_registry(&active_snapshot)?;
+            let candidate_registry = if only_token_used {
+                None
+            } else {
+                let active_snapshot = self.active_snapshot();
+                Some(
+                    document
+                        .effective
+                        .validate_against_registry(&active_snapshot)?,
+                )
+            };
 
-            let proxy_snapshot =
-                crate::proxy_policy::ProxySnapshot::from_settings(&document.effective)
-                    .map_err(|e| SettingsError::InvalidProxyUrl(e.to_string()))?;
+            let proxy_snapshot = if proxy_changed {
+                Some(
+                    crate::proxy_policy::ProxySnapshot::from_settings(&document.effective)
+                        .map_err(|e| SettingsError::InvalidProxyUrl(e.to_string()))?,
+                )
+            } else {
+                None
+            };
 
             match self.storage_manager() {
                 Some(_) => self.persist_bytes(document.configured().to_yaml()?.as_bytes())?,
@@ -330,18 +412,68 @@ impl SettingsStore {
             self.current.store(Arc::new(document));
             self.notify_observers(&published);
 
-            if let Some(ref publisher) = *self.proxy_publisher.read().unwrap() {
-                publisher(Arc::new(proxy_snapshot));
+            if let Some(proxy_snapshot) = proxy_snapshot {
+                if let Some(ref publisher) = *self.proxy_publisher.read().unwrap() {
+                    publisher(Arc::new(proxy_snapshot));
+                }
             }
 
-            if let Some(ref publisher) = *self.pool_publisher.read().unwrap() {
-                if let Err(err) = publisher(Arc::new(candidate_registry)) {
-                    tracing::error!("failed to publish candidate registry on mutate: {err}");
+            if let Some(candidate_registry) = candidate_registry {
+                if let Some(ref publisher) = *self.pool_publisher.read().unwrap() {
+                    if let Err(err) = publisher(Arc::new(candidate_registry)) {
+                        tracing::error!("failed to publish candidate registry on mutate: {err}");
+                    }
                 }
             }
 
             Ok(published)
         })())
+    }
+
+    /// Persist a monotonically increasing `token_used` counter for one scoped
+    /// API key without re-running unrelated config/proxy/egress/registry
+    /// validation or publishing proxy/pool snapshots.
+    pub fn record_scoped_key_usage(&self, identifier: &str, charged: u64) -> Result<bool, String> {
+        let _write = self
+            .mutate_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_doc = self.current.load_full();
+        let Some(index) = prev_doc
+            .effective
+            .scoped_api_keys
+            .iter()
+            .position(|key| key.id == identifier)
+        else {
+            return Ok(false);
+        };
+        if prev_doc.effective.scoped_api_keys[index].token_used >= charged {
+            return Ok(false);
+        }
+        let mut next = prev_doc.configured();
+        next.scoped_api_keys[index].token_used =
+            next.scoped_api_keys[index].token_used.max(charged);
+        let document = SettingsDocument::new(next, &self.auth_dir_fallback);
+        if !self.path.as_os_str().is_empty() || self.storage_manager().is_some() {
+            match self.storage_manager() {
+                Some(_) => {
+                    let yaml = document
+                        .configured()
+                        .to_yaml()
+                        .map_err(|err| err.to_string())?;
+                    self.persist_bytes(yaml.as_bytes())
+                        .map_err(|err| err.to_string())?;
+                }
+                None => document
+                    .configured()
+                    .persist(&self.path)
+                    .map_err(|err| err.to_string())?,
+            }
+        }
+        let published = Arc::clone(&document.effective);
+        self.current.store(Arc::new(document));
+        self.notify_observers(&published);
+        Ok(true)
     }
 }
 

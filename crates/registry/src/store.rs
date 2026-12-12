@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -305,27 +305,7 @@ impl StorageManager {
             .parent()
             .ok_or_else(|| StoreError::InvalidConfig("spool path has no parent".into()))?;
         fs::create_dir_all(parent)?;
-        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let result = (|| -> Result<(), std::io::Error> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
-                        OpenOptions::new().write(true).truncate(true).open(&temp)
-                    } else {
-                        Err(error)
-                    }
-                })?;
-            file.write_all(data)?;
-            file.sync_all()?;
-            fs::rename(&temp, &path)
-        })();
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(error.into());
-        }
+        atomic_write(&path, data)?;
         Ok(())
     }
 }
@@ -437,13 +417,17 @@ pub struct PostgresStore {
 impl std::fmt::Debug for PostgresStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PostgresStore")
-            .field("dsn", &self.dsn)
+            .field("dsn", &"<redacted>")
             .field("schema", &self.schema)
             .field("config_table", &self.config_table)
             .field("auth_table", &self.auth_table)
             .field("cooldown_table", &self.cooldown_table)
             .finish()
     }
+}
+
+fn quote_pg_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
 impl PostgresStore {
@@ -517,15 +501,18 @@ impl PostgresStore {
 
     fn full_table_name(&self, name: &str) -> String {
         if self.schema.trim().is_empty() || self.schema == "public" {
-            format!("\"{}\"", name)
+            quote_pg_ident(name)
         } else {
-            format!("\"{}\".\"{}\"", self.schema, name)
+            format!("{}.{}", quote_pg_ident(&self.schema), quote_pg_ident(name))
         }
     }
 
     async fn ensure_schema_async(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         if !self.schema.trim().is_empty() && self.schema != "public" {
-            let create_schema = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", self.schema);
+            let create_schema = format!(
+                "CREATE SCHEMA IF NOT EXISTS {}",
+                quote_pg_ident(&self.schema)
+            );
             sqlx::query(&create_schema).execute(pool).await?;
         }
         let create_config = format!(
@@ -1003,13 +990,40 @@ impl GitStore {
         let norm = normalize_key(key)?;
         Ok(self.repo_dir.join(norm))
     }
+    fn commit_staged(&self, msg: &str) -> Result<(), StoreError> {
+        let output = Command::new("git")
+            .args(["diff", "--cached", "--quiet"])
+            .current_dir(&self.repo_dir)
+            .output()
+            .map_err(StoreError::Io)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        if output.status.code() == Some(1) {
+            self.run_git(&["commit", "-m", msg])?;
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        if stderr.is_empty() {
+            Err(StoreError::Unavailable(format!(
+                "git diff --cached --quiet exited with {}",
+                output.status
+            )))
+        } else {
+            Err(StoreError::Unavailable(format!(
+                "git diff --cached --quiet exited with {}: {stderr}",
+                output.status
+            )))
+        }
+    }
 }
 
 impl StorageBackend for GitStore {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        self.refresh_remote()?;
         let path = self.key_path(key)?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_remote()?;
         if !self.remote.is_empty() {
             let revision = format!("FETCH_HEAD:{key}");
             let mut cmd = Command::new("git");
@@ -1029,9 +1043,9 @@ impl StorageBackend for GitStore {
     }
 
     fn put(&self, key: &str, value: &[u8]) -> Result<(), StoreError> {
-        self.refresh_remote()?;
         let path = self.key_path(key)?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_remote()?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -1039,7 +1053,7 @@ impl StorageBackend for GitStore {
         let norm = normalize_key(key)?;
         let msg = format!("update {norm}");
         self.run_git(&["add", &norm])?;
-        let _ = self.run_git(&["commit", "-m", &msg]);
+        self.commit_staged(&msg)?;
         if !self.remote.is_empty() {
             self.push_branch()?;
         }
@@ -1047,15 +1061,15 @@ impl StorageBackend for GitStore {
     }
 
     fn delete(&self, key: &str) -> Result<(), StoreError> {
-        self.refresh_remote()?;
         let path = self.key_path(key)?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_remote()?;
         match fs::remove_file(path) {
             Ok(()) => {
                 let norm = normalize_key(key)?;
                 let msg = format!("delete {norm}");
                 self.run_git(&["add", "-A"])?;
-                let _ = self.run_git(&["commit", "-m", &msg]);
+                self.commit_staged(&msg)?;
                 if !self.remote.is_empty() {
                     self.push_branch()?;
                 }
@@ -1067,13 +1081,13 @@ impl StorageBackend for GitStore {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        self.refresh_remote()?;
         let prefix = if prefix.is_empty() {
             String::new()
         } else {
             normalize_key(prefix)?
         };
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_remote()?;
         if !self.remote.is_empty() {
             let output = self.run_git(&["ls-tree", "-r", "--name-only", "FETCH_HEAD"])?;
             let mut keys: Vec<String> = output
@@ -1498,12 +1512,58 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>, StoreError> {
     Ok(found)
 }
 
+fn unique_temp_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("tmp-{}-{seq}", std::process::id()))
+}
+
 fn atomic_write(path: &Path, value: &[u8]) -> Result<(), std::io::Error> {
-    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut file = File::create(&temp)?;
-    file.write_all(value)?;
-    file.sync_all()?;
-    fs::rename(temp, path)
+    const MAX_TEMP_ATTEMPTS: usize = 32;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut opened = None;
+    let mut last_err = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let temp = unique_temp_path(path);
+        match options.open(&temp) {
+            Ok(file) => {
+                opened = Some((temp, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let (temp, mut file) = match opened {
+        Some(pair) => pair,
+        None => {
+            return Err(last_err.unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "exhausted temp file attempts",
+                )
+            }));
+        }
+    };
+    let result = (|| -> Result<(), std::io::Error> {
+        file.write_all(value)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 #[derive(Debug, Default)]

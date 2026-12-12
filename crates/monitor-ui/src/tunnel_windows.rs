@@ -26,7 +26,7 @@ use windows::Win32::{
     },
 };
 
-pub(super) struct OwnedChild {
+pub(crate) struct OwnedChild {
     child: Child,
     // Non-inherited and never duplicated. Closing the last handle kills the tree.
     job: OwnedHandle,
@@ -34,6 +34,10 @@ pub(super) struct OwnedChild {
 
 impl OwnedChild {
     pub(super) fn spawn(command: &mut Command) -> Result<Self, String> {
+        Self::spawn_labeled(command, "cloudflared")
+    }
+
+    pub(crate) fn spawn_labeled(command: &mut Command, label: &str) -> Result<Self, String> {
         // SAFETY: FFI boundary: null attributes/name create a private non-inherited
         // job. The successful handle is transferred exactly once to OwnedHandle.
         let job = unsafe {
@@ -59,7 +63,7 @@ impl OwnedChild {
         command.creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
         let child = command
             .spawn()
-            .map_err(|error| format!("failed to start cloudflared: {error}"))?;
+            .map_err(|error| format!("failed to start {label}: {error}"))?;
         let mut owned = Self { child, job };
         // SAFETY: both kernel handles are owned and live. The leader is still
         // suspended; assignment failure cannot release unowned executable code.
@@ -74,9 +78,9 @@ impl OwnedChild {
             // Incompatible enclosing jobs fail closed. Kill using Child's handle,
             // not a PID, while the leader is suspended and cannot spawn anything.
             if let Err(cleanup) = owned.child.kill() {
-                eprintln!("failed to kill suspended cloudflared: {cleanup}");
+                eprintln!("failed to kill suspended {label}: {cleanup}");
             } else if let Err(cleanup) = owned.wait_bounded(super::STOP_TIMEOUT) {
-                eprintln!("failed to reap suspended cloudflared: {cleanup}");
+                eprintln!("failed to reap suspended {label}: {cleanup}");
             }
             return Err(error);
         }
@@ -148,7 +152,7 @@ impl OwnedChild {
         }
     }
 
-    pub(super) fn terminate_tree(&self) -> Result<(), String> {
+    pub(crate) fn terminate_tree(&self) -> Result<(), String> {
         // SAFETY: job remains owned even after Child::wait reaps the leader.
         unsafe { TerminateJobObject(HANDLE(self.job.as_raw_handle()), 1) }
             .map_err(|error| format!("failed to terminate tunnel job: {error}"))

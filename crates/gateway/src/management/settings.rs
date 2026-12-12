@@ -1075,6 +1075,10 @@ impl Settings {
     /// config that would fail to parse on the next boot.
     pub fn persist(&self, path: &Path) -> Result<(), SettingsError> {
         use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        const MAX_TEMP_ATTEMPTS: usize = 32;
 
         let rendered = self.to_yaml()?;
         if let Some(parent) = path.parent() {
@@ -1086,18 +1090,61 @@ impl Settings {
             }
         }
 
-        let temp_path = path.with_extension(format!("tmp{}", std::process::id()));
-        let write = |target: &Path| -> std::io::Result<()> {
-            let mut file = std::fs::File::create(target)?;
-            file.write_all(rendered.as_bytes())?;
-            file.sync_all()
-        };
-        write(&temp_path).map_err(|source| SettingsError::Write {
-            path: temp_path.clone(),
-            source,
-        })?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
 
-        std::fs::rename(&temp_path, path).map_err(|source| {
+        let mut opened = None;
+        let mut last_err = None;
+        for _ in 0..MAX_TEMP_ATTEMPTS {
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let temp_path = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+            match options.open(&temp_path) {
+                Ok(file) => {
+                    opened = Some((temp_path, file));
+                    break;
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some((temp_path, source));
+                }
+                Err(source) => {
+                    return Err(SettingsError::Write {
+                        path: temp_path,
+                        source,
+                    });
+                }
+            }
+        }
+        let (temp_path, mut file) = match opened {
+            Some(pair) => pair,
+            None => {
+                let (err_path, source) = last_err.unwrap_or_else(|| {
+                    (
+                        path.to_path_buf(),
+                        std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "exhausted temp file attempts",
+                        ),
+                    )
+                });
+                return Err(SettingsError::Write {
+                    path: err_path,
+                    source,
+                });
+            }
+        };
+
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(rendered.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp_path, path)
+        })();
+        result.map_err(|source| {
             let _ = std::fs::remove_file(&temp_path);
             SettingsError::Write {
                 path: path.to_path_buf(),

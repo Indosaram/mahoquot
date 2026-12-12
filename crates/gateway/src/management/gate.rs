@@ -10,18 +10,33 @@ use axum::response::{IntoResponse, Response};
 
 const MAX_FAILURES: u32 = 5;
 const BAN_DURATION: Duration = Duration::from_secs(30 * 60);
+const VERIFIED_CACHE_TTL: Duration = Duration::from_secs(60);
+const VERIFIED_CACHE_MAX_ENTRIES: usize = 32;
+pub(crate) const MAX_CONCURRENT_VERIFIERS: usize = 16;
+
+fn verification_cache_key(secret: &str, provided: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update((secret.len() as u64).to_le_bytes());
+    hasher.update(secret.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(provided.as_bytes());
+    hasher.finalize().into()
+}
 
 #[derive(Debug)]
 pub struct ManagementAttempts {
     ips: HashMap<IpAddr, (u32, Option<Instant>, Instant)>,
     verifiers: std::sync::Arc<tokio::sync::Semaphore>,
+    verified_cache: HashMap<[u8; 32], Instant>,
 }
 
 impl Default for ManagementAttempts {
     fn default() -> Self {
         Self {
             ips: HashMap::new(),
-            verifiers: std::sync::Arc::new(tokio::sync::Semaphore::new(128)),
+            verifiers: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFIERS)),
+            verified_cache: HashMap::new(),
         }
     }
 }
@@ -59,6 +74,45 @@ impl ManagementAttempts {
             return Err((StatusCode::FORBIDDEN, "remote management disabled".into()));
         }
         Ok(())
+    }
+
+    fn is_verified_cached(&mut self, key: &[u8; 32], now: Instant) -> bool {
+        self.verified_cache.retain(|_, expires| *expires > now);
+        self.verified_cache.contains_key(key)
+    }
+
+    fn cache_verified(&mut self, key: [u8; 32], now: Instant) {
+        self.verified_cache.retain(|_, expires| *expires > now);
+        if self.verified_cache.len() >= VERIFIED_CACHE_MAX_ENTRIES
+            && !self.verified_cache.contains_key(&key)
+        {
+            self.verified_cache.clear();
+        }
+        self.verified_cache.insert(key, now + VERIFIED_CACHE_TTL);
+    }
+
+    pub(crate) fn verify_cached(
+        &mut self,
+        peer: IpAddr,
+        allow_remote: bool,
+        secret: &str,
+        provided: &str,
+        now: Instant,
+    ) -> Result<bool, (StatusCode, String)> {
+        self.preflight(peer, allow_remote, now)?;
+        if !provided.is_empty() && secret.starts_with("$2") {
+            let key = verification_cache_key(secret, provided);
+            if self.is_verified_cached(&key, now) {
+                self.ips.remove(&peer);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn record_verified_cache(&mut self, secret: &str, provided: &str, now: Instant) {
+        let key = verification_cache_key(secret, provided);
+        self.cache_verified(key, now);
     }
 
     pub(crate) fn begin_verification(
@@ -161,40 +215,69 @@ pub async fn require_management_key(
     let provided = presented_management_key(req.headers()).to_owned();
     let secret = secret.to_owned();
     let missing = provided.is_empty();
-    let permit = match attempts.lock() {
-        Ok(mut attempts) => attempts.begin_verification(peer, allow_remote, Instant::now()),
+    let now = Instant::now();
+    let auth_slot = match attempts.lock() {
+        Ok(mut attempts) => {
+            match attempts.verify_cached(peer, allow_remote, &secret, &provided, now) {
+                Ok(true) => Ok(None),
+                Ok(false) => attempts
+                    .verifiers
+                    .clone()
+                    .try_acquire_owned()
+                    .map(Some)
+                    .map_err(|_| {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "management verifier busy".into(),
+                        )
+                    }),
+                Err(err) => Err(err),
+            }
+        }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let permit = match permit {
-        Ok(permit) => permit,
+    let permit = match auth_slot {
+        Ok(Some(permit)) => permit,
+        Ok(None) => return next.run(req).await,
         Err((status, error)) => {
             return (status, axum::Json(serde_json::json!({"error":error}))).into_response()
         }
     };
-    let valid = if missing {
+    let (valid, cache_insert, secret_for_cache, provided_for_cache) = if missing {
         drop(permit);
-        false
+        (false, false, String::new(), String::new())
     } else {
         match tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if !env_secret.is_empty() && constant_time_equal(&env_secret, &provided) {
-                return true;
+                return (true, false, secret, provided);
             }
             if secret.starts_with("$2") {
-                bcrypt::verify(&provided, &secret).unwrap_or(false)
+                let ok = bcrypt::verify(&provided, &secret).unwrap_or(false);
+                (ok, ok, secret, provided)
             } else {
-                !secret.is_empty() && constant_time_equal(&secret, &provided)
+                (
+                    !secret.is_empty() && constant_time_equal(&secret, &provided),
+                    false,
+                    secret,
+                    provided,
+                )
             }
         })
         .await
         {
-            Ok(valid) => valid,
+            Ok(outcome) => outcome,
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     };
     let verdict = match attempts.lock() {
         Ok(mut attempts) => {
-            attempts.authenticate(peer, allow_remote, valid, missing, Instant::now())
+            let now = Instant::now();
+            let verdict = attempts.authenticate(peer, allow_remote, valid, missing, now);
+            if verdict.is_ok() && cache_insert {
+                attempts.record_verified_cache(&secret_for_cache, &provided_for_cache, now);
+            }
+            verdict
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
@@ -309,7 +392,7 @@ mod review_tests {
         let now = Instant::now();
         let peer = "127.0.0.1".parse().unwrap();
         let mut permits = Vec::new();
-        for _ in 0..128 {
+        for _ in 0..MAX_CONCURRENT_VERIFIERS {
             permits.push(attempts.begin_verification(peer, false, now).unwrap());
         }
         assert_eq!(

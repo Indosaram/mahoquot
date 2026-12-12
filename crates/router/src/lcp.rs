@@ -47,27 +47,25 @@ struct Group {
 #[derive(Debug, Default)]
 pub struct Matcher {
     groups: Vec<Group>,
+    total_prefixes: usize,
     access: u64,
 }
 
 impl Matcher {
-    pub fn resolve(
-        &mut self,
-        namespace: &str,
-        prepared: &Prepared,
-        bounds: Bounds,
-        now: i64,
-        session_id: impl Fn(&[String], Option<&str>) -> String,
-    ) -> Option<Binding> {
-        self.groups.retain(|group| now < group.expires);
-        while self.groups.len() > bounds.max_groups
-            || self
-                .groups
-                .iter()
-                .map(|group| group.prepared.turns.len())
-                .sum::<usize>()
-                > bounds.max_prefixes
-        {
+    fn retain_groups(&mut self, mut keep: impl FnMut(&Group) -> bool) {
+        let total = &mut self.total_prefixes;
+        self.groups.retain(|group| {
+            if keep(group) {
+                true
+            } else {
+                *total = total.saturating_sub(group.prepared.turns.len());
+                false
+            }
+        });
+    }
+
+    fn evict_to_bounds(&mut self, bounds: Bounds) {
+        while self.groups.len() > bounds.max_groups || self.total_prefixes > bounds.max_prefixes {
             let Some(index) = self
                 .groups
                 .iter()
@@ -77,8 +75,23 @@ impl Matcher {
             else {
                 break;
             };
-            self.groups.remove(index);
+            let removed = self.groups.swap_remove(index);
+            self.total_prefixes = self
+                .total_prefixes
+                .saturating_sub(removed.prepared.turns.len());
         }
+    }
+
+    pub fn resolve(
+        &mut self,
+        namespace: &str,
+        prepared: &Prepared,
+        bounds: Bounds,
+        now: i64,
+        session_id: impl Fn(&[String], Option<&str>) -> String,
+    ) -> Option<Binding> {
+        self.retain_groups(|group| now < group.expires);
+        self.evict_to_bounds(bounds);
         if prepared.min_prefix == 0
             || prepared.turns.len() < prepared.min_prefix
             || prepared.turns.len() > bounds.max_turns
@@ -111,6 +124,8 @@ impl Matcher {
             let length = group.prepared.turns.len();
             let access = group.access;
             if let Some(group) = self.groups.iter_mut().find(|group| group.access == access) {
+                self.access = self.access.wrapping_add(1);
+                group.access = self.access;
                 group.expires = now.saturating_add(bounds.ttl_ms.max(0));
             }
             if common < length && common < prepared.turns.len() {
@@ -190,10 +205,11 @@ impl Matcher {
         {
             return;
         }
-        self.groups.retain(|g| {
+        self.retain_groups(|g| {
             now < g.expires && !(g.namespace == namespace && g.prepared.turns == prepared.turns)
         });
         self.access = self.access.wrapping_add(1);
+        self.total_prefixes = self.total_prefixes.saturating_add(prepared.turns.len());
         self.groups.push(Group {
             namespace: namespace.into(),
             prepared,
@@ -201,29 +217,11 @@ impl Matcher {
             expires: now.saturating_add(bounds.ttl_ms.max(0)),
             access: self.access,
         });
-        while self.groups.len() > bounds.max_groups
-            || self
-                .groups
-                .iter()
-                .map(|g| g.prepared.turns.len())
-                .sum::<usize>()
-                > bounds.max_prefixes
-        {
-            let Some(index) = self
-                .groups
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, g)| g.access)
-                .map(|(i, _)| i)
-            else {
-                break;
-            };
-            self.groups.remove(index);
-        }
+        self.evict_to_bounds(bounds);
     }
 
     pub fn retain_members(&mut self, active: &std::collections::BTreeSet<String>) {
-        self.groups.retain(|g| active.contains(&g.binding.member));
+        self.retain_groups(|g| active.contains(&g.binding.member));
     }
 }
 

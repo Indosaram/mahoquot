@@ -8,7 +8,6 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::scheduler::SchedulerSettings;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -75,22 +74,26 @@ async fn put_settings(
     State(state): State<Arc<AppState>>,
     Json(patch): Json<SettingsPatch>,
 ) -> Response {
-    let mut next: SchedulerSettings = (*state.scheduler.settings()).clone();
-    if let Some(enabled) = patch.enabled {
-        next.enabled = enabled;
-    }
-    if let Some(priorities) = patch.priorities {
-        next.priorities = priorities;
-    }
-    match state
-        .scheduler
-        .update_settings(next, &state.pool.load().members)
-    {
-        Ok(snapshot) => (
+    let result = tokio::task::spawn_blocking(move || {
+        state.scheduler.patch_settings(|next| {
+            if let Some(enabled) = patch.enabled {
+                next.enabled = enabled;
+            }
+            if let Some(priorities) = patch.priorities {
+                next.priorities = priorities;
+            }
+        })?;
+        state.scheduler.reconcile(&state.pool.load().members);
+        Ok::<_, String>(state.scheduler.snapshot())
+    })
+    .await;
+    match result {
+        Ok(Ok(snapshot)) => (
             StatusCode::OK,
             Json(json!({ "status": "ok", "scheduler": &*snapshot })),
         )
             .into_response(),
+        Ok(Err(error)) => save_error(error),
         Err(error) => save_error(error),
     }
 }
@@ -106,15 +109,19 @@ async fn get_order(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn put_order(State(state): State<Arc<AppState>>, Json(patch): Json<OrderPatch>) -> Response {
-    match state
-        .scheduler
-        .set_order(&patch.order, &state.pool.load().members)
-    {
-        Ok(snapshot) => (
+    let result = tokio::task::spawn_blocking(move || {
+        state
+            .scheduler
+            .set_order(&patch.order, &state.pool.load().members)
+    })
+    .await;
+    match result {
+        Ok(Ok(snapshot)) => (
             StatusCode::OK,
             Json(json!({ "status": "ok", "order": snapshot.order })),
         )
             .into_response(),
+        Ok(Err(error)) => save_error(error),
         Err(error) => save_error(error),
     }
 }

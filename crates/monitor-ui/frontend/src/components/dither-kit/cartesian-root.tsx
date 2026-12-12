@@ -1,6 +1,14 @@
 "use client";
 
-import { Children, type ComponentType, type ReactNode, isValidElement, useMemo } from "react";
+import {
+  Children,
+  type ComponentType,
+  type ReactNode,
+  isValidElement,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import {
   type ChartConfig,
   ChartContext,
@@ -137,15 +145,44 @@ export function CartesianRoot<TData extends Row>({
     return { backChildren, svgChildren, domChildren };
   }, [children]);
 
+  const moveRafRef = useRef(0);
+  const pendingClientXRef = useRef<number | null>(null);
+  const lastHoverIndexRef = useRef<number | null>(null);
+  const lastCursorXRef = useRef<number | null>(null);
+  const latestMoveRef = useRef({ ctx, marginsLeft: margins.left, onHoverChange });
+  useEffect(() => {
+    latestMoveRef.current = { ctx, marginsLeft: margins.left, onHoverChange };
+  }, [ctx, margins.left, onHoverChange]);
+  useEffect(
+    () => () => {
+      if (moveRafRef.current !== 0) cancelAnimationFrame(moveRafRef.current);
+    },
+    [],
+  );
+
   const onMove = (clientX: number) => {
-    const el = ref.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const px = clientX - rect.left - margins.left;
-    const index = ctx.indexAtX(px);
-    ctx.setHoverIndex(index);
-    ctx.setCursorX(clientX - rect.left);
-    onHoverChange?.(index);
+    pendingClientXRef.current = clientX;
+    if (moveRafRef.current !== 0) return;
+    moveRafRef.current = requestAnimationFrame(() => {
+      moveRafRef.current = 0;
+      const nextClientX = pendingClientXRef.current;
+      const el = ref.current;
+      if (nextClientX === null || !el) return;
+      const { ctx: latestCtx, marginsLeft, onHoverChange: notifyHover } = latestMoveRef.current;
+      const rect = el.getBoundingClientRect();
+      const cursorX = Math.round(nextClientX - rect.left);
+      const px = nextClientX - rect.left - marginsLeft;
+      const index = latestCtx.indexAtX(px);
+      if (index !== lastHoverIndexRef.current) {
+        lastHoverIndexRef.current = index;
+        latestCtx.setHoverIndex(index);
+        notifyHover?.(index);
+      }
+      if (cursorX !== lastCursorXRef.current) {
+        lastCursorXRef.current = cursorX;
+        latestCtx.setCursorX(cursorX);
+      }
+    });
   };
 
   return (
@@ -159,6 +196,13 @@ export function CartesianRoot<TData extends Row>({
           onPointerEnter={() => ctx.setMouseInChart(true)}
           onPointerMove={interactive ? (e) => onMove(e.clientX) : undefined}
           onPointerLeave={() => {
+            if (moveRafRef.current !== 0) {
+              cancelAnimationFrame(moveRafRef.current);
+              moveRafRef.current = 0;
+            }
+            pendingClientXRef.current = null;
+            lastHoverIndexRef.current = null;
+            lastCursorXRef.current = null;
             ctx.setMouseInChart(false);
             ctx.setHoverIndex(null);
             onHoverChange?.(null);
