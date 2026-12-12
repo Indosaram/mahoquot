@@ -1209,6 +1209,35 @@ pub fn parse_inferx_balance(body: &serde_json::Value, now_unix: i64) -> Option<A
     })
 }
 
+/// One page of Anthropic's `GET /v1/organizations/analytics/cost`: the summed
+/// amount in cents (the API's lowest USD unit) and the next page's cursor.
+/// `None` for anything that is not a USD cost page, so a malformed reply or a
+/// cursor-less `has_more` can never read as "spent nothing".
+pub fn parse_analytics_cost_page(body: &serde_json::Value) -> Option<(f64, Option<String>)> {
+    let mut cents = 0.0;
+    for row in body.get("data")?.as_array()? {
+        let cost = row.get("cost")?;
+        if cost
+            .get("currency")
+            .and_then(|v| v.as_str())
+            .is_some_and(|currency| !currency.eq_ignore_ascii_case("USD"))
+        {
+            return None;
+        }
+        let amount = cost.get("amount")?;
+        cents += amount
+            .as_str()
+            .and_then(|text| text.parse::<f64>().ok())
+            .or_else(|| amount.as_f64())
+            .filter(|value| value.is_finite())?;
+    }
+    if body.get("has_more").and_then(|v| v.as_bool()) != Some(true) {
+        return Some((cents, None));
+    }
+    let next = body.get("next_page")?.as_str()?.to_string();
+    Some((cents, Some(next)))
+}
+
 /// Coding-plan monitor payload from `GET /api/monitor/usage/quota/limit`.
 ///
 /// `percentage` is consumption, the same orientation as every other provider.
@@ -2984,6 +3013,38 @@ mod tests {
         .expect("a drained wallet is still a reported balance");
         assert_eq!(usage.credits_balance, Some(0.0));
         assert_eq!(usage.has_credits, Some(false));
+    }
+
+    #[test]
+    fn analytics_cost_page_sums_cents_and_follows_the_cursor() {
+        let body = serde_json::json!({
+            "data": [
+                {"cost": {"currency": "USD", "amount": "13504.556000", "requests": 1433}},
+                {"cost": {"currency": "USD", "amount": "95.444"}}
+            ],
+            "has_more": true,
+            "next_page": "page_2"
+        });
+        let (cents, next) = parse_analytics_cost_page(&body).expect("cost page");
+        assert!((cents - 13_600.0).abs() < 1e-9);
+        assert_eq!(next.as_deref(), Some("page_2"));
+
+        // A range with no spend has no rows; that is zero, not unknown.
+        let empty = serde_json::json!({"data": [], "has_more": false, "next_page": null});
+        assert_eq!(parse_analytics_cost_page(&empty), Some((0.0, None)));
+    }
+
+    #[test]
+    fn analytics_cost_page_rejects_what_it_cannot_total() {
+        assert!(parse_analytics_cost_page(&serde_json::json!({"type": "error"})).is_none());
+        assert!(parse_analytics_cost_page(&serde_json::json!({
+            "data": [{"cost": {"currency": "EUR", "amount": "1"}}]
+        }))
+        .is_none());
+        assert!(
+            parse_analytics_cost_page(&serde_json::json!({"data": [], "has_more": true})).is_none(),
+            "more pages without a cursor would undercount the spend"
+        );
     }
 
     #[test]

@@ -5,9 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::account::{AccountMember, ProviderKind};
 use crate::state::AppState;
 use crate::usage::{
-    parse_cedar_ember_status, parse_clinepass_usage_summary, parse_cursor_usage_summary,
-    parse_inferx_balance, parse_kiro_usage_summary, parse_xai_billing_credits, CedarEmberGrant,
-    CedarEmberStatus, ResetCredit, WhamResetCreditList, WhamUsage,
+    parse_analytics_cost_page, parse_cedar_ember_status, parse_clinepass_usage_summary,
+    parse_cursor_usage_summary, parse_inferx_balance, parse_kiro_usage_summary,
+    parse_xai_billing_credits, CedarEmberGrant, CedarEmberStatus, ResetCredit, WhamResetCreditList,
+    WhamUsage,
 };
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -420,6 +421,9 @@ async fn refresh_generic_usage(
         Some(profile) => profile,
         None => return Err(QuotaError::Unsupported),
     };
+    if let Some(billing) = member.org_billing.as_ref() {
+        return refresh_org_billing_balance(state, member, billing).await;
+    }
     // InferX is a prepaid wallet rather than a subscription, so its balance is
     // the only quantity the upstream reports.
     if provider.eq_ignore_ascii_case("inferx") {
@@ -515,6 +519,102 @@ async fn refresh_generic_usage(
         parse_clinepass_usage_summary(body, now).unwrap_or_default()
     })
     .await
+}
+
+const ANTHROPIC_API_ORIGIN: &str = "https://api.anthropic.com";
+const ANTHROPIC_ANALYTICS_BETA: &str = "analytics-usage-cost-2026-08-24";
+
+/// Prepaid balance of the Console organization that owns a Claude API key.
+///
+/// The analytics cost endpoint totals spend over whole UTC hours and only
+/// publishes an hour once it has ended, so the balance is the recorded Console
+/// reading minus the spend from the baseline hour up to the last finished hour.
+/// It runs high by whatever the current hour has spent so far.
+async fn refresh_org_billing_balance(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    billing: &crate::account::OrgBillingSource,
+) -> Result<(), QuotaError> {
+    let now = now_unix();
+    let start = billing.baseline_at_unix - billing.baseline_at_unix.rem_euclid(3600);
+    let end = now - now.rem_euclid(3600);
+    let mut spent_cents = 0.0;
+    if end > start {
+        let base = member
+            .usage_override
+            .as_deref()
+            .unwrap_or(ANTHROPIC_API_ORIGIN)
+            .trim_end_matches('/');
+        let client = state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?;
+        let hour = |unix: i64| {
+            chrono::DateTime::from_timestamp(unix, 0)
+                .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                .unwrap_or_default()
+        };
+        let (starting_at, ending_at) = (hour(start), hour(end));
+        let mut page: Option<String> = None;
+        loop {
+            let mut params = vec![
+                ("starting_at", starting_at.as_str()),
+                ("ending_at", ending_at.as_str()),
+            ];
+            if let Some(cursor) = page.as_deref() {
+                params.push(("page", cursor));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{base}/v1/organizations/analytics/cost"),
+                &params,
+            )
+            .map_err(|error| QuotaError::Upstream(format!("cost url: {error}")))?;
+            let response = client
+                .get(url)
+                .header("x-api-key", &billing.admin_key)
+                .header("anthropic-version", "2023-06-01")
+                .header("anthropic-beta", ANTHROPIC_ANALYTICS_BETA)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                let body = response.text().await.unwrap_or_default();
+                return Err(rejected_usage_error(status, &body));
+            }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err(QuotaError::RateLimited);
+            }
+            if !status.is_success() {
+                return Err(QuotaError::Upstream(format!(
+                    "cost endpoint returned {status}"
+                )));
+            }
+            let body = response
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+            let (cents, next) = parse_analytics_cost_page(&body)
+                .ok_or_else(|| QuotaError::Upstream("cost payload had no total".to_string()))?;
+            spent_cents += cents;
+            match next {
+                Some(cursor) => page = Some(cursor),
+                None => break,
+            }
+        }
+    }
+    let balance = ((billing.baseline_usd - spent_cents / 100.0).max(0.0) * 100.0).round() / 100.0;
+    member.set_usage(crate::usage::AccountUsage {
+        credits_balance: Some(balance),
+        has_credits: Some(balance > 0.0),
+        observed_at_unix: Some(now),
+        refreshed_at_unix: Some(now),
+        refresh_status: Some("ok".to_string()),
+        ..Default::default()
+    });
+    Ok(())
 }
 
 /// A 401/403 from a usage endpoint, keeping the provider's own reason. The
@@ -1801,6 +1901,127 @@ mod tests {
         }).await {
             Ok(()) => {}
             Err(_) => panic!("quota consumer did not finish within its test deadline"),
+        }
+    }
+
+    #[tokio::test]
+    async fn org_billing_balance_subtracts_org_spend_since_the_baseline() {
+        use axum::extract::{Query, State as AxumState};
+        use axum::http::HeaderMap;
+        use std::collections::HashMap as Map;
+
+        type Seen = Arc<std::sync::Mutex<Vec<(Map<String, String>, String, String)>>>;
+        async fn cost(
+            AxumState(seen): AxumState<Seen>,
+            headers: HeaderMap,
+            Query(query): Query<Map<String, String>>,
+        ) -> axum::Json<serde_json::Value> {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let first = !query.contains_key("page");
+            seen.lock()
+                .unwrap()
+                .push((query, header("x-api-key"), header("anthropic-beta")));
+            axum::Json(if first {
+                serde_json::json!({"data": [{"cost": {"currency": "USD", "amount": "10000"}}],
+                    "has_more": true, "next_page": "p2"})
+            } else {
+                serde_json::json!({"data": [{"cost": {"currency": "USD", "amount": "2550.4"}}],
+                    "has_more": false, "next_page": null})
+            })
+        }
+
+        struct TempAuthDir(std::path::PathBuf);
+        impl Drop for TempAuthDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let seen: Seen = Arc::default();
+        let app = axum::Router::new()
+            .route("/v1/organizations/analytics/cost", axum::routing::get(cost))
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("mock upstream bind");
+        let mock = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = std::env::temp_dir().join(format!("mahoquot-org-billing-{}", uuid_v4()));
+        std::fs::create_dir_all(&dir).expect("create auth dir");
+        let _auth_dir = TempAuthDir(dir.clone());
+        let credential = serde_json::json!({
+            "type": "generic",
+            "provider": "claude-api",
+            "label": "key1",
+            "adapter": "anthropic",
+            "base_url": "https://api.anthropic.com",
+            "api_key": "fixture-key",
+            "models": ["claude-opus-5-5-api"],
+            "usage_override": mock,
+            "billing": {
+                "admin_key": "fixture-admin",
+                "baseline_usd": 443.47,
+                "baseline_at": "2026-12-12T22:41:07+00:00"
+            }
+        });
+        std::fs::write(
+            dir.join("generic-anthropic-apikey-1.json"),
+            serde_json::to_vec(&credential).expect("serialize credential"),
+        )
+        .expect("write credential");
+        let config = crate::config::GatewayConfig {
+            auth_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            ..crate::config::GatewayConfig::default()
+        };
+        let state = Arc::new(AppState::new(&config).expect("state"));
+        let member = state.pool.load_full().members[0].clone();
+
+        refresh_account_usage(&state, &member)
+            .await
+            .expect("org billing refresh");
+        server.abort();
+
+        let usage = member.usage.read().unwrap().clone();
+        // 443.47 - (10000 + 2550.4) cents = 317.966, shown to the cent.
+        assert_eq!(usage.credits_balance, Some(317.97));
+        assert_eq!(usage.has_credits, Some(true));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "both cost pages are read");
+        let (query, admin_key, beta) = &seen[0];
+        // The org's spend is read with its Admin key, never the inference key,
+        // from the start of the baseline hour.
+        assert_eq!(admin_key, "fixture-admin");
+        assert_eq!(beta, ANTHROPIC_ANALYTICS_BETA);
+        assert_eq!(
+            query.get("starting_at").map(String::as_str),
+            Some("2026-12-12T22:00:00Z")
+        );
+        assert!(query
+            .get("ending_at")
+            .is_some_and(|end| end.ends_with(":00:00Z")));
+        assert_eq!(seen[1].0.get("page").map(String::as_str), Some("p2"));
+    }
+
+    #[test]
+    fn org_billing_requires_every_field() {
+        let full = serde_json::json!({"billing": {
+            "admin_key": "k", "baseline_usd": 1.5, "baseline_at": "2026-12-13T00:00:00Z"}});
+        let parsed = crate::account::org_billing_source(&full).expect("billing");
+        assert_eq!(parsed.baseline_at_unix, 1_797_120_000);
+        for broken in [
+            serde_json::json!({"billing": {"admin_key": "", "baseline_usd": 1.5, "baseline_at": "2026-12-13T00:00:00Z"}}),
+            serde_json::json!({"billing": {"admin_key": "k", "baseline_usd": -1, "baseline_at": "2026-12-13T00:00:00Z"}}),
+            serde_json::json!({"billing": {"admin_key": "k", "baseline_usd": 1.5, "baseline_at": "yesterday"}}),
+        ] {
+            assert!(crate::account::org_billing_source(&broken).is_none());
         }
     }
 

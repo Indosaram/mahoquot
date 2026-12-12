@@ -1452,6 +1452,8 @@ pub struct AccountMember {
     pub upstream_override: Option<String>,
     /// Usage-polling-only base; falls back to `upstream_override` when unset.
     pub usage_override: Option<String>,
+    /// Where the prepaid balance of the key's Console organization comes from.
+    pub org_billing: Option<OrgBillingSource>,
     pub proxy_url: Option<String>,
     pub ok_count: Arc<AtomicU64>,
     pub fail_count: Arc<AtomicU64>,
@@ -1474,6 +1476,38 @@ pub struct AccountMember {
     pub claude_device_id: String,
     nekos_relay_cached: std::sync::atomic::AtomicBool,
     nekos_relay_trust_cache: bool,
+}
+
+/// Prepaid balance source for a Console API key, read from the credential's
+/// `billing` block.
+///
+/// Anthropic reports an organization's spend through the Admin API but never
+/// its balance, so the balance is a Console reading taken at `baseline_at`
+/// minus everything the organization spent since. The spend is org-wide, which
+/// keeps traffic from keys this gateway never sees in the figure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrgBillingSource {
+    pub admin_key: String,
+    pub baseline_usd: f64,
+    pub baseline_at_unix: i64,
+}
+
+pub(crate) fn org_billing_source(value: &serde_json::Value) -> Option<OrgBillingSource> {
+    let billing = value.get("billing")?;
+    let admin_key = billing.get("admin_key")?.as_str()?.trim();
+    let baseline_usd = billing
+        .get("baseline_usd")?
+        .as_f64()
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)?;
+    let baseline_at_unix =
+        chrono::DateTime::parse_from_rfc3339(billing.get("baseline_at")?.as_str()?)
+            .ok()?
+            .timestamp();
+    (!admin_key.is_empty()).then(|| OrgBillingSource {
+        admin_key: admin_key.to_string(),
+        baseline_usd,
+        baseline_at_unix,
+    })
 }
 
 fn compute_is_nekos_relay(
@@ -1572,6 +1606,7 @@ impl AccountMember {
             last_activity: Arc::new(std::sync::Mutex::new(tokio::time::Instant::now())),
             upstream_override: None,
             usage_override: None,
+            org_billing: None,
             proxy_url: None,
             ok_count: Arc::new(AtomicU64::new(0)),
             fail_count: Arc::new(AtomicU64::new(0)),
@@ -2047,6 +2082,7 @@ impl AccountMember {
             last_activity: Arc::clone(&self.last_activity),
             upstream_override: self.upstream_override.clone(),
             usage_override: self.usage_override.clone(),
+            org_billing: self.org_billing.clone(),
             proxy_url: self.proxy_url.clone(),
             ok_count: Arc::clone(&self.ok_count),
             fail_count: Arc::clone(&self.fail_count),
@@ -4937,6 +4973,14 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             .and_then(|v| v.as_str())
             .map(str::to_string);
 
+        let org_billing = org_billing_source(&value);
+        if org_billing.is_none() && value.get("billing").is_some() {
+            tracing::warn!(
+                path = ?file_path,
+                "ignoring billing block: admin_key, baseline_usd and RFC 3339 baseline_at are all required"
+            );
+        }
+
         let proxy_url = value
             .get("proxy_url")
             .or_else(|| value.get("proxy"))
@@ -5100,6 +5144,7 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             last_activity: Arc::new(std::sync::Mutex::new(tokio::time::Instant::now())),
             upstream_override,
             usage_override,
+            org_billing,
             proxy_url,
             ok_count: Arc::new(AtomicU64::new(0)),
             fail_count: Arc::new(AtomicU64::new(0)),
