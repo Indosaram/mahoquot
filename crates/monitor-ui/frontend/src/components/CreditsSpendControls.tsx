@@ -27,11 +27,11 @@ export const CreditBalanceRow = ({ usage, usd = false }: CreditBalanceRowProps) 
   const balance: CreditBalance = interpretCreditBalance(usage);
   return (
     <div className="credit-balance" data-testid="account-credit-balance" data-state={balance.state}>
-      <span className="credit-balance-label">{usd ? "잔액" : "Credits remaining"}</span>
+      <span className="credit-balance-label">{usd ? "Balance" : "Credits remaining"}</span>
       <strong className="credit-balance-value" data-testid="account-credit-value">
         {usd
           ? balance.amount === null
-            ? "미확인"
+            ? "Unknown"
             : `$${balance.amount.toFixed(2)}`
           : creditBalanceLabel(balance)}
       </strong>

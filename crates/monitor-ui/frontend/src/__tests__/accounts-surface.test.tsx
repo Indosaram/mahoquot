@@ -145,10 +145,10 @@ describe("AccountsSurface component", () => {
         })}
       />,
     );
-    expect(screen.getByRole("heading", { name: "구독" }).parentElement).toHaveTextContent("75%");
-    const api = screen.getByRole("heading", { name: "API 키" }).parentElement;
+    expect(screen.getByRole("heading", { name: "Subscriptions" }).parentElement).toHaveTextContent("75%");
+    const api = screen.getByRole("heading", { name: "API keys" }).parentElement;
     expect(api).toHaveTextContent("$268.80");
-    expect(api).toHaveTextContent("미확인");
+    expect(api).toHaveTextContent("Unknown");
     expect(api).toHaveTextContent("$0.00");
     expect(api).not.toHaveTextContent(/credits|%|Not reported/i);
   });

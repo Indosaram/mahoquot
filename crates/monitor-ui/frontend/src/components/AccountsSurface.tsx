@@ -556,8 +556,8 @@ export const AccountsSurface = ({
   const sections =
     selectedProvider === "claude"
       ? [
-          { title: "구독", items: visibleAccounts.filter((a) => a.authKind === "subscription") },
-          { title: "API 키", items: visibleAccounts.filter((a) => a.authKind === "api_key") },
+          { title: "Subscriptions", items: visibleAccounts.filter((a) => a.authKind === "subscription") },
+          { title: "API keys", items: visibleAccounts.filter((a) => a.authKind === "api_key") },
           { title: "", items: visibleAccounts.filter((a) => !a.authKind) },
         ]
       : [{ title: "", items: visibleAccounts }];
