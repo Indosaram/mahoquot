@@ -528,15 +528,18 @@ const ANTHROPIC_ANALYTICS_BETA: &str = "analytics-usage-cost-2026-08-24";
 ///
 /// The analytics cost endpoint totals spend over whole UTC hours and only
 /// publishes an hour once it has ended, so the balance is the recorded Console
-/// reading minus the spend from the baseline hour up to the last finished hour.
-/// It runs high by whatever the current hour has spent so far.
+/// reading minus the spend from the first hour after the reading up to the last
+/// finished hour. Starting after the reading keeps spend the Console already
+/// deducted from being subtracted twice; the estimate only ever runs high, by
+/// the partial hours at either end.
 async fn refresh_org_billing_balance(
     state: &AppState,
     member: &Arc<AccountMember>,
     billing: &crate::account::OrgBillingSource,
 ) -> Result<(), QuotaError> {
     let now = now_unix();
-    let start = billing.baseline_at_unix - billing.baseline_at_unix.rem_euclid(3600);
+    let start =
+        billing.baseline_at_unix + (3600 - billing.baseline_at_unix.rem_euclid(3600)) % 3600;
     let end = now - now.rem_euclid(3600);
     let mut spent_cents = 0.0;
     if end > start {
@@ -1997,12 +2000,12 @@ mod tests {
         assert_eq!(seen.len(), 2, "both cost pages are read");
         let (query, admin_key, beta) = &seen[0];
         // The org's spend is read with its Admin key, never the inference key,
-        // from the start of the baseline hour.
+        // from the first whole hour after the Console reading.
         assert_eq!(admin_key, "fixture-admin");
         assert_eq!(beta, ANTHROPIC_ANALYTICS_BETA);
         assert_eq!(
             query.get("starting_at").map(String::as_str),
-            Some("2026-12-12T22:00:00Z")
+            Some("2026-12-12T23:00:00Z")
         );
         assert!(query
             .get("ending_at")
