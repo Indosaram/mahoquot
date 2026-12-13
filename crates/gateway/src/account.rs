@@ -4978,6 +4978,11 @@ pub(crate) fn is_direct_claude_api_key(value: &serde_json::Value) -> bool {
         .and_then(serde_json::Value::as_str)
         .is_some_and(|key| !key.trim().is_empty())
         && value["upstream_override"].is_null()
+        // A file that also holds an OAuth grant is a subscription account.
+        && value
+            .get("access_token")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|token| token.trim().is_empty())
 }
 
 fn migrate_claude_api_key(
