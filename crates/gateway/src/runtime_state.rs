@@ -549,8 +549,45 @@ fn registry_with_account_contributions(
             }
         }
     }
+    prune_unregistered_bindings(&mut effective);
     effective.validate()?;
     Ok(effective)
+}
+
+/// A settings override can bind a model to a provider that no account
+/// registers any more (a retired generic id, a deleted account). Such a binding
+/// can never route, and failing validation over it would unload the whole pool,
+/// so it is dropped with a warning. A model left with no binding goes too,
+/// together with the aliases that pointed at it.
+fn prune_unregistered_bindings(registry: &mut RegistrySnapshot) {
+    let providers = &registry.providers;
+    let mut orphaned = Vec::new();
+    registry.models.retain(|model_id, descriptor| {
+        if descriptor.bindings.is_empty() {
+            return true;
+        }
+        descriptor.bindings.retain(|provider_id, _| {
+            let registered = providers.contains_key(provider_id);
+            if !registered {
+                tracing::warn!(
+                    model = %model_id,
+                    provider = %provider_id,
+                    "dropping model binding to an unregistered provider"
+                );
+            }
+            registered
+        });
+        if descriptor.bindings.is_empty() {
+            orphaned.push(model_id.clone());
+            return false;
+        }
+        true
+    });
+    if !orphaned.is_empty() {
+        registry
+            .aliases
+            .retain(|_, rule| !orphaned.contains(&rule.target));
+    }
 }
 
 /// Computes a candidate runtime composition from candidate accounts and registry snapshot.
@@ -1009,6 +1046,51 @@ mod closed_contribution_tests {
                 disabled: false,
             },
         )))
+    }
+
+    #[test]
+    fn a_binding_to_an_unregistered_provider_is_dropped_instead_of_failing() {
+        let mut registry = mahoquot_registry::embedded_snapshot().clone();
+        let stale = ProviderId::new("claude-api").unwrap();
+        let only_stale = ModelId::new("stale-only-model").unwrap();
+        let mut descriptor = ModelDescriptor::new(only_stale.clone(), "claude-api");
+        descriptor.bindings.insert(
+            stale.clone(),
+            ProviderBinding::new(
+                stale.clone(),
+                ProviderPolicy::Closed,
+                CatalogSource::LocalOverride,
+            ),
+        );
+        registry.models.insert(only_stale.clone(), descriptor);
+        let gemini = ModelId::new("gemini-3-pro").unwrap();
+        registry
+            .models
+            .get_mut(&gemini)
+            .expect("embedded gemini model")
+            .bindings
+            .insert(
+                stale.clone(),
+                ProviderBinding::new(
+                    stale.clone(),
+                    ProviderPolicy::Closed,
+                    CatalogSource::LocalOverride,
+                ),
+            );
+
+        let composition = compute_candidate_composition(
+            1,
+            vec![generic_member("vertex", &["gemini-3-pro"])],
+            Arc::new(registry),
+            None,
+        )
+        .expect("a stale binding must not unload the pool");
+
+        let models = composition.registry.models();
+        assert!(!models.contains_key(&only_stale));
+        let gemini = models.get(&gemini).expect("gemini survives");
+        assert!(!gemini.bindings.contains_key(&stale));
+        assert!(gemini.bindings.contains_key(&ProviderId::vertex()));
     }
 
     #[test]

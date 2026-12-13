@@ -1119,6 +1119,28 @@ impl Drop for OutcomeRecordingGuard {
     }
 }
 
+/// The credential loader moves official-endpoint Console keys from the generic
+/// `claude-api` provider onto `claude`; custom models bound to the retired id must
+/// follow, or they lose their binding and thinking metadata. A key still served
+/// through a non-official `claude-api` endpoint keeps that provider alive.
+fn retarget_migrated_claude_api_models(settings: &SettingsStore, members: &[Arc<AccountMember>]) {
+    use crate::management::settings::LEGACY_CLAUDE_API_PROVIDER;
+    let migrated = members.iter().any(|m| m.is_claude_api_key());
+    let legacy_live = members.iter().any(|m| {
+        m.generic_models()
+            .is_some_and(|(provider, _)| provider == LEGACY_CLAUDE_API_PROVIDER)
+    });
+    if !migrated || legacy_live || !settings.current().has_legacy_claude_api_custom_models() {
+        return;
+    }
+    match settings.mutate(|s| {
+        s.retarget_legacy_claude_api_custom_models();
+    }) {
+        Ok(_) => tracing::info!("moved claude-api custom models onto the claude provider"),
+        Err(error) => tracing::warn!(%error, "could not move claude-api custom models onto claude"),
+    }
+}
+
 impl AppState {
     pub fn new(config: &GatewayConfig) -> anyhow::Result<Self> {
         let router = Router::new(config.strategy);
@@ -1147,6 +1169,7 @@ impl AppState {
                 .ok_or_else(|| anyhow::anyhow!("freshly loaded account unexpectedly shared"))?
                 .apply_config_retry(&initial_settings);
         }
+        retarget_migrated_claude_api_models(&settings, &members);
         let initial_proxy_snapshot =
             crate::proxy_policy::ProxySnapshot::from_settings(&initial_settings)
                 .map_err(|e| anyhow::anyhow!("failed to build initial proxy snapshot: {}", e))?;
@@ -1487,6 +1510,7 @@ impl AppState {
                 .ok_or_else(|| anyhow::anyhow!("freshly loaded account unexpectedly shared"))?
                 .apply_config_retry(&self.settings.current());
         }
+        retarget_migrated_claude_api_models(&self.settings, &members);
         // Surviving accounts keep their runtime state (health, counters, cached
         // usage): reloading them fresh would wipe cooldowns and quota caches on
         // every import or delete.

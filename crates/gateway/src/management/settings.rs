@@ -959,7 +959,58 @@ pub enum SettingsError {
     InvalidProxyUrl(String),
 }
 
+/// Provider id that official-endpoint Console keys used before the credential
+/// migration moved them onto the built-in `claude` provider.
+pub const LEGACY_CLAUDE_API_PROVIDER: &str = "claude-api";
+
 impl Settings {
+    pub fn has_legacy_claude_api_custom_models(&self) -> bool {
+        self.model_catalog.as_ref().is_some_and(|catalog| {
+            catalog.custom_models.iter().any(|desc| {
+                desc.bindings
+                    .keys()
+                    .any(|pid| pid.as_str() == LEGACY_CLAUDE_API_PROVIDER)
+            })
+        })
+    }
+
+    /// Moves custom models bound to the retired `claude-api` provider onto
+    /// `claude`, carrying the binding, ownership and thinking metadata so the
+    /// model keeps routing and reasoning exactly as before the key migration.
+    pub fn retarget_legacy_claude_api_custom_models(&mut self) -> bool {
+        let Some(catalog) = self.model_catalog.as_mut() else {
+            return false;
+        };
+        let claude = mahoquot_registry::ProviderId::claude();
+        let legacy_thinking = format!("thinking.{LEGACY_CLAUDE_API_PROVIDER}");
+        let claude_thinking = format!("thinking.{claude}");
+        let mut changed = false;
+        for desc in &mut catalog.custom_models {
+            let Some(legacy) = desc
+                .bindings
+                .keys()
+                .find(|pid| pid.as_str() == LEGACY_CLAUDE_API_PROVIDER)
+                .cloned()
+            else {
+                continue;
+            };
+            if let Some(mut binding) = desc.bindings.remove(&legacy) {
+                binding.provider_id = claude.clone();
+                desc.bindings.entry(claude.clone()).or_insert(binding);
+            }
+            if desc.owned_by == LEGACY_CLAUDE_API_PROVIDER {
+                desc.owned_by = "anthropic".to_string();
+            }
+            if let Some(thinking) = desc.metadata.remove(&legacy_thinking) {
+                desc.metadata
+                    .entry(claude_thinking.clone())
+                    .or_insert(thinking);
+            }
+            changed = true;
+        }
+        changed
+    }
+
     pub fn validate_claude_egress(&self) -> Result<(), SettingsError> {
         for (account, url) in &self.claude_account_egress {
             let scheme_ok = reqwest::Url::parse(url.trim())
@@ -1429,6 +1480,62 @@ impl ProviderKeyEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_claude_api_custom_models_move_onto_claude() {
+        let raw = r#"
+model-catalog:
+  custom-models:
+  - id: claude-opus-5-5-api
+    owned_by: claude-api
+    bindings:
+      claude-api:
+        provider_id: claude-api
+        policy: closed
+        source: local_override
+        upstream_model_id: claude-opus-5-5
+        priority: 100
+    metadata:
+      context_limit: '400000'
+      thinking.claude-api: '{"levels":["low","high"]}'
+  - id: cursor/claude-opus-5.5
+    owned_by: cursor
+    bindings:
+      cursor:
+        provider_id: cursor
+        policy: closed
+        source: local_override
+"#;
+        let mut settings = Settings::from_yaml(raw).expect("parses");
+        assert!(settings.has_legacy_claude_api_custom_models());
+
+        assert!(settings.retarget_legacy_claude_api_custom_models());
+
+        let models = &settings.model_catalog.as_ref().unwrap().custom_models;
+        let api = &models[0];
+        let claude = mahoquot_registry::ProviderId::claude();
+        assert_eq!(api.owned_by, "anthropic");
+        assert_eq!(api.bindings.keys().collect::<Vec<_>>(), vec![&claude]);
+        let binding = &api.bindings[&claude];
+        assert_eq!(binding.provider_id, claude);
+        assert_eq!(
+            binding.upstream_model_id.as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(binding.priority, 100);
+        assert_eq!(
+            api.metadata.get("thinking.claude").map(String::as_str),
+            Some(r#"{"levels":["low","high"]}"#)
+        );
+        assert!(!api.metadata.contains_key("thinking.claude-api"));
+        assert_eq!(
+            api.metadata.get("context_limit").map(String::as_str),
+            Some("400000")
+        );
+        assert_eq!(models[1].owned_by, "cursor");
+        assert!(!settings.has_legacy_claude_api_custom_models());
+        assert!(!settings.retarget_legacy_claude_api_custom_models());
+    }
 
     #[test]
     fn unknown_upstream_keys_survive_a_round_trip() {
