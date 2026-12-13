@@ -2224,6 +2224,7 @@ impl AppState {
                         .then(|| self.claude_account_safety(m, &affinity_counts, now_ms / 1000)),
                     id: m.id.clone(),
                     provider: m.provider_name(),
+                    auth_kind: m.auth_kind(),
                     plan: m.relay_plan(),
                     health: effective_health,
                     ok: m.ok_count.load(Ordering::Relaxed),

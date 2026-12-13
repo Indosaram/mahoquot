@@ -5215,6 +5215,9 @@ fn account_declares_binding_model(
     canonical_model: &str,
     provider: &ResolvedProviderClass,
 ) -> bool {
+    if !member.permits_claude_lane(canonical_model) {
+        return false;
+    }
     let unsupported = member
         .unsupported_models
         .read()
@@ -5260,15 +5263,7 @@ fn account_declares_binding_model(
         return pool.is_antigravity_model_eligible(member.id(), &provider.upstream_model);
     }
 
-    let Some((_, models)) = member.generic_models() else {
-        return true;
-    };
-    models.is_empty()
-        || models.iter().any(|model| {
-            model == requested_model
-                || model == canonical_model
-                || model == &provider.upstream_model
-        })
+    member.generic_supports_any_model(&[requested_model, canonical_model, &provider.upstream_model])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5450,10 +5445,11 @@ const BOUND_COOLDOWN_HOLD_MS: i64 = 120_000;
 
 fn route_serves_claude(route: Option<&ResolvedRoute>) -> bool {
     route.is_none_or(|route| {
-        route
-            .provider_classes
-            .iter()
-            .any(|p| p.binding.provider_id == mahoquot_registry::ProviderId::claude())
+        !route.canonical_model.ends_with("-api")
+            && route
+                .provider_classes
+                .iter()
+                .any(|p| p.binding.provider_id == mahoquot_registry::ProviderId::claude())
     })
 }
 
@@ -11164,20 +11160,116 @@ mod routing_tests {
         .to_string()
     }
 
-    /// A plain Anthropic key account, the shape an operator's `claude-api`
-    /// route uses: generic credential, no Claude subscription behind it, so
-    /// none of the Claude-subscription denial machinery applies to it.
     fn anthropic_api_credential(slug: &str, model: &str) -> String {
         serde_json::json!({
-            "type": "generic",
-            "identity_slug": slug,
-            "provider": "claude-api",
-            "adapter": "anthropic",
-            "base_url": "http://127.0.0.1:9",
+            "type": "claude",
+            "label": slug,
             "models": [model],
             "api_key": "fixture-anthropic",
         })
         .to_string()
+    }
+
+    #[test]
+    fn console_and_subscription_routes_are_disjoint_and_preserve_scoped_order() {
+        let model = "claude-opus-5-5-api";
+        let plain = "claude-opus-5-5";
+        let (state, dir) = state_with_credentials(
+            "console-routing",
+            &[
+                ("claude-sub.json", credential("claude")),
+                ("claude-a.json", anthropic_api_credential("key1", model)),
+                ("claude-b.json", anthropic_api_credential("key2", model)),
+            ],
+        );
+        let _root = ReviewRoot(dir);
+        let pool = state.pool.load_full();
+        let scope = serde_json::from_value(serde_json::json!({
+            "id":"api-key-lane", "name":"api-key-lane", "key_identifier":"test", "key_prefix":"test",
+            "allowed_accounts":["key1", "key2"]
+        })).unwrap();
+        for (name, expected) in [(model, vec!["key1", "key2"]), (plain, vec!["claude"])] {
+            let route = resolve_route(&pool, Some(name), None).unwrap().unwrap();
+            let eligible = |scope| {
+                eligible_indices(&pool, Some(&route), Some(name), 0, None, scope, &state)
+                    .into_iter()
+                    .map(|i| pool.members[i].id.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(eligible(None), expected);
+            let members = pool.routable_accounts_for_model(name);
+            assert_eq!(
+                members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                eligible(Some(&scope)),
+                if name == model { expected } else { vec![] }
+            );
+        }
+        let visible = crate::models_route::scoped_model_entries(&pool, &scope);
+        assert_eq!(
+            visible.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec![model]
+        );
+    }
+
+    #[test]
+    fn console_keys_use_the_anthropic_adapter_without_subscription_identity() {
+        let model = "claude-opus-5-5-api";
+        let (state, dir) = state_with_credentials(
+            "console-wire",
+            &[("claude-key.json", anthropic_api_credential("key1", model))],
+        );
+        let _root = ReviewRoot(dir);
+        let pool = state.pool.load_full();
+        let member = &pool.members[0];
+        member.reload_from_file().unwrap();
+        assert!(member.claude_device_id.is_empty());
+        assert!(member.upstream_override.is_none());
+        let headers = member.build_upstream_headers();
+        assert_eq!(headers.len(), 3);
+        assert!(headers.contains(&("x-api-key".into(), "fixture-anthropic".into())));
+        assert!(headers.contains(&("anthropic-version".into(), "2023-06-01".into())));
+        let request = serde_json::json!({"model":model, "messages":[
+            {"role":"user", "content":"hi"},
+            {"role":"assistant", "content":"hello", "reasoning_content":"",
+             "reasoning_signature":"EgAAAAAAAAAAAAAAAAAAAAAA"},
+            {"role":"user", "content":"again"}
+        ]});
+        let plan = build_plan(
+            RelayMode::OpenAiCompat,
+            "/v1/chat/completions",
+            Bytes::from(request.to_string()),
+            None,
+        )
+        .unwrap();
+        let route = resolve_route(&pool, Some(model), None).unwrap().unwrap();
+        let target = resolve_target(
+            &pool,
+            member,
+            "fixture-anthropic",
+            &plan,
+            &route.provider_classes[0].upstream_model,
+            None,
+            &mut LazyBodyAffinity::default(),
+            &state,
+            &HeaderMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(target.url, "https://api.anthropic.com/v1/messages");
+        assert!(target.headers.is_none());
+        let sent: serde_json::Value = serde_json::from_slice(&target.body).unwrap();
+        assert_eq!(sent["model"], "claude-opus-5-5");
+        assert!(sent.get("system").is_none());
+        assert_eq!(
+            sent["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "drop_block"
+        );
+        assert!(compat::claude::uses_thinking_block_binding_bytes(
+            &target.body
+        ));
     }
 
     #[tokio::test]

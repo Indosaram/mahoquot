@@ -268,6 +268,9 @@ impl PoolSnapshot {
         self.members
             .iter()
             .filter(|m| {
+                if !m.permits_claude_lane(canonical) {
+                    return false;
+                }
                 let kind = m.kind();
                 match prefix {
                     Some(crate::relay::ModelPrefix::Anthropic)
@@ -363,6 +366,28 @@ fn registry_with_account_contributions(
             continue;
         }
         let provider_id = ProviderId::canonical(provider_name)?;
+        if member.is_claude_api_key() {
+            for model in &models {
+                let Some(upstream) = model.strip_suffix("-api") else {
+                    continue;
+                };
+                let model_id = ModelId::new(model)?;
+                let descriptor = effective
+                    .models
+                    .entry(model_id.clone())
+                    .or_insert_with(|| ModelDescriptor::new(model_id, "anthropic"));
+                descriptor.bindings.insert(
+                    provider_id.clone(),
+                    ProviderBinding::new(
+                        provider_id.clone(),
+                        ProviderPolicy::Closed,
+                        CatalogSource::Discovered,
+                    )
+                    .with_upstream_id(upstream),
+                );
+            }
+            continue;
+        }
         match effective.providers.get(&provider_id) {
             Some(ProviderPolicy::Closed) => {
                 // A closed provider owns its catalog models: an account's model

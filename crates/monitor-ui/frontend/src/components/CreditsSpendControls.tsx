@@ -19,18 +19,21 @@ export interface AccountCreditsControl {
 
 export interface CreditBalanceRowProps {
   readonly usage: Usage | null | undefined;
+  readonly usd?: boolean;
 }
 
-export const CreditBalanceRow = ({ usage }: CreditBalanceRowProps) => {
-  // No credit detail at all means the gateway never looked; rendering
-  // "Unknown" anyway would claim a read that never happened.
-  if (!hasCreditDetail(usage)) return null;
+export const CreditBalanceRow = ({ usage, usd = false }: CreditBalanceRowProps) => {
+  if (!usd && !hasCreditDetail(usage)) return null;
   const balance: CreditBalance = interpretCreditBalance(usage);
   return (
     <div className="credit-balance" data-testid="account-credit-balance" data-state={balance.state}>
-      <span className="credit-balance-label">Credits remaining</span>
+      <span className="credit-balance-label">{usd ? "잔액" : "Credits remaining"}</span>
       <strong className="credit-balance-value" data-testid="account-credit-value">
-        {creditBalanceLabel(balance)}
+        {usd
+          ? balance.amount === null
+            ? "미확인"
+            : `$${balance.amount.toFixed(2)}`
+          : creditBalanceLabel(balance)}
       </strong>
     </div>
   );

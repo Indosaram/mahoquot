@@ -553,6 +553,14 @@ export const AccountsSurface = ({
       ? accounts.find((account) => account.id === warmup.selection?.id)
       : undefined;
   const popupProvider = warmup?.selection?.type === "provider" ? warmup.selection.id : undefined;
+  const sections =
+    selectedProvider === "claude"
+      ? [
+          { title: "구독", items: visibleAccounts.filter((a) => a.authKind === "subscription") },
+          { title: "API 키", items: visibleAccounts.filter((a) => a.authKind === "api_key") },
+          { title: "", items: visibleAccounts.filter((a) => !a.authKind) },
+        ]
+      : [{ title: "", items: visibleAccounts }];
   const poolSummary =
     selectedProvider === "cline"
       ? clinePoolQuotaSummary(accounts, Date.now(), clineQuotaDisplay)
@@ -832,68 +840,74 @@ export const AccountsSurface = ({
         </div>
       )}
 
-      <div className="account-list">
-        {visibleAccounts.map((account) => {
-          const isDevin = account.provider === "devin";
-          const devinSlug = isDevin ? account.identitySlug || extractDevinSlug(account) : "";
-          const statusEntry =
-            isDevin && devinStatusBySlug ? devinStatusBySlug[devinSlug] : undefined;
-          const hasDiscoveryError = Boolean(
-            statusEntry?.error ||
-              (account.lastError && /model|discover/i.test(account.lastError.message)),
-          );
-          const devinModels = isDevin ? (statusEntry?.models ?? account.models) : undefined;
-          const discoveryState = isDevin
-            ? hasDiscoveryError
-              ? ("error" as const)
-              : statusEntry?.status === "stale" || statusEntry?.stale
-                ? ("stale" as const)
-                : statusEntry?.status === "uninitialized"
-                  ? ("never_loaded" as const)
-                  : devinModels === undefined
-                    ? ("unknown" as const)
-                    : devinModels.length === 0
-                      ? ("empty" as const)
-                      : ("available" as const)
-            : undefined;
+      {sections.map(
+        ({ title, items }) =>
+          items.length > 0 && (
+            <div className="account-list" key={title}>
+              {title && <h3 className="account-kind-title">{title}</h3>}
+              {items.map((account) => {
+                const isDevin = account.provider === "devin";
+                const devinSlug = isDevin ? account.identitySlug || extractDevinSlug(account) : "";
+                const statusEntry =
+                  isDevin && devinStatusBySlug ? devinStatusBySlug[devinSlug] : undefined;
+                const hasDiscoveryError = Boolean(
+                  statusEntry?.error ||
+                    (account.lastError && /model|discover/i.test(account.lastError.message)),
+                );
+                const devinModels = isDevin ? (statusEntry?.models ?? account.models) : undefined;
+                const discoveryState = isDevin
+                  ? hasDiscoveryError
+                    ? ("error" as const)
+                    : statusEntry?.status === "stale" || statusEntry?.stale
+                      ? ("stale" as const)
+                      : statusEntry?.status === "uninitialized"
+                        ? ("never_loaded" as const)
+                        : devinModels === undefined
+                          ? ("unknown" as const)
+                          : devinModels.length === 0
+                            ? ("empty" as const)
+                            : ("available" as const)
+                  : undefined;
 
-          return (
-            <AccountCard
-              key={account.id}
-              account={account}
-              clineQuotaDisplay={clineQuotaDisplay}
-              credits={
-                credits && account.provider === "codex"
-                  ? {
-                      enabled: credits.flags[account.id] === true,
-                      pending: credits.pending === `credits:${account.id}`,
-                      onToggle: (enabled) => credits.onToggleAccount(account, enabled),
+                return (
+                  <AccountCard
+                    key={account.id}
+                    account={account}
+                    clineQuotaDisplay={clineQuotaDisplay}
+                    credits={
+                      credits && account.provider === "codex"
+                        ? {
+                            enabled: credits.flags[account.id] === true,
+                            pending: credits.pending === `credits:${account.id}`,
+                            onToggle: (enabled) => credits.onToggleAccount(account, enabled),
+                          }
+                        : undefined
                     }
-                  : undefined
-              }
-              warmup={warmup}
-              pending={pending}
-              showRemaining={showRemaining}
-              dragging={dragging}
-              confirmRemove={confirmRemove}
-              devinModels={devinModels}
-              discoveryState={discoveryState}
-              onRunAccountAction={onRunAccountAction}
-              onRefresh={onRefresh}
-              onSetCredentialDisabled={onSetCredentialDisabled}
-              onReauthenticate={onReauthenticate}
-              onReimportCredential={onReimportCredential}
-              onRefreshDiscovery={onRefreshDiscovery}
-              onRemoveCredential={onRemoveCredential}
-              onSetConfirmRemove={onSetConfirmRemove}
-              onMoveCredential={onMoveCredential}
-              onDropCredential={onDropCredential}
-              onSetDragging={onSetDragging}
-              onContextMenu={onContextMenu}
-            />
-          );
-        })}
-      </div>
+                    warmup={warmup}
+                    pending={pending}
+                    showRemaining={showRemaining}
+                    dragging={dragging}
+                    confirmRemove={confirmRemove}
+                    devinModels={devinModels}
+                    discoveryState={discoveryState}
+                    onRunAccountAction={onRunAccountAction}
+                    onRefresh={onRefresh}
+                    onSetCredentialDisabled={onSetCredentialDisabled}
+                    onReauthenticate={onReauthenticate}
+                    onReimportCredential={onReimportCredential}
+                    onRefreshDiscovery={onRefreshDiscovery}
+                    onRemoveCredential={onRemoveCredential}
+                    onSetConfirmRemove={onSetConfirmRemove}
+                    onMoveCredential={onMoveCredential}
+                    onDropCredential={onDropCredential}
+                    onSetDragging={onSetDragging}
+                    onContextMenu={onContextMenu}
+                  />
+                );
+              })}
+            </div>
+          ),
+      )}
       {!visibleAccounts.length ? (
         <output
           className="state-panel"

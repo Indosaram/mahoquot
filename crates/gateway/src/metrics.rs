@@ -82,6 +82,8 @@ pub struct AccountStats {
     pub claude: Option<ClaudeAccountSafety>,
     pub id: String,
     pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<&'static str>,
     /// Relay plan label; absent for every non-claude-relay account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,

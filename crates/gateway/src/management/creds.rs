@@ -196,6 +196,13 @@ fn describe_parsed(dir: &std::path::Path, name: &str, parsed: Option<&Value>) ->
             .unwrap_or_else(|| json!(kind));
         entry["account"] = json!(email);
         entry["account_type"] = json!("oauth");
+        if crate::account::is_direct_claude_api_key(&parsed) {
+            entry["provider"] = json!("claude");
+            entry["account_type"] = json!("api_key");
+            entry["auth_kind"] = json!("api_key");
+        } else if matches!(kind, "claude" | "anthropic") && parsed["api_key"].is_null() {
+            entry["auth_kind"] = json!("subscription");
+        }
         if let Some(slug) = parsed.get("identity_slug").and_then(Value::as_str) {
             if !slug.trim().is_empty() {
                 entry["identity_slug"] = json!(slug.trim());
@@ -468,14 +475,18 @@ fn required_string<'a>(content: &'a Value, field: &str) -> Result<&'a str, Strin
 pub(crate) fn validate_provider_credential(content: &Value) -> Result<(), String> {
     let kind = required_string(content, "type")?;
     match kind {
-        // A claude static-key relay deployment (api_key + upstream_override)
-        // has inert refresh/expiry, so demanding the OAuth quartet would reject
-        // the only shape the add-screen can produce for relay targets.
         "claude" | "anthropic" => {
-            required_string(content, "email")?;
             if content.get("api_key").and_then(Value::as_str).is_some() {
-                required_string(content, "upstream_override")?;
+                required_string(content, "api_key")?;
+                if content
+                    .get("upstream_override")
+                    .is_some_and(|v| !v.is_null())
+                {
+                    required_string(content, "upstream_override")?;
+                    required_string(content, "email")?;
+                }
             } else {
+                required_string(content, "email")?;
                 required_string(content, "access_token")?;
                 required_string(content, "refresh_token")?;
                 required_string(content, "expired")?;
@@ -2100,16 +2111,18 @@ mod tests {
         // then it is accepted without access_token/refresh_token/expired
         assert_eq!(validate_provider_credential(&relay_doc), Ok(()));
 
-        // and a relay doc without a pinned target API is still rejected
+        // A direct Console key needs neither an override nor OAuth fields.
         let unpinned = json!({
             "type": "claude",
             "email": "claude-nekos",
             "api_key": "sk-clb-secret"
         });
+        assert_eq!(validate_provider_credential(&unpinned), Ok(()));
         assert_eq!(
-            validate_provider_credential(&unpinned),
-            Err("credential field upstream_override is required".to_string())
+            validate_provider_credential(&json!({"type":"claude", "api_key":"key"})),
+            Ok(())
         );
+        assert!(validate_provider_credential(&json!({"type":"claude", "api_key":""})).is_err());
 
         // and an oauth claude doc without tokens is still rejected as before
         let oauth_missing_tokens = json!({

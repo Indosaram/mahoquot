@@ -28,7 +28,6 @@ import {
   hasQuotaRefreshError,
   isClaudeSubscriptionAccount,
 } from "../lib/accounts";
-import { hasCreditDetail } from "../lib/credits";
 import { blocks } from "../lib/pending";
 import { getPlanTierColor } from "../lib/plan-tier";
 import { quotaTone } from "../lib/quota-tone";
@@ -735,7 +734,9 @@ export const AccountCard = memo(function AccountCard({
             ))}
           </div>
         ) : null}
-        {rows.length ? (
+        {account.authKind === "api_key" ? (
+          <CreditBalanceRow usage={account.usage} usd />
+        ) : rows.length ? (
           <div
             className={
               hasQuotaRefreshError(account.usage)
@@ -787,7 +788,7 @@ export const AccountCard = memo(function AccountCard({
         ) : (
           <div className="quota-empty">Not reported by provider</div>
         )}
-        {hasCreditDetail(account.usage) ? <CreditBalanceRow usage={account.usage} /> : null}
+        {account.authKind !== "api_key" && <CreditBalanceRow usage={account.usage} />}
       </div>
       {isDevin && resolvedDiscoveryState ? (
         <div className="account-discovery" data-testid="devin-discovery">

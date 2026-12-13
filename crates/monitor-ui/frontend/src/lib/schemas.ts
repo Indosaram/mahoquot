@@ -177,8 +177,11 @@ export const UsageSchema = z.object({
 });
 export type Usage = z.infer<typeof UsageSchema>;
 
+const AuthKindSchema = z.enum(["subscription", "api_key"]).optional();
+
 export const AccountStatsSchema = z.object({
   id: z.string(),
+  auth_kind: AuthKindSchema,
   provider: z.string().default("unknown"),
   plan: z.string().nullable().optional(),
   health: z.union([z.record(z.unknown()), z.string()]).default("unknown"),
@@ -242,6 +245,7 @@ export type AdminStats = z.infer<typeof AdminStatsSchema>;
 
 export const AuthFileItemSchema = z.object({
   name: z.string(),
+  auth_kind: AuthKindSchema,
   size: z.number().default(0),
   auth_index: z.string().default(""),
   path: z.string().default(""),

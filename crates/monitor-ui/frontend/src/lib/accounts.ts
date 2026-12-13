@@ -31,6 +31,7 @@ export interface NormalizedAccount {
   readonly disabled: boolean;
   readonly authIndex: string | null;
   readonly provider: string;
+  readonly authKind?: AccountStats["auth_kind"];
   readonly plan: string | null;
   readonly email: string;
   readonly label: string;
@@ -470,6 +471,9 @@ const pairAccountsWithCredentials = (
       withoutPlan,
       withoutPlan.replace(/^[a-zA-Z0-9]+-/, ""),
     ]);
+    if (credential.auth_kind === "api_key") {
+      names.add(credential.identity_slug || credential.label);
+    }
     add(
       provider,
       "email",
@@ -767,6 +771,7 @@ export const mergeAccountsAndCredentials = (
       disabled: isAccountDisabled,
       authIndex: cred ? cred.auth_index : null,
       provider: providerOf(r.provider || "unknown"),
+      authKind: r.auth_kind ?? cred?.auth_kind,
       plan: r.plan ?? null,
       email: rEmail,
       label: cleanAccountLabel(rawLabel, providerOf(r.provider || "unknown")),
@@ -822,6 +827,7 @@ export const mergeAccountsAndCredentials = (
       disabled: c.disabled,
       authIndex: c.auth_index,
       provider: providerOf(c.type || c.provider || "unknown"),
+      authKind: c.auth_kind,
       plan: null,
       email: cEmail,
       label: cleanAccountLabel(c.label || c.name, providerOf(c.type || c.provider || "unknown")),

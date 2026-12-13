@@ -1884,6 +1884,33 @@ impl AccountMember {
         }
     }
 
+    /// Direct Console keys use the shared Anthropic adapter, without any
+    /// subscription identity or relay behavior.
+    pub fn is_claude_api_key(&self) -> bool {
+        self.auth_kind() == Some("api_key")
+    }
+
+    pub fn auth_kind(&self) -> Option<&'static str> {
+        match &*self.inner.read().unwrap_or_else(|p| p.into_inner()) {
+            ProviderAccount::Generic(account)
+                if account.provider == "claude"
+                    && account.adapter == "anthropic"
+                    && account.auth_mode == "api_key" =>
+            {
+                Some("api_key")
+            }
+            ProviderAccount::Claude(account) if account.api_key.is_none() => Some("subscription"),
+            _ => None,
+        }
+    }
+
+    pub fn permits_claude_lane(&self, model: &str) -> bool {
+        match self.auth_kind() {
+            Some("api_key") => model.ends_with("-api"),
+            _ => !model.ends_with("-api") || self.kind() != ProviderKind::Claude,
+        }
+    }
+
     pub fn generic_base_url(&self) -> Option<String> {
         let guard = self
             .inner
@@ -2354,6 +2381,9 @@ impl AccountMember {
         snapshot: &mahoquot_registry::RegistrySnapshot,
         model: &str,
     ) -> bool {
+        if !self.permits_claude_lane(model) {
+            return false;
+        }
         let declared = {
             let guard = self
                 .inner
@@ -4389,6 +4419,18 @@ fn provider_account_from_value(
     Ok(match kind {
         ProviderKind::Codex => ProviderAccount::Codex(serde_json::from_value(value)?),
         ProviderKind::Antigravity => ProviderAccount::Antigravity(serde_json::from_value(value)?),
+        // Reload uses the transport kind (Generic), initial load the credential kind.
+        ProviderKind::Claude | ProviderKind::Generic if is_direct_claude_api_key(&value) => {
+            value["provider"] = "claude".into();
+            value["adapter"] = "anthropic".into();
+            value["base_url"] = mahoquot_providers::CLAUDE_UPSTREAM_BASE.into();
+            value["auth_mode"] = "api_key".into();
+            // Static headers belong to custom relays, never direct Console keys.
+            if let Some(object) = value.as_object_mut() {
+                object.remove("static_headers");
+            }
+            ProviderAccount::Generic(serde_json::from_value(value)?)
+        }
         ProviderKind::Claude => ProviderAccount::Claude(serde_json::from_value(value)?),
         ProviderKind::Cursor => ProviderAccount::Cursor(serde_json::from_value(value)?),
         ProviderKind::Kiro => ProviderAccount::Kiro(serde_json::from_value(value)?),
@@ -4644,6 +4686,45 @@ mod identity_tests {
     use super::*;
 
     #[test]
+    fn console_key_migration_is_lossless_and_idempotent() {
+        let dir = std::env::temp_dir().join(format!("console-key-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("generic-anthropic-apikey-1.json");
+        let backup = path.with_extension("json.bak");
+        let mut doc = serde_json::json!({
+            "type":"generic", "provider":"claude-api", "adapter":"anthropic",
+            "base_url":"https://api.anthropic.com", "api_key":"fixture", "label":"key1",
+            "models":["claude-opus-5-5-api"], "disabled":true, "priority":7, "order":2,
+            "billing":{"admin_key":"fixture-admin", "baseline_usd":268.8,
+                       "baseline_at":"2026-12-12T22:41:07Z"}
+        });
+        let original = doc.to_string();
+        std::fs::write(&path, &original).unwrap();
+        let mut proxy = doc.clone();
+        proxy["base_url"] = "https://api.anthropic.com.example.org".into();
+        let other = dir.join("generic-proxy.json");
+        std::fs::write(&other, proxy.to_string()).unwrap();
+        doc["type"] = "claude".into();
+        doc["provider"] = "claude".into();
+        for _ in 0..2 {
+            let members = load_account_members(&dir).unwrap();
+            assert_eq!(members.len(), 2);
+            let key = members.iter().find(|m| m.file_path == path).unwrap();
+            assert_eq!(key.id, "key1");
+            assert!(key.is_manually_disabled());
+            assert!(key.is_claude_api_key());
+            assert_eq!(key.org_billing.as_ref().unwrap().baseline_usd, 268.8);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved, doc);
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), proxy.to_string());
+            assert!(!other.with_extension("json.bak").exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn retry_override_survives_credential_load_and_snapshot() {
         let dir = std::env::temp_dir().join(format!(
             "mahoquot-retry-override-{}-{}",
@@ -4791,6 +4872,9 @@ fn is_credential_like(file_path: &Path, value: Option<&serde_json::Value>) -> bo
 }
 
 fn classify_credential(file_path: &Path, declared_type: &str) -> Option<ProviderKind> {
+    if matches!(declared_type, "claude" | "anthropic") {
+        return Some(ProviderKind::Claude);
+    }
     let name = file_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -4885,6 +4969,54 @@ fn list_all_auth_files(auth_dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
     Ok(files)
 }
 
+pub(crate) fn is_direct_claude_api_key(value: &serde_json::Value) -> bool {
+    matches!(
+        value.get("type").and_then(serde_json::Value::as_str),
+        Some("claude" | "anthropic")
+    ) && value
+        .get("api_key")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty())
+        && value["upstream_override"].is_null()
+}
+
+fn migrate_claude_api_key(
+    path: &Path,
+    content: &str,
+    value: &mut serde_json::Value,
+) -> anyhow::Result<()> {
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("generic")
+        || value.get("provider").and_then(serde_json::Value::as_str) != Some("claude-api")
+        || value.get("adapter").and_then(serde_json::Value::as_str) != Some("anthropic")
+        || !value
+            .get("base_url")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|base| reqwest::Url::parse(base).ok())
+            .is_some_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("api.anthropic.com")
+                    && url.port_or_known_default() == Some(443)
+                    && matches!(url.path(), "" | "/" | "/v1" | "/v1/")
+            })
+        || !value["upstream_override"].is_null()
+        || !value["api_key"]
+            .as_str()
+            .is_some_and(|key| !key.trim().is_empty())
+    {
+        return Ok(());
+    }
+    value["type"] = "claude".into();
+    value["provider"] = "claude".into();
+    provider_account_from_value(ProviderKind::Claude, value.clone())?;
+    let backup = path.with_extension("json.bak");
+    if !backup.exists() {
+        write_credential_atomically(&backup, content.as_bytes())?;
+    }
+    let rendered = serde_json::to_vec_pretty(value)?;
+    write_credential_atomically(path, &rendered)?;
+    Ok(())
+}
+
 /// A corrupt or unknown credential must never take the whole pool down with it:
 /// the subsystem contract is to warn and skip, so a single bad file cannot stop
 /// the gateway from serving its remaining accounts.
@@ -4909,7 +5041,7 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             }
         };
 
-        let value: serde_json::Value = match serde_json::from_str(&content) {
+        let mut value: serde_json::Value = match serde_json::from_str(&content) {
             Ok(value) => value,
             Err(e) => {
                 // The auth directory also holds state files written by the
@@ -4924,6 +5056,11 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
                 continue;
             }
         };
+
+        if let Err(error) = migrate_claude_api_key(&file_path, &content, &mut value) {
+            tracing::warn!(path = ?file_path, %error, "skipping credential whose migration failed");
+            continue;
+        }
 
         // Provider state written into the same directory (usage samples,
         // scheduler state, telemetry, signature ledgers) is not a credential.
@@ -5021,7 +5158,7 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
         if identity_slug.is_empty()
             || (kind == ProviderKind::Antigravity && identity_slug == kind.as_str())
         {
-            let slug = if kind == ProviderKind::Generic {
+            let slug = if inner.kind() == ProviderKind::Generic {
                 if let ProviderAccount::Generic(ref g) = inner {
                     if g.provider == "cline" && !g.email.is_empty() {
                         format!("cline-{}", g.email)
@@ -5085,7 +5222,7 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
                 .to_string()
         };
 
-        let claude_device_id = if kind == ProviderKind::Claude {
+        let claude_device_id = if inner.kind() == ProviderKind::Claude {
             let from_cred = credential_device_id
                 .as_deref()
                 .filter(|s| is_valid_claude_device_id(s))

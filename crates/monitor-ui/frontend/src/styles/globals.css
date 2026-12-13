@@ -2473,6 +2473,14 @@ h2 {
   display: grid;
   gap: 14px;
 }
+.account-kind-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.account-list + .account-list {
+  margin-top: 8px;
+}
 .account-card {
   display: flex;
   flex-direction: column;

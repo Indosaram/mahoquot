@@ -343,6 +343,10 @@ async fn refresh_account_usage_inner(
     state: &AppState,
     member: &Arc<AccountMember>,
 ) -> Result<(), QuotaError> {
+    if member.is_claude_api_key() {
+        let billing = member.org_billing.as_ref().ok_or(QuotaError::Unsupported)?;
+        return refresh_org_billing_balance(state, member, billing).await;
+    }
     match member.kind() {
         ProviderKind::Codex => refresh_codex_usage(state, member).await,
         ProviderKind::Antigravity => refresh_antigravity_usage(state, member).await,
@@ -421,9 +425,6 @@ async fn refresh_generic_usage(
         Some(profile) => profile,
         None => return Err(QuotaError::Unsupported),
     };
-    if let Some(billing) = member.org_billing.as_ref() {
-        return refresh_org_billing_balance(state, member, billing).await;
-    }
     // InferX is a prepaid wallet rather than a subscription, so its balance is
     // the only quantity the upstream reports.
     if provider.eq_ignore_ascii_case("inferx") {
@@ -1987,6 +1988,8 @@ mod tests {
         let state = Arc::new(AppState::new(&config).expect("state"));
         let member = state.pool.load_full().members[0].clone();
 
+        assert_eq!(member.provider_name(), "claude");
+        assert_eq!(member.auth_kind(), Some("api_key"));
         refresh_account_usage(&state, &member)
             .await
             .expect("org billing refresh");

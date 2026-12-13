@@ -51,6 +51,9 @@ fn member_matches_provider_binding(
     model_id: &mahoquot_registry::ModelId,
 ) -> bool {
     let kind = member.kind();
+    if !member.permits_claude_lane(model_id.as_str()) {
+        return false;
+    }
     if binding.policy == mahoquot_registry::ProviderPolicy::Open && kind == ProviderKind::Codex {
         return true;
     }
@@ -180,6 +183,16 @@ pub fn member_matches_scope(
         return true;
     }
 
+    if member.is_claude_api_key() {
+        if let crate::account::ProviderAccount::Generic(account) =
+            &*member.inner.read().unwrap_or_else(|p| p.into_inner())
+        {
+            if !account.label.is_empty() && scoped.allowed_accounts.contains(&account.label) {
+                return true;
+            }
+        }
+    }
+
     // Collect all identifying identifiers for this account member:
     // 1. AccountMember::id (e.g. "augustinehazelrigg25612@gmail.com", "claude-code", "588314d6-ZqvM9mzp@doloffer.shop")
     // 2. file_name (e.g. "antigravity-augustinehazelrigg25612@gmail.com.json", "claude-local.json")
@@ -259,7 +272,9 @@ pub fn prefixed_model_aliases(
     let claude_provider = mahoquot_registry::ProviderId::claude();
     let mut pairs = Vec::new();
     for entry in entries {
-        if model_bound_to_provider(registry, &entry.id, &claude_provider) {
+        if !entry.id.ends_with("-api")
+            && model_bound_to_provider(registry, &entry.id, &claude_provider)
+        {
             if has_official_claude {
                 pairs.push((
                     format!("anthropic/{}", entry.id),

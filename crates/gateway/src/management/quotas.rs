@@ -43,8 +43,8 @@ async fn providers(State(state): State<Arc<AppState>>) -> axum::response::Respon
     for member in &pool.members {
         if !member.is_manually_disabled() {
             let kind = member.kind();
-            if provider_supports_quota(kind) {
-                supported_ids.insert(kind.as_str().to_string());
+            if provider_supports_quota(kind) || member.is_claude_api_key() {
+                supported_ids.insert(member.provider_name());
             } else if kind == ProviderKind::Generic {
                 if let Some((generic_provider, _)) = member.generic_models() {
                     let p_lower = generic_provider.to_ascii_lowercase();

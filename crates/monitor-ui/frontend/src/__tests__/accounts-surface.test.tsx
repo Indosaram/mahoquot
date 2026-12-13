@@ -12,7 +12,8 @@ import {
   quotaRows,
 } from "../components/AccountsSurface";
 import type { WarmupControlsState } from "../components/WarmupControls";
-import type { NormalizedAccount } from "../lib/accounts";
+import { type NormalizedAccount, mergeAccountsAndCredentials } from "../lib/accounts";
+import { AccountStatsSchema, AuthFileItemSchema } from "../lib/schemas";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -105,6 +106,53 @@ describe("clampProviderStrip", () => {
 });
 
 describe("AccountsSurface component", () => {
+  it("groups Claude by gateway auth kind and distinguishes unknown from a zero balance", () => {
+    const keys = ["opaque", "another", "empty"];
+    const accounts = mergeAccountsAndCredentials(
+      [
+        AccountStatsSchema.parse({
+          id: "key1",
+          provider: "claude",
+          auth_kind: "subscription",
+          usage: mockAccount.usage,
+        }),
+        ...keys.map((id, index) =>
+          AccountStatsSchema.parse({
+            id,
+            provider: "claude",
+            auth_kind: "api_key",
+            usage: { credits_balance: [268.8, null, 0][index] },
+          }),
+        ),
+      ],
+      keys.map((label, index) =>
+        AuthFileItemSchema.parse({
+          name: `generic-file-${index}.json`,
+          type: "claude",
+          label,
+          auth_kind: "api_key",
+        }),
+      ),
+    );
+    expect(accounts).toHaveLength(4);
+    render(
+      <AccountsSurface
+        {...createProps({
+          accounts,
+          visibleAccounts: accounts,
+          providers: ["claude"],
+          selectedProvider: "claude",
+        })}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "구독" }).parentElement).toHaveTextContent("75%");
+    const api = screen.getByRole("heading", { name: "API 키" }).parentElement;
+    expect(api).toHaveTextContent("$268.80");
+    expect(api).toHaveTextContent("미확인");
+    expect(api).toHaveTextContent("$0.00");
+    expect(api).not.toHaveTextContent(/credits|%|Not reported/i);
+  });
+
   it("R11 switches quota numbers and bar widths between used and remaining", () => {
     const props = { ...createProps(), showRemaining: false };
     const { container, rerender } = render(<AccountsSurface {...props} />);
