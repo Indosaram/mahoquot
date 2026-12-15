@@ -19,15 +19,18 @@ import {
   type ReactNode,
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   type NormalizedAccount,
   formatResetTime,
   hasQuotaRefreshError,
   isClaudeSubscriptionAccount,
 } from "../lib/accounts";
+import { computeAnchoredPosition } from "../lib/floating";
 import { blocks } from "../lib/pending";
 import { getPlanTierColor } from "../lib/plan-tier";
 import { quotaTone } from "../lib/quota-tone";
@@ -240,24 +243,64 @@ const AccountOverflowMenu = ({
   const rootRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    enabledMenuItems(menuRef.current)[0]?.focus();
+    const syncPosition = () => {
+      const trigger = rootRef.current;
+      const menu = menuRef.current;
+      if (!trigger || !menu) return;
+      const menuRect = menu.getBoundingClientRect();
+      const pos = computeAnchoredPosition(
+        trigger.getBoundingClientRect(),
+        {
+          width: menuRect.width || menu.offsetWidth || 194,
+          height: menuRect.height || menu.offsetHeight || 0,
+        },
+        { width: window.innerWidth, height: window.innerHeight },
+        "end",
+      );
+      if (!pos.visible) {
+        setOpen(false);
+        return;
+      }
+      menu.style.top = `${pos.top}px`;
+      menu.style.left = `${pos.left}px`;
+    };
+
+    syncPosition();
+    enabledMenuItems(menuRef.current)[0]?.focus({ preventScroll: true });
+
     const dismiss = () => setOpen(false);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (menuRef.current?.contains(target) || rootRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      syncPosition();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setOpen(false);
         focusMenuTrigger(rootRef.current);
       }
     };
-    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("blur", dismiss);
       window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
@@ -286,46 +329,45 @@ const AccountOverflowMenu = ({
         aria-label={`More actions for ${label}`}
         aria-expanded={open}
         aria-haspopup="menu"
-        // The window dismiss handler would otherwise close on pointerdown and
-        // let the click immediately reopen the menu.
-        onPointerDown={(event) => event.stopPropagation()}
         onClick={() => setOpen((current) => !current)}
       >
         <MoreHorizontal size={14} />
       </Button>
-      {open ? (
-        <div
-          ref={menuRef}
-          className="account-overflow-menu"
-          role="menu"
-          onPointerDown={(event) => event.stopPropagation()}
-          onKeyDown={onMenuKeyDown}
-        >
-          {actions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-              aria-checked={action.checked === undefined ? undefined : action.checked}
-              aria-busy={action.busy ? "true" : undefined}
-              className="account-overflow-item"
-              data-danger={action.danger ? "true" : undefined}
-              data-testid={action.testId}
-              aria-label={action.ariaLabel}
-              title={action.title}
-              disabled={action.disabled}
-              onClick={() => {
-                setOpen(false);
-                focusMenuTrigger(rootRef.current);
-                action.run();
-              }}
+      {open
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className="account-overflow-menu"
+              role="menu"
+              onKeyDown={onMenuKeyDown}
             >
-              {action.icon}
-              <span>{action.label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+              {actions.map((action) => (
+                <button
+                  key={action.key}
+                  type="button"
+                  role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+                  aria-checked={action.checked === undefined ? undefined : action.checked}
+                  aria-busy={action.busy ? "true" : undefined}
+                  className="account-overflow-item"
+                  data-danger={action.danger ? "true" : undefined}
+                  data-testid={action.testId}
+                  aria-label={action.ariaLabel}
+                  title={action.title}
+                  disabled={action.disabled}
+                  onClick={() => {
+                    setOpen(false);
+                    focusMenuTrigger(rootRef.current);
+                    action.run();
+                  }}
+                >
+                  {action.icon}
+                  <span>{action.label}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
     </span>
   );
 };

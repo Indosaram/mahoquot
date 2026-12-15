@@ -1,6 +1,8 @@
 import { Gift } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { NormalizedAccount, ResetCreditView } from "../lib/accounts";
+import { computeAnchoredPosition } from "../lib/floating";
 
 const SECONDS_PER_DAY = 86_400;
 const EXPIRY_WARN_DAYS = 7;
@@ -44,22 +46,64 @@ export interface AccountResetCreditsProps {
 
 export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const listId = `reset-credits-${account.id}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    const syncPosition = () => {
+      const trigger = rootRef.current;
+      const popover = popoverRef.current;
+      if (!trigger || !popover) return;
+      const popoverRect = popover.getBoundingClientRect();
+      const pos = computeAnchoredPosition(
+        trigger.getBoundingClientRect(),
+        {
+          width: popoverRect.width || popover.offsetWidth || 236,
+          height: popoverRect.height || popover.offsetHeight || 0,
+        },
+        { width: window.innerWidth, height: window.innerHeight },
+        "start",
+      );
+      if (!pos.visible) {
+        setOpen(false);
+        return;
+      }
+      popover.style.top = `${pos.top}px`;
+      popover.style.left = `${pos.left}px`;
+    };
+
+    syncPosition();
+
     const dismiss = () => setOpen(false);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (popoverRef.current?.contains(target) || rootRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && popoverRef.current?.contains(event.target)) return;
+      syncPosition();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
-    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("blur", dismiss);
       window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
@@ -80,7 +124,7 @@ export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
   const soonestDays = daysUntil(credits[0]?.expiresAtUnix ?? null, nowUnix);
 
   return (
-    <span className="reset-credits">
+    <span ref={rootRef} className="reset-credits">
       <button
         type="button"
         className="reset-credits-trigger"
@@ -90,46 +134,46 @@ export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
         aria-controls={listId}
         aria-label={`${count} banked resets, ${formatDaysLeft(soonestDays)}`}
         title={`${count} banked resets — soonest ${formatDaysLeft(soonestDays)}`}
-        // Without this the window dismiss handler would close the popover on
-        // pointerdown and the click would immediately reopen it.
-        onPointerDown={(event) => event.stopPropagation()}
         onClick={() => setOpen((current) => !current)}
       >
         <Gift size={12} aria-hidden="true" />
         <strong>{count}</strong>
       </button>
-      {open ? (
-        <div
-          id={listId}
-          className="reset-credits-popover"
-          data-testid="account-reset-credits-list"
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <div className="reset-credits-popover-head">
-            <Gift size={12} aria-hidden="true" />
-            <span>Banked resets</span>
-            <strong>{count}</strong>
-          </div>
-          <ul>
-            {credits.map((credit, index) => {
-              const days = daysUntil(credit.expiresAtUnix, nowUnix);
-              return (
-                <li
-                  key={`${credit.grantedAtUnix ?? "u"}-${credit.expiresAtUnix ?? "u"}-${index}`}
-                  data-urgency={urgencyOf(days)}
-                >
-                  <i />
-                  <span title={credit.label ?? undefined}>
-                    {credit.label ?? "Reset"}
-                    <em>Expires {formatDate(credit.expiresAtUnix)}</em>
-                  </span>
-                  <strong>{formatDaysLeft(days)}</strong>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
+      {open
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              id={listId}
+              className="reset-credits-popover"
+              data-testid="account-reset-credits-list"
+            >
+              <div className="reset-credits-popover-head">
+                <Gift size={12} aria-hidden="true" />
+                <span>Banked resets</span>
+                <strong>{count}</strong>
+              </div>
+              <ul>
+                {credits.map((credit, index) => {
+                  const days = daysUntil(credit.expiresAtUnix, nowUnix);
+                  return (
+                    <li
+                      key={`${credit.grantedAtUnix ?? "u"}-${credit.expiresAtUnix ?? "u"}-${index}`}
+                      data-urgency={urgencyOf(days)}
+                    >
+                      <i />
+                      <span title={credit.label ?? undefined}>
+                        {credit.label ?? "Reset"}
+                        <em>Expires {formatDate(credit.expiresAtUnix)}</em>
+                      </span>
+                      <strong>{formatDaysLeft(days)}</strong>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>,
+            document.body,
+          )
+        : null}
     </span>
   );
 };
