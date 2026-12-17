@@ -1396,24 +1396,41 @@ fn session_digest(identity: &str) -> String {
     format!("-{value}")
 }
 
+fn first_user_text_in_entries(entries: &[serde_json::Value]) -> Option<String> {
+    for msg in entries {
+        if msg.get("role").and_then(|r| r.as_str()) == Some("user") {
+            if let Some(content) = msg.get("content").and_then(|c| c.as_str()) {
+                let trimmed = content.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            } else if let Some(parts) = msg.get("content").and_then(|c| c.as_array()) {
+                for part in parts {
+                    if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            return Some(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Antigravity replay identity for a caller that sends no session header: the
 /// first user text of the request. This mirrors CLIProxyAPI's
 /// `generateStableSessionID` and OpenCodex's fallback anchor; the value is
 /// hashed before it reaches the wire, so the text itself never leaves.
 fn body_session_anchor(body: &serde_json::Value) -> Option<String> {
-    let messages = body.get("messages")?.as_array()?;
-    for message in messages {
-        if message.get("role").and_then(serde_json::Value::as_str) != Some("user") {
-            continue;
+    if let Some(messages) = body.get("messages").and_then(serde_json::Value::as_array) {
+        if let Some(text) = first_user_text_in_entries(messages) {
+            return Some(format!("body-{text}"));
         }
-        let text = match message.get("content") {
-            Some(serde_json::Value::String(text)) => Some(text.as_str()),
-            Some(serde_json::Value::Array(parts)) => parts
-                .iter()
-                .find_map(|part| part.get("text").and_then(serde_json::Value::as_str)),
-            _ => None,
-        };
-        if let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) {
+    }
+    if let Some(input) = body.get("input").and_then(serde_json::Value::as_array) {
+        if let Some(text) = first_user_text_in_entries(input) {
             return Some(format!("body-{text}"));
         }
     }
@@ -3042,7 +3059,18 @@ const MAX_KIRO_MONTHLY_BENCH_SECS: i64 = 31 * 24 * 60 * 60;
 
 fn kiro_quota_bench_deadline_ms(member: &AccountMember, now_ms: i64) -> i64 {
     let now_unix = now_ms / 1000;
-    if let Some(reset_unix) = member.usage_exhausted_reset_at_unix(now_unix) {
+    let reset_unix = member.usage_exhausted_reset_at_unix(now_unix).or_else(|| {
+        member
+            .usage_snapshot_at(now_unix)
+            .groups
+            .iter()
+            .flat_map(|group| group.buckets.iter())
+            .filter(|bucket| bucket.used_percent.is_none())
+            .filter_map(|bucket| bucket.reset_at_unix)
+            .filter(|reset| *reset > now_unix)
+            .min()
+    });
+    if let Some(reset_unix) = reset_unix {
         let delta = reset_unix.saturating_sub(now_unix);
         if delta > 0 {
             let bounded = delta.min(MAX_KIRO_MONTHLY_BENCH_SECS);
@@ -7623,10 +7651,10 @@ fn affinity_key(headers: &HeaderMap) -> Option<String> {
     affinity_header(headers, false)
 }
 
-/// The session header chain. `claude_only` drops `x-client-request-id`: it is
-/// a per-request id for Claude callers, so binding on it pins nothing and
-/// would fill the durable store with one-shot keys.
-fn affinity_header(headers: &HeaderMap, claude_only: bool) -> Option<String> {
+/// The session header chain. `x-client-request-id` is a per-request id, so
+/// binding on it pins nothing and fragments session-keyed caches (such as
+/// Kiro's `kiro:conversation_id` and Claude's durable store).
+fn affinity_header(headers: &HeaderMap, _claude_only: bool) -> Option<String> {
     for name in [
         "x-claude-code-session-id",
         "session_id",
@@ -7637,14 +7665,10 @@ fn affinity_header(headers: &HeaderMap, claude_only: bool) -> Option<String> {
         "x-codex-parent-thread-id",
         "x-session-id",
         "x-session-affinity",
-        "x-client-request-id",
         "conversation_id",
         "x-conversation-id",
         "anthropic-client-session",
     ] {
-        if claude_only && name == "x-client-request-id" {
-            continue;
-        }
         if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
             let v = v.trim();
             if !v.is_empty() {
@@ -7777,6 +7801,8 @@ fn body_affinity_material_from_value(value: &serde_json::Value) -> Option<BodyAf
     };
 
     for field in [
+        "prompt_cache_key",
+        "prompt-cache-key",
         "conversation_id",
         "conversation-id",
         "thread_id",
@@ -7812,28 +7838,18 @@ fn body_affinity_material_from_value(value: &serde_json::Value) -> Option<BodyAf
         }
     }
 
-    // In chat completions requests, bind affinity on the first user message content.
-    // Different sessions sharing an identical system prompt prelude will have distinct
-    // first user turns, preventing pool-wide account collision.
+    // In chat completions or Responses requests, bind affinity on the first user
+    // message content. Different sessions sharing an identical system prompt
+    // prelude will have distinct first user turns, preventing pool-wide
+    // account collision.
     if let Some(messages) = obj.get("messages").and_then(|m| m.as_array()) {
-        for msg in messages {
-            if msg.get("role").and_then(|r| r.as_str()) == Some("user") {
-                if let Some(content) = msg.get("content").and_then(|c| c.as_str()) {
-                    let trimmed = content.trim();
-                    if !trimmed.is_empty() {
-                        return Some(BodyAffinity::FirstUser(trimmed.to_string()));
-                    }
-                } else if let Some(parts) = msg.get("content").and_then(|c| c.as_array()) {
-                    for part in parts {
-                        if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                            let trimmed = text.trim();
-                            if !trimmed.is_empty() {
-                                return Some(BodyAffinity::FirstUser(trimmed.to_string()));
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(text) = first_user_text_in_entries(messages) {
+            return Some(BodyAffinity::FirstUser(text));
+        }
+    }
+    if let Some(input) = obj.get("input").and_then(|m| m.as_array()) {
+        if let Some(text) = first_user_text_in_entries(input) {
+            return Some(BodyAffinity::FirstUser(text));
         }
     }
 
@@ -12100,6 +12116,36 @@ mod routing_tests {
             key,
             prompt_cache_key_for(&headers, other).unwrap(),
             "distinct first user turns must not collide into one cache key"
+        );
+    }
+
+    #[test]
+    fn per_request_client_id_does_not_override_body_prompt_cache_key_or_responses_input() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let mut h1 = HeaderMap::new();
+        h1.insert("x-client-request-id", HeaderValue::from_static("req-1"));
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-client-request-id", HeaderValue::from_static("req-2"));
+
+        let body_key =
+            br#"{"prompt_cache_key":"pcache-99","input":[{"role":"user","content":"hi"}]}"#;
+        let mut b1 = LazyBodyAffinity::default();
+        let mut b2 = LazyBodyAffinity::default();
+        assert_eq!(
+            routing_affinity_key(&h1, body_key, None, false, &mut b1),
+            Some("body-id-pcache-99".to_string())
+        );
+        assert_eq!(
+            routing_affinity_key(&h2, body_key, None, false, &mut b2),
+            Some("body-id-pcache-99".to_string())
+        );
+
+        let body_input = br#"{"input":[{"role":"user","content":"unique-responses-turn-1"}]}"#;
+        let mut bi1 = LazyBodyAffinity::default();
+        let mut bi2 = LazyBodyAffinity::default();
+        assert_eq!(
+            routing_affinity_key(&h1, body_input, None, false, &mut bi1),
+            routing_affinity_key(&h2, body_input, None, false, &mut bi2)
         );
     }
 }

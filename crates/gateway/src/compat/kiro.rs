@@ -6,6 +6,69 @@ pub fn openai_to_kiro(body: &Value) -> Result<Value, String> {
     openai_to_kiro_with_profile(body, None)
 }
 
+fn extract_reasoning_text(message: &Value) -> &str {
+    message
+        .get("reasoning_content")
+        .or_else(|| message.get("thinking"))
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            message
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|detail| {
+                    detail
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "reasoning.text")
+                })
+                .find_map(|detail| detail.get("text").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("")
+}
+
+fn extract_reasoning_signature(message: &Value) -> Option<&str> {
+    message
+        .get("reasoning_signature")
+        .or_else(|| message.get("signature"))
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            message
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|detail| {
+                    detail
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "reasoning.text")
+                })
+                .find_map(|detail| {
+                    detail
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+        })
+}
+
+fn effective_kiro_session_id<'a>(body: &'a Value, session_id: Option<&'a str>) -> Option<&'a str> {
+    session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            body.get("prompt_cache_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
 fn stable_kiro_conversation_id(session_id: Option<&str>) -> String {
     match session_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(sid) => uuid::Uuid::new_v5(
@@ -197,7 +260,7 @@ pub fn openai_to_kiro_with_profile_and_session(
     let mut payload = json!({
         "conversationState": {
             "chatTriggerType": "MANUAL",
-            "conversationId": stable_kiro_conversation_id(session_id),
+            "conversationId": stable_kiro_conversation_id(effective_kiro_session_id(body, session_id)),
             "currentMessage": {
                 "userInputMessage": user_input
             },
@@ -242,7 +305,15 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
         let content = text_content(message.get("content").unwrap_or(&Value::Null));
         if role == "system" || role == "developer" {
             if !content.is_empty() {
-                system.push(content);
+                if input.is_empty() {
+                    system.push(content);
+                } else {
+                    // Preserve the cached prefix: merging a mid-conversation
+                    // system/developer turn back into `input[0]` would rewrite
+                    // token 0 and bust the entire prompt cache, while Kiro
+                    // `/v1/responses` rejects `"role": "developer"` in `input`.
+                    input.push(json!({"role": "user", "content": content}));
+                }
             }
             continue;
         }
@@ -260,12 +331,7 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                     "encrypted_content": encrypted,
                 }));
             } else if message.get("reasoning_redacted").and_then(Value::as_bool) == Some(true) {
-                if let Some(sig) = message
-                    .get("reasoning_signature")
-                    .or_else(|| message.get("signature"))
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty())
-                {
+                if let Some(sig) = extract_reasoning_signature(message) {
                     let encrypted = encode_kiro_redacted_reasoning_envelope(sig);
                     input.push(json!({
                         "type": "reasoning",
@@ -273,30 +339,20 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
                         "encrypted_content": encrypted,
                     }));
                 }
-            } else if let Some(text) = message
-                .get("reasoning_content")
-                .or_else(|| message.get("thinking"))
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-            {
+            } else if let Some(signature) = extract_reasoning_signature(message) {
                 // Kiro rejects a replayed thinking block that carries no
                 // signature (`400 messages.N.content.0.thinking.signature:
-                // Field required`, code `kiro:thinking_signature_invalid`), and
-                // a signature cannot be reconstructed from the transcript, so
-                // unsigned reasoning is dropped instead of replayed.
-                if let Some(signature) = message
-                    .get("reasoning_signature")
-                    .or_else(|| message.get("signature"))
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty())
-                {
-                    let encrypted = encode_kiro_text_reasoning_envelope(text, Some(signature));
-                    input.push(json!({
-                        "type": "reasoning",
-                        "summary": [],
-                        "encrypted_content": encrypted,
-                    }));
-                }
+                // Field required`, code `kiro:thinking_signature_invalid`), so
+                // unsigned reasoning is dropped while any signed block (even if
+                // a chat client replayed `reasoning_details` without
+                // `reasoning_content`) is preserved.
+                let text = extract_reasoning_text(message);
+                let encrypted = encode_kiro_text_reasoning_envelope(text, Some(signature));
+                input.push(json!({
+                    "type": "reasoning",
+                    "summary": [],
+                    "encrypted_content": encrypted,
+                }));
             }
             if !content.is_empty() {
                 input.push(json!({
@@ -377,7 +433,7 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
         "origin": mahoquot_providers::KIRO_CLI_ORIGIN,
         "metadata": {
             "kiro:agent_mode": "vibe",
-            "kiro:conversation_id": stable_kiro_conversation_id(session_id),
+            "kiro:conversation_id": stable_kiro_conversation_id(effective_kiro_session_id(body, session_id)),
         },
     });
     if let Some(tools) = body.get("tools").and_then(Value::as_array) {
@@ -425,8 +481,16 @@ pub fn openai_to_kiro_responses_with_profile_and_session(
         .filter(|e| !e.is_empty())
     {
         let lower = raw_effort.to_ascii_lowercase();
-        if matches!(lower.as_str(), "none" | "low" | "medium" | "high" | "xhigh") {
-            reasoning_obj.insert("effort".to_string(), Value::String(lower));
+        if matches!(
+            lower.as_str(),
+            "none" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            let effort = if lower == "max" && model.starts_with("claude-") {
+                "xhigh".to_string()
+            } else {
+                lower
+            };
+            reasoning_obj.insert("effort".to_string(), Value::String(effort));
         } else if lower == "auto" && !reasoning_obj.contains_key("type") {
             reasoning_obj.insert("type".to_string(), Value::String("adaptive".to_string()));
         }
@@ -833,6 +897,45 @@ pub const KIRO_CONTEXT_WINDOW_TOKENS: u64 = 666_667;
 /// the text it streamed and the input side is the remainder.
 const KIRO_CHARS_PER_TOKEN: u64 = 4;
 
+/// Empirical `kimi-k3` Kiro credit rates per `KIRO_CONTEXT_WINDOW_TOKENS` token
+/// (`1 / 603` billing-unit scaling measured across cold, partial-hit, warm, and
+/// output-heavy live Kiro `/v1/responses` runs).
+const KIMI_K3_UNCACHED_INPUT_CREDITS_PER_TOKEN: f64 = 0.0375 / 603.0;
+const KIMI_K3_CACHED_INPUT_CREDITS_PER_TOKEN: f64 = 0.00375 / 603.0;
+const KIMI_K3_OUTPUT_CREDITS_PER_TOKEN: f64 = 0.15 / 603.0;
+const KIRO_MIN_CREDITS_CACHE_PROMPT_TOKENS: u64 = 1024;
+const KIRO_MIN_CREDITS_CACHE_HIT_NOISE_FLOOR: u64 = 256;
+
+fn derive_kiro_cached_tokens(
+    model: Option<&str>,
+    prompt: u64,
+    completion: u64,
+    credits: Option<f64>,
+) -> (u64, bool) {
+    let is_kimi_k3 = model.is_none_or(|m| m.eq_ignore_ascii_case("kimi-k3"));
+    let Some(credits) = credits.filter(|c| c.is_finite() && *c > 0.0) else {
+        return (0, false);
+    };
+    if !is_kimi_k3 || prompt < KIRO_MIN_CREDITS_CACHE_PROMPT_TOKENS {
+        return (0, false);
+    }
+    let expected_uncached = (prompt as f64) * KIMI_K3_UNCACHED_INPUT_CREDITS_PER_TOKEN
+        + (completion as f64) * KIMI_K3_OUTPUT_CREDITS_PER_TOKEN;
+    let saved = expected_uncached - credits;
+    if saved <= 0.0 {
+        return (0, true);
+    }
+    let per_token_saving =
+        KIMI_K3_UNCACHED_INPUT_CREDITS_PER_TOKEN - KIMI_K3_CACHED_INPUT_CREDITS_PER_TOKEN;
+    let raw_cached = (saved / per_token_saving).round() as u64;
+    let cached = if raw_cached < KIRO_MIN_CREDITS_CACHE_HIT_NOISE_FLOOR {
+        0
+    } else {
+        raw_cached.min(prompt)
+    };
+    (cached, true)
+}
+
 #[derive(Default)]
 pub struct KiroDecoder {
     wire: Vec<u8>,
@@ -1219,6 +1322,7 @@ pub struct KiroResponsesDecoder {
     reasoning_streamed: bool,
     refusal_streamed: bool,
     output_chars: u64,
+    reasoning_chars: u64,
 }
 
 impl KiroResponsesDecoder {
@@ -1282,13 +1386,27 @@ impl KiroResponsesDecoder {
         } else {
             self.output_chars.div_ceil(KIRO_CHARS_PER_TOKEN).min(total)
         };
+        let reasoning_tokens = if self.reasoning_chars == 0 {
+            0
+        } else {
+            self.reasoning_chars
+                .div_ceil(KIRO_CHARS_PER_TOKEN)
+                .min(completion)
+        };
+        let prompt = total.saturating_sub(completion);
+        let credits = usage.pointer("/kiro:credits/value").and_then(Value::as_f64);
+        let model = response
+            .and_then(|r| r.get("model"))
+            .and_then(Value::as_str);
+        let (cached_tokens, cached_tokens_known) =
+            derive_kiro_cached_tokens(model, prompt, completion, credits);
         Some(Usage {
-            prompt_tokens: total.saturating_sub(completion),
+            prompt_tokens: prompt,
             completion_tokens: completion,
             total_tokens: total,
-            cached_tokens: 0,
-            cached_tokens_known: false,
-            reasoning_tokens: 0,
+            cached_tokens,
+            cached_tokens_known,
+            reasoning_tokens,
             cache_write_tokens: 0,
             cache_write_tokens_known: false,
         })
@@ -1351,9 +1469,9 @@ impl KiroResponsesDecoder {
                 if let Some(delta) = value.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
                         self.reasoning_streamed = true;
-                        self.output_chars = self
-                            .output_chars
-                            .saturating_add(delta.chars().count() as u64);
+                        let chars = delta.chars().count() as u64;
+                        self.output_chars = self.output_chars.saturating_add(chars);
+                        self.reasoning_chars = self.reasoning_chars.saturating_add(chars);
                         out.push(CodexEvent::ReasoningDelta(delta.to_string()));
                     }
                 }
@@ -1363,9 +1481,9 @@ impl KiroResponsesDecoder {
                     if let Some(text) = value.get("text").and_then(Value::as_str) {
                         if !text.is_empty() {
                             self.reasoning_streamed = true;
-                            self.output_chars = self
-                                .output_chars
-                                .saturating_add(text.chars().count() as u64);
+                            let chars = text.chars().count() as u64;
+                            self.output_chars = self.output_chars.saturating_add(chars);
+                            self.reasoning_chars = self.reasoning_chars.saturating_add(chars);
                             out.push(CodexEvent::ReasoningDelta(text.to_string()));
                         }
                     }
@@ -1430,6 +1548,9 @@ impl KiroResponsesDecoder {
                         .filter(|s| !s.is_empty())
                     {
                         self.argued_tools.insert(output_index);
+                        self.output_chars = self
+                            .output_chars
+                            .saturating_add(args.chars().count() as u64);
                         out.push(CodexEvent::ToolArgsDelta {
                             output_index,
                             delta: args.to_string(),
@@ -1444,6 +1565,9 @@ impl KiroResponsesDecoder {
                 {
                     if !delta.is_empty() {
                         self.argued_tools.insert(output_index);
+                        self.output_chars = self
+                            .output_chars
+                            .saturating_add(delta.chars().count() as u64);
                         out.push(CodexEvent::ToolArgsDelta {
                             output_index,
                             delta: delta.to_string(),
@@ -1461,6 +1585,9 @@ impl KiroResponsesDecoder {
                             .filter(|s| !s.is_empty())
                         {
                             self.argued_tools.insert(output_index);
+                            self.output_chars = self
+                                .output_chars
+                                .saturating_add(args.chars().count() as u64);
                             out.push(CodexEvent::ToolArgsDelta {
                                 output_index,
                                 delta: args.to_string(),
@@ -1484,9 +1611,10 @@ impl KiroResponsesDecoder {
                                         .filter(|s| !s.is_empty())
                                     {
                                         self.reasoning_streamed = true;
-                                        self.output_chars = self
-                                            .output_chars
-                                            .saturating_add(text.chars().count() as u64);
+                                        let chars = text.chars().count() as u64;
+                                        self.output_chars = self.output_chars.saturating_add(chars);
+                                        self.reasoning_chars =
+                                            self.reasoning_chars.saturating_add(chars);
                                         out.push(CodexEvent::ReasoningDelta(text.to_string()));
                                     }
                                 }
@@ -1512,6 +1640,9 @@ impl KiroResponsesDecoder {
                                     .filter(|s| !s.is_empty())
                                 {
                                     self.argued_tools.insert(output_index);
+                                    self.output_chars = self
+                                        .output_chars
+                                        .saturating_add(args.chars().count() as u64);
                                     out.push(CodexEvent::ToolArgsDelta {
                                         output_index,
                                         delta: args.to_string(),
@@ -2769,5 +2900,236 @@ mod tests {
         let ev = &tools[2]["toolSpecification"]["inputSchema"]["json"];
         assert_eq!(ev["properties"]["language"]["const"], json!("js"));
         assert_eq!(ev["properties"]["language"]["type"], "string");
+    }
+
+    #[test]
+    fn responses_path_passes_max_effort_for_kimi_k3_and_clamps_claude_to_xhigh() {
+        let kimi = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "reasoning_effort": "max",
+                "messages": [{"role":"user","content":"hi"}]
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(kimi["model"], "kimi-k3");
+        assert_eq!(kimi["reasoning"]["effort"], "max");
+
+        let claude = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/claude-opus-5.5",
+                "reasoning_effort": "max",
+                "messages": [{"role":"user","content":"hi"}]
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(claude["model"], "claude-opus-5.5");
+        assert_eq!(claude["reasoning"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn responses_path_keeps_leading_prefix_byte_identical_across_mid_developer_turns() {
+        let turn1 = openai_to_kiro_responses_with_profile_and_session(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "messages": [
+                    {"role": "system", "content": "root sys"},
+                    {"role": "user", "content": "hello"}
+                ]
+            }),
+            None,
+            Some("sess-mid-dev"),
+        )
+        .unwrap();
+        let turn2 = openai_to_kiro_responses_with_profile_and_session(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "messages": [
+                    {"role": "system", "content": "root sys"},
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "hi"},
+                    {"role": "developer", "content": "mid reminder"},
+                    {"role": "user", "content": "next"}
+                ]
+            }),
+            None,
+            Some("sess-mid-dev"),
+        )
+        .unwrap();
+
+        let in1 = turn1["input"].as_array().unwrap();
+        let in2 = turn2["input"].as_array().unwrap();
+        assert_eq!(in2[0], in1[0], "leading prefix must remain identical");
+        assert_eq!(in2[1], json!({"role": "assistant", "content": "hi"}));
+        assert_eq!(in2[2], json!({"role": "user", "content": "mid reminder"}));
+        assert_eq!(in2[3], json!({"role": "user", "content": "next"}));
+        assert_eq!(
+            turn1["metadata"]["kiro:conversation_id"],
+            turn2["metadata"]["kiro:conversation_id"]
+        );
+    }
+
+    #[test]
+    fn responses_path_replays_chat_reasoning_details_and_prompt_cache_key() {
+        let payload = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "prompt_cache_key": "cache-key-42",
+                "messages": [
+                    {"role": "user", "content": "ping"},
+                    {
+                        "role": "assistant",
+                        "content": "pong",
+                        "reasoning_content": "thought",
+                        "reasoning_details": [{
+                            "type": "reasoning.text",
+                            "text": "",
+                            "signature": ".KTR~~sig",
+                            "format": "anthropic-claude-v1",
+                            "index": 0
+                        }]
+                    },
+                    {"role": "user", "content": "again"}
+                ]
+            }),
+            None,
+        )
+        .unwrap();
+        let input = payload["input"].as_array().unwrap();
+        let reasoning = input
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("reasoning_details signature should be replayed");
+        let envelope: Value =
+            serde_json::from_str(reasoning["encrypted_content"].as_str().unwrap()).unwrap();
+        assert_eq!(envelope["reasoningText"]["text"], "thought");
+        assert_eq!(envelope["reasoningText"]["signature"], ".KTR~~sig");
+
+        let payload2 = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "prompt_cache_key": "cache-key-42",
+                "messages": [{"role": "user", "content": "ping"}]
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            payload["metadata"]["kiro:conversation_id"],
+            payload2["metadata"]["kiro:conversation_id"]
+        );
+
+        // Also replay signed `reasoning_details` when `reasoning_content` is omitted
+        // (as OpenRouter-style clients do on tool-call assistant turns).
+        let omitted_text = openai_to_kiro_responses_with_profile(
+            &json!({
+                "model": "kiro/kimi-k3",
+                "messages": [
+                    {"role": "user", "content": "ping"},
+                    {
+                        "role": "assistant",
+                        "content": null,
+                        "reasoning_details": [{
+                            "type": "reasoning.text",
+                            "text": "",
+                            "signature": ".KTR~~sig-only",
+                            "format": "anthropic-claude-v1",
+                            "index": 0
+                        }],
+                        "tool_calls": [{
+                            "id": "read_0",
+                            "type": "function",
+                            "function": {"name": "read", "arguments": "{\"path\":\"/etc/hosts\"}"}
+                        }]
+                    },
+                    {"role": "tool", "tool_call_id": "read_0", "content": "127.0.0.1 localhost"}
+                ]
+            }),
+            None,
+        )
+        .unwrap();
+        let inp = omitted_text["input"].as_array().unwrap();
+        let rs = inp
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("signature-only reasoning_details should still replay");
+        let env: Value = serde_json::from_str(rs["encrypted_content"].as_str().unwrap()).unwrap();
+        assert_eq!(env["reasoningText"]["signature"], ".KTR~~sig-only");
+    }
+
+    #[test]
+    fn kiro_responses_decoder_counts_tool_args_and_reasoning_tokens() {
+        let mut dec = KiroResponsesDecoder::new();
+        let mut events = Vec::new();
+        dec.decode_frame(
+            br#"{"type":"response.reasoning_text.delta","delta":"12345678"}"#,
+            &mut events,
+        );
+        dec.decode_frame(
+            br#"{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read"}}"#,
+            &mut events,
+        );
+        dec.decode_frame(
+            br#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"abcdefgh"}"#,
+            &mut events,
+        );
+        dec.decode_frame(
+            br#"{"type":"response.completed","response":{"status":"completed","usage":{"kiro:context_usage_percentage":10.0}}}"#,
+            &mut events,
+        );
+        let Some(CodexEvent::Completed { usage: Some(usage) }) = events.last() else {
+            panic!("expected completed usage: {events:?}");
+        };
+        assert_eq!(usage.completion_tokens, 4);
+        assert_eq!(usage.reasoning_tokens, 2);
+        assert!(!usage.cached_tokens_known);
+    }
+
+    #[test]
+    fn kiro_responses_decoder_derives_cached_tokens_from_credits() {
+        // Cold ~53.9K turn: credits ~3.37 -> cached_tokens = 0, known = true
+        let mut cold = KiroResponsesDecoder::new();
+        let mut cold_events = Vec::new();
+        cold.decode_frame(
+            br#"{"type":"response.completed","response":{"model":"kimi-k3","status":"completed","usage":{"kiro:credits":{"value":3.37035655058043},"kiro:context_usage_percentage":8.0849}}}"#,
+            &mut cold_events,
+        );
+        let Some(CodexEvent::Completed { usage: Some(cu) }) = cold_events.last() else {
+            panic!("expected cold completed usage: {cold_events:?}");
+        };
+        assert!(cu.cached_tokens_known);
+        assert_eq!(cu.cached_tokens, 0);
+
+        // Warm ~54.1K turn: credits ~0.3569 -> ~53.8K cached (~99.5%)
+        let mut warm = KiroResponsesDecoder::new();
+        let mut warm_events = Vec::new();
+        warm.decode_frame(
+            br#"{"type":"response.output_text.delta","delta":"12345678901234567890"}"#,
+            &mut warm_events,
+        );
+        warm.decode_frame(
+            br#"{"type":"response.completed","response":{"model":"kimi-k3","status":"completed","usage":{"kiro:credits":{"value":0.3568864013267},"kiro:context_usage_percentage":8.111}}}"#,
+            &mut warm_events,
+        );
+        let Some(CodexEvent::Completed { usage: Some(wu) }) = warm_events.last() else {
+            panic!("expected warm completed usage: {warm_events:?}");
+        };
+        assert!(wu.cached_tokens_known);
+        assert!(wu.cached_tokens > 53_000 && wu.cached_tokens <= wu.prompt_tokens);
+
+        // Half-hit ~91.6K turn: credits ~3.1936 -> ~44.9K cached (~49%)
+        let mut half = KiroResponsesDecoder::new();
+        let mut half_events = Vec::new();
+        half.decode_frame(
+            br#"{"type":"response.completed","response":{"model":"kimi-k3","status":"completed","usage":{"kiro:credits":{"value":3.193615257048093},"kiro:context_usage_percentage":13.74}}}"#,
+            &mut half_events,
+        );
+        let Some(CodexEvent::Completed { usage: Some(hu) }) = half_events.last() else {
+            panic!("expected half completed usage: {half_events:?}");
+        };
+        assert!(hu.cached_tokens_known);
+        assert!((44_000..=46_000).contains(&hu.cached_tokens));
     }
 }

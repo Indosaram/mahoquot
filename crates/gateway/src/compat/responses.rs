@@ -460,6 +460,44 @@ pub fn responses_to_openai(req: &Value) -> Result<Value, ResponsesError> {
                                 "content": "",
                                 "kiroRedactedReasoning": blob,
                             }));
+                        } else if let Some(sig) = item
+                            .get("encrypted_content")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let summary_text = item
+                                .get("summary")
+                                .and_then(Value::as_array)
+                                .map(|parts| {
+                                    parts
+                                        .iter()
+                                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                        .collect::<Vec<_>>()
+                                        .join("")
+                                })
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    item.get("content")
+                                        .and_then(Value::as_array)
+                                        .map(|parts| {
+                                            parts
+                                                .iter()
+                                                .filter_map(|p| {
+                                                    p.get("text").and_then(Value::as_str)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join("")
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                });
+                            if let Some(text) = summary_text {
+                                messages.push(json!({
+                                    "role": "assistant",
+                                    "content": "",
+                                    "reasoning_content": text,
+                                    "reasoning_signature": sig,
+                                }));
+                            }
                         }
                     }
                     Some("function_call") => {
@@ -521,7 +559,8 @@ pub fn responses_to_openai(req: &Value) -> Result<Value, ResponsesError> {
                         // Keep opaque reasoning and its tool use on the same
                         // assistant turn when replaying Responses output items.
                         let mut message = if messages.last().is_some_and(|message| {
-                            message.get("kiroRedactedReasoning").is_some()
+                            (message.get("kiroRedactedReasoning").is_some()
+                                || message.get("reasoning_signature").is_some())
                                 && message["content"] == ""
                                 && message.get("tool_calls").is_none()
                         }) {
@@ -1616,5 +1655,47 @@ mod tests {
             unseal_compaction_capsule_for_model(&capsule, "gpt-5").unwrap(),
             "Goals and unfinished work"
         );
+    }
+
+    #[test]
+    fn responses_signed_summary_reasoning_roundtrips_with_tool_call() {
+        let req = json!({
+            "model": "kiro/kimi-k3",
+            "input": [
+                {"role": "user", "content": "check"},
+                {
+                    "id": "rs_0",
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": "thinking step"}],
+                    "encrypted_content": ".KTR~~sig-1"
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "read_file",
+                    "arguments": "{\"path\":\"/etc/hosts\"}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "127.0.0.1 localhost"
+                }
+            ]
+        });
+        let chat = responses_to_openai(&req).unwrap();
+        let kiro = crate::compat::kiro::openai_to_kiro_responses_with_profile_and_session(
+            &chat,
+            None,
+            Some("sess-resp-rt"),
+        )
+        .unwrap();
+        let input = kiro["input"].as_array().unwrap();
+        assert_eq!(input[1]["type"], "reasoning");
+        let env: Value =
+            serde_json::from_str(input[1]["encrypted_content"].as_str().unwrap()).unwrap();
+        assert_eq!(env["reasoningText"]["text"], "thinking step");
+        assert_eq!(env["reasoningText"]["signature"], ".KTR~~sig-1");
+        assert_eq!(input[2]["type"], "function_call");
+        assert_eq!(input[3]["type"], "function_call_output");
     }
 }
