@@ -656,6 +656,31 @@ pub fn kiro_usage_url(
     let mut url = format!(
         "{base}{KIRO_USAGE_LIMITS_PATH}?origin={KIRO_CLI_ORIGIN}&resourceType=AGENTIC_REQUEST"
     );
+    append_profile_arn_query(&mut url, profile_arn);
+    url
+}
+
+/// CodeWhisperer's `AI_EDITOR` `getUsageLimits` endpoint returns the `POOLED`
+/// credit breakdown for Kiro Enterprise `CREDIT_POOL` profiles, whereas
+/// `management.{region}.kiro.dev/Get-Usage-Limits?origin=KIRO_CLI` only returns
+/// the per-user `NON_POOLED` row with a `999999` sentinel limit. Per kiro-lb
+/// #58, `codewhisperer.{region}.amazonaws.com` only resolves in `us-east-1`.
+pub fn kiro_pooled_usage_url(
+    upstream_base: Option<&str>,
+    region: &str,
+    profile_arn: Option<&str>,
+) -> Option<String> {
+    if upstream_base.is_some() || !region.eq_ignore_ascii_case(KIRO_DEFAULT_REGION) {
+        return None;
+    }
+    let mut url = String::from(
+        "https://codewhisperer.us-east-1.amazonaws.com/getUsageLimits?origin=AI_EDITOR&resourceType=AGENTIC_REQUEST",
+    );
+    append_profile_arn_query(&mut url, profile_arn);
+    Some(url)
+}
+
+fn append_profile_arn_query(url: &mut String, profile_arn: Option<&str>) {
     if let Some(arn) = profile_arn.map(str::trim).filter(|arn| !arn.is_empty()) {
         url.push_str("&profileArn=");
         for byte in arn.bytes() {
@@ -666,7 +691,6 @@ pub fn kiro_usage_url(
             }
         }
     }
-    url
 }
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]

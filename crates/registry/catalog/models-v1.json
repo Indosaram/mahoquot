@@ -4104,6 +4104,44 @@
         "max_output_tokens": "128000"
       }
     },
+    "kiro/kimi-k3": {
+      "id": "kiro/kimi-k3",
+      "owned_by": "kiro",
+      "capabilities": [
+        "chat",
+        "tools",
+        "reasoning",
+        "vision"
+      ],
+      "bindings": {
+        "kiro": {
+          "provider_id": "kiro",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "reasoning",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100,
+          "upstream_model_id": "kimi-k3"
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "400000",
+        "max_output_tokens": "64000",
+        "thinking.kiro": "{\"zero_allowed\":false,\"levels\":[\"low\",\"high\",\"max\"]}"
+      }
+    },
     "mimo-v2-omni": {
       "id": "mimo-v2-omni",
       "owned_by": "xiaomi",

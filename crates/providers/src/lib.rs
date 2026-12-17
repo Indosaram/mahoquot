@@ -57,8 +57,8 @@ pub use devin::{
 pub use kiro::{
     current_kiro_cli_version, current_kiro_kas_version, fetch_kas_version_from_tar_zst_url,
     is_kiro_model, is_newer_kiro_version, kiro_cli_amz_user_agent, kiro_cli_user_agent,
-    kiro_feature_config_url, kiro_generate_url, kiro_refresh_url, kiro_responses_url,
-    kiro_token_type_header, kiro_usage_url, list_kiro_auth_files, refresh_kiro_cli_version,
+    kiro_feature_config_url, kiro_generate_url, kiro_pooled_usage_url, kiro_refresh_url,
+    kiro_responses_url, kiro_token_type_header, kiro_usage_url, list_kiro_auth_files, refresh_kiro_cli_version,
     refresh_kiro_cli_version_from_url, resolve_kas_package_url, update_kiro_cli_version,
     update_kiro_kas_version, KiroAccount, KiroAuthMode, KIRO_API_HOST_TEMPLATE,
     KIRO_CLI_DEFAULT_VERSION, KIRO_CLI_MANIFEST_URL, KIRO_CLI_ORIGIN, KIRO_DEFAULT_REGION,

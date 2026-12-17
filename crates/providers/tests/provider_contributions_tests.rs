@@ -66,7 +66,7 @@ const LEGACY_CURSOR_MODELS: [&str; 6] = [
     "cursor/auto-intelligence",
 ];
 
-const LEGACY_KIRO_MODELS: [&str; 1] = ["kiro/claude-opus-5.5"];
+const LEGACY_KIRO_MODELS: [&str; 2] = ["kiro/claude-opus-5.5", "kiro/kimi-k3"];
 
 const LEGACY_VERTEX_MODELS: [&str; 21] = [
     "gemini-1.5-flash",
@@ -252,11 +252,13 @@ fn test_kiro_typed_contribution_and_capabilities() {
             "Kiro contribution must support prefixed model {id}"
         );
     }
-    assert_eq!(contrib.models.len(), 1);
+    assert_eq!(contrib.models.len(), 2);
 
     // Kiro unprefixed upstream IDs must also be supported
     assert!(mahoquot_providers::kiro::is_kiro_model("claude-opus-5.5"));
     assert!(contrib.supports_model("claude-opus-5.5"));
+    assert!(mahoquot_providers::kiro::is_kiro_model("kimi-k3"));
+    assert!(contrib.supports_model("kimi-k3"));
 
     // Retired models and the auto alias must no longer be claimed.
     assert!(!mahoquot_providers::kiro::is_kiro_model("auto"));

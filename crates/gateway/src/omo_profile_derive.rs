@@ -77,8 +77,12 @@ pub fn derive_profile(
             "reasoning": reasoning,
         });
         let mut model = model.as_object().expect("model is an object").clone();
-        if let Ok(ThinkingCapability::Supported(support)) = descriptor.thinking_capability("codex")
-        {
+        if let Some(support) = ["codex", "kiro"].into_iter().find_map(|provider| {
+            match descriptor.thinking_capability(provider) {
+                Ok(ThinkingCapability::Supported(support)) => Some(support),
+                _ => None,
+            }
+        }) {
             model.insert(
                 "thinkingLevelMap".into(),
                 codex_thinking_level_map(&support),
@@ -734,6 +738,21 @@ mod tests {
             .unwrap();
         assert_eq!(image["reasoning"], false);
         assert!(image.get("thinkingLevelMap").is_none());
+
+        let kiro_kimi = profile
+            .models
+            .iter()
+            .find(|m| m["id"] == "kiro/kimi-k3")
+            .expect("kiro/kimi-k3 missing from derived profile");
+        assert_eq!(kiro_kimi["reasoning"], true);
+        assert_eq!(kiro_kimi["contextWindow"], json!(400_000));
+        assert_eq!(kiro_kimi["maxTokens"], json!(64_000));
+        assert_eq!(kiro_kimi["input"], json!(["text", "image"]));
+        assert_eq!(
+            kiro_kimi["thinkingLevelMap"],
+            json!({"off": null, "minimal": null, "low": "low", "medium": null,
+                "high": "high", "xhigh": null, "max": "max"})
+        );
     }
 
     #[test]

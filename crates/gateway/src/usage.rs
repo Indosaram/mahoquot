@@ -1007,44 +1007,93 @@ fn parse_unix_timestamp(value: &serde_json::Value) -> Option<i64> {
     })
 }
 
+const KIRO_UNBOUNDED_POOL_LIMIT_SENTINEL: f64 = 999_999.0;
+
+fn kiro_breakdown_number(
+    item: &serde_json::Value,
+    precision_key: &str,
+    integer_key: &str,
+) -> Option<f64> {
+    item.get(precision_key)
+        .and_then(|v| v.as_f64())
+        .or_else(|| item.get(integer_key).and_then(|v| v.as_f64()))
+}
+
 pub fn parse_kiro_usage_summary(body: &serde_json::Value, now_unix: i64) -> AccountUsage {
     let fallback_reset = body
         .get("nextDateReset")
         .or_else(|| body.get("next_date_reset"))
         .and_then(parse_unix_timestamp);
-    let buckets = body
+    let subscription_type = body
+        .pointer("/subscriptionInfo/type")
+        .and_then(|v| v.as_str());
+    let items: &[serde_json::Value] = body
         .get("usageBreakdownList")
         .or_else(|| body.get("usage_breakdown_list"))
         .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .map(|item| {
-            let limit = item
-                .get("usageLimit")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let used = item
-                .get("currentUsage")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let percent = if limit > 0.0 {
-                used / limit * 100.0
-            } else {
-                0.0
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let has_pooled = items.iter().any(|item| {
+        item.get("dimensionType")
+            .and_then(|v| v.as_str())
+            .is_some_and(|dim| dim.eq_ignore_ascii_case("POOLED"))
+    });
+    let is_credit_pool = has_pooled
+        || matches!(
+            subscription_type,
+            Some("CREDIT_POOL") | Some("KIRO_POOLING_SEAT")
+        );
+
+    let mut buckets = Vec::new();
+    for item in items {
+        let dim = item.get("dimensionType").and_then(|v| v.as_str());
+        let limit = kiro_breakdown_number(item, "usageLimitWithPrecision", "usageLimit");
+        let used =
+            kiro_breakdown_number(item, "currentUsageWithPrecision", "currentUsage").unwrap_or(0.0);
+        let unbounded_non_pooled = is_credit_pool
+            && dim.is_some_and(|d| d.eq_ignore_ascii_case("NON_POOLED"))
+            && limit.is_none_or(|l| l >= KIRO_UNBOUNDED_POOL_LIMIT_SENTINEL);
+        if unbounded_non_pooled && has_pooled {
+            continue;
+        }
+        let reset = item
+            .get("nextDateReset")
+            .or_else(|| item.get("next_date_reset"))
+            .and_then(parse_unix_timestamp)
+            .or(fallback_reset);
+        let label = item
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Usage");
+
+        let bucket = if unbounded_non_pooled {
+            QuotaBucket {
+                bucket_id: Some(label.to_ascii_lowercase().replace(' ', "_")),
+                display_name: Some(label.to_string()),
+                window: Some("monthly".to_string()),
+                used_percent: None,
+                reset_at_unix: reset.filter(|ts| *ts > now_unix),
+            }
+        } else {
+            let percent = match limit {
+                Some(l) if l > 0.0 => Some((used / l * 100.0).clamp(0.0, 100.0)),
+                Some(_) => Some(0.0),
+                None => None,
             };
-            usage_bucket(
-                item.get("displayName")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Usage"),
-                percent,
-                item.get("nextDateReset")
-                    .or_else(|| item.get("next_date_reset"))
-                    .and_then(parse_unix_timestamp)
-                    .or(fallback_reset),
-                now_unix,
-            )
-        })
-        .collect::<Vec<_>>();
+            match percent {
+                Some(pct) => usage_bucket(label, pct, reset, now_unix),
+                None => QuotaBucket {
+                    bucket_id: Some(label.to_ascii_lowercase().replace(' ', "_")),
+                    display_name: Some(label.to_string()),
+                    window: Some("monthly".to_string()),
+                    used_percent: None,
+                    reset_at_unix: reset.filter(|ts| *ts > now_unix),
+                },
+            }
+        };
+        buckets.push(bucket);
+    }
+
     AccountUsage {
         groups: if buckets.is_empty() {
             Vec::new()

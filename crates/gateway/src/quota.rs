@@ -372,10 +372,15 @@ async fn refresh_account_usage_inner(
                 &region,
                 profile_arn.as_deref(),
             );
+            let pooled_url = mahoquot_providers::kiro_pooled_usage_url(
+                member.upstream_override.as_deref(),
+                &region,
+                profile_arn.as_deref(),
+            );
             let client = state.try_client_for_member(member).map_err(|error| {
                 QuotaError::Upstream(format!("proxy client construction failed: {error}"))
             })?;
-            refresh_json_usage(member, &client, &url, parse_kiro_usage_summary).await
+            refresh_kiro_usage(member, &client, &url, pooled_url.as_deref()).await
         }
         ProviderKind::Vertex => Err(QuotaError::Unsupported),
         ProviderKind::OpenCode => Ok(()),
@@ -649,16 +654,11 @@ fn credential_rejection(error: &QuotaError) -> bool {
     }
 }
 
-async fn refresh_json_usage(
+async fn fetch_usage_json(
     member: &Arc<AccountMember>,
     client: &reqwest::Client,
     url: &str,
-    parser: fn(&serde_json::Value, i64) -> crate::usage::AccountUsage,
-) -> Result<(), QuotaError> {
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
+) -> Result<serde_json::Value, QuotaError> {
     let mut request = client.get(url);
     let headers = if member.kind() == ProviderKind::Kiro {
         member.build_kiro_control_plane_headers()
@@ -686,10 +686,87 @@ async fn refresh_json_usage(
             "quota endpoint returned {status}"
         )));
     }
-    let body = response
+    response
         .json::<serde_json::Value>()
         .await
-        .map_err(|error| QuotaError::Upstream(error.to_string()))?;
+        .map_err(|error| QuotaError::Upstream(error.to_string()))
+}
+
+fn kiro_payload_needs_pooled_fallback(body: &serde_json::Value) -> bool {
+    let sub_type = body
+        .pointer("/subscriptionInfo/type")
+        .and_then(|v| v.as_str());
+    let is_pool = matches!(sub_type, Some("CREDIT_POOL") | Some("KIRO_POOLING_SEAT"));
+    if !is_pool {
+        return false;
+    }
+    let has_pooled = body
+        .get("usageBreakdownList")
+        .or_else(|| body.get("usage_breakdown_list"))
+        .and_then(|v| v.as_array())
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("dimensionType")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|dim| dim.eq_ignore_ascii_case("POOLED"))
+            })
+        });
+    !has_pooled
+}
+
+async fn refresh_kiro_usage(
+    member: &Arc<AccountMember>,
+    client: &reqwest::Client,
+    url: &str,
+    pooled_url: Option<&str>,
+) -> Result<(), QuotaError> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let mut body = fetch_usage_json(member, client, url).await?;
+    if kiro_payload_needs_pooled_fallback(&body) {
+        if let Some(fallback_url) = pooled_url {
+            if let Ok(pooled_body) = fetch_usage_json(member, client, fallback_url).await {
+                if !kiro_payload_needs_pooled_fallback(&pooled_body)
+                    && pooled_body
+                        .get("usageBreakdownList")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|items| !items.is_empty())
+                {
+                    body = pooled_body;
+                }
+            }
+        }
+    }
+    let mut usage = parse_kiro_usage_summary(&body, now_unix);
+    if usage.observed_at_unix.is_none() {
+        return Err(QuotaError::Upstream(
+            "quota payload had no usage".to_string(),
+        ));
+    }
+    usage.refreshed_at_unix = Some(now_unix);
+    usage.refresh_status = Some("ok".to_string());
+    usage.last_refresh_error = None;
+    let kiro_recovered = usage.has_available_kiro_credits();
+    member.set_usage(usage);
+    if kiro_recovered {
+        member.clear_model_cooldowns();
+    }
+    Ok(())
+}
+
+async fn refresh_json_usage(
+    member: &Arc<AccountMember>,
+    client: &reqwest::Client,
+    url: &str,
+    parser: fn(&serde_json::Value, i64) -> crate::usage::AccountUsage,
+) -> Result<(), QuotaError> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let body = fetch_usage_json(member, client, url).await?;
     let mut usage = parser(&body, now_unix);
     if usage.observed_at_unix.is_none() {
         return Err(QuotaError::Upstream(

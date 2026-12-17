@@ -401,6 +401,69 @@ fn kiro_v3_usage_parser_reads_scientific_float_reset_and_management_url() {
 
     let url = mahoquot_providers::kiro_usage_url(None, "us-east-1", Some(PROFILE_ARN));
     assert!(url.starts_with("https://management.us-east-1.kiro.dev/Get-Usage-Limits?origin=KIRO_CLI&resourceType=AGENTIC_REQUEST&profileArn="));
+
+    let pooled_url =
+        mahoquot_providers::kiro_pooled_usage_url(None, "us-east-1", Some(PROFILE_ARN))
+            .expect("us-east-1 pooled URL should exist");
+    assert!(pooled_url.starts_with("https://codewhisperer.us-east-1.amazonaws.com/getUsageLimits?origin=AI_EDITOR&resourceType=AGENTIC_REQUEST&profileArn="));
+    assert!(mahoquot_providers::kiro_pooled_usage_url(None, "eu-central-1", Some(PROFILE_ARN)).is_none());
+
+    // CREDIT_POOL KIRO_CLI payloads carry an unbounded 999999 sentinel on NON_POOLED;
+    // never convert that sentinel into a fake 0% / 0.15% used (= 100% remaining).
+    let unbounded_pool = parse_kiro_usage_summary(
+        &serde_json::json!({
+            "nextDateReset": 1.7987616e9,
+            "subscriptionInfo": { "type": "CREDIT_POOL" },
+            "usageBreakdownList": [{
+                "displayName": "Credit",
+                "dimensionType": "NON_POOLED",
+                "currentUsageWithPrecision": 1456.69,
+                "usageLimitWithPrecision": 999999.0,
+                "nextDateReset": 1.7987616e9
+            }]
+        }),
+        1_797_495_461,
+    );
+    assert_eq!(unbounded_pool.groups[0].buckets[0].used_percent, None);
+    assert_eq!(
+        unbounded_pool.groups[0].buckets[0].reset_at_unix,
+        Some(1_798_761_600)
+    );
+    assert!(!unbounded_pool.has_available_kiro_credits());
+
+    // AI_EDITOR payload carries the actual POOLED breakdown; prefer it and ignore
+    // the unbounded NON_POOLED entry.
+    let pooled = parse_kiro_usage_summary(
+        &serde_json::json!({
+            "nextDateReset": 1.7987616e9,
+            "subscriptionInfo": { "type": "KIRO_POOLING_SEAT" },
+            "usageBreakdownList": [
+                {
+                    "displayName": "Credit",
+                    "dimensionType": "NON_POOLED",
+                    "currentUsageWithPrecision": 1456.69,
+                    "usageLimitWithPrecision": null,
+                    "nextDateReset": 1.7987616e9
+                },
+                {
+                    "displayName": "Credit",
+                    "dimensionType": "POOLED",
+                    "currentUsageWithPrecision": 1452.0,
+                    "usageLimitWithPrecision": 1452.0,
+                    "nextDateReset": 1.7987616e9
+                }
+            ]
+        }),
+        1_797_495_461,
+    );
+    assert_eq!(pooled.groups[0].buckets.len(), 1);
+    assert_eq!(pooled.groups[0].buckets[0].used_percent, Some(100.0));
+    assert_eq!(pooled.groups[0].buckets[0].reset_at_unix, Some(1_798_761_600));
+    assert!(!pooled.has_available_kiro_credits());
+    assert_eq!(
+        pooled.exhausted_reset_at_unix(1_797_495_461),
+        Some(1_798_761_600)
+    );
 }
 
 #[test]

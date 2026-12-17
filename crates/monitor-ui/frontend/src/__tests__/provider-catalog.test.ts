@@ -263,12 +263,12 @@ describe("provider-catalog", () => {
       expect(PROVIDER_CATALOG_BY_ID.kiro?.authKind).toBe("key");
     });
 
-    it("advertises only the Kiro model the gateway catalog serves", () => {
-      // The gateway declares kiro as a closed provider with a single binding;
+    it("advertises only the Kiro models the gateway catalog serves", () => {
+      // The gateway declares kiro as a closed provider;
       // anything else here is offered to the operator and then refused upstream.
       const entry = PROVIDER_CATALOG_BY_ID.kiro;
-      expect(entry?.models).toEqual(["claude-opus-5.5"]);
-      expect(entry?.defaultModel).toBe("claude-opus-5.5");
+      expect(entry?.models).toEqual(["kimi-k3", "claude-opus-5.5"]);
+      expect(entry?.defaultModel).toBe("kimi-k3");
     });
 
     it("classifies command-code as OAuth when browser callback onboarding is available", () => {

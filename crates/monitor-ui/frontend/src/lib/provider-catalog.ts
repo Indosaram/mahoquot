@@ -194,8 +194,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authKind: "key",
     adapter: "kiro",
     baseUrl: "https://runtime.us-east-1.kiro.dev",
-    defaultModel: "claude-opus-5.5",
-    models: ["claude-opus-5.5"],
+    defaultModel: "kimi-k3",
+    models: ["kimi-k3", "claude-opus-5.5"],
   },
   {
     id: "nous",

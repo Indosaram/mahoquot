@@ -37,10 +37,10 @@ const LEGACY_CLAUDE_MODELS: [&str; 12] = [
     "claude-3-5-sonnet-20241022",
 ];
 
-// 4. Kiro models (1) - exposed as kiro/{model}, dot-notation runtime ids.
-// Only the model the operator actually routes is declared; kiro is a closed
+// 4. Kiro models (2) - exposed as kiro/{model}, dot-notation runtime ids.
+// Only the models the operator actually routes are declared; kiro is a closed
 // provider, so anything absent here is refused before it reaches the wire.
-const LEGACY_KIRO_MODELS: [&str; 1] = ["claude-opus-5.5"];
+const LEGACY_KIRO_MODELS: [&str; 2] = ["claude-opus-5.5", "kimi-k3"];
 
 // 5. Cursor models (4 in /v1/models + 2 cursor-*)
 const LEGACY_CURSOR_MODELS: [&str; 6] = [
