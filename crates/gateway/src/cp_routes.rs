@@ -1150,6 +1150,7 @@ pub async fn v1beta_action(
         ),
     }
 }
+pub use crate::decisions::handle as v1beta_decisions;
 pub use crate::interactions::handle as v1beta_interactions;
 
 #[cfg(test)]

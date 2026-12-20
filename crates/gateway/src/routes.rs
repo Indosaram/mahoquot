@@ -168,6 +168,8 @@ pub fn create_app(state: Arc<AppState>) -> Router {
             "/v1/realtime/translations/client_secrets",
             post(cp_routes::realtime_translations),
         )
+        .route("/v1beta/decisions", post(cp_routes::v1beta_decisions))
+        .route("/decisions", post(cp_routes::v1beta_decisions))
         .route("/v1beta/interactions", post(cp_routes::v1beta_interactions))
         .route("/interactions", post(cp_routes::v1beta_interactions))
         .route("/v1/audio/speech", post(cp_routes::speech))

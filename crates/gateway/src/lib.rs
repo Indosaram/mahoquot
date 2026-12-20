@@ -10,6 +10,7 @@ pub mod cp_routes;
 pub mod devin_catalog;
 pub mod egress_supervisor;
 pub mod inbound;
+pub mod decisions;
 pub mod interactions;
 pub mod management;
 pub mod media;

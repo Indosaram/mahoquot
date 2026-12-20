@@ -204,6 +204,41 @@ impl WorkerRegistry {
         }
         None
     }
+    pub fn worker_for_decisions(
+        &self,
+        model: &str,
+        scoped_key: Option<&crate::management::settings::ScopedApiKey>,
+    ) -> Option<String> {
+        if let Some(worker) = self.worker_for_model(model, scoped_key) {
+            return Some(worker);
+        }
+        if !model.starts_with("gemini-decision") {
+            return None;
+        }
+        for worker_id in self.connected() {
+            if let Some(scoped) = scoped_key {
+                if !crate::models_route::allow_list_admits(
+                    &scoped.allowed_providers,
+                    mahoquot_providers::aistudio::PROVIDER,
+                ) {
+                    continue;
+                }
+                if !scoped.allowed_accounts.is_empty()
+                    && !scoped
+                        .allowed_accounts
+                        .iter()
+                        .any(|allowed| allowed == "*" || allowed == &worker_id)
+                {
+                    continue;
+                }
+                if !crate::models_route::allow_list_admits(&scoped.allowed_models, model) {
+                    continue;
+                }
+            }
+            return Some(worker_id);
+        }
+        None
+    }
     pub fn is_aistudio_model(&self, model: &str) -> bool {
         model.starts_with("aistudio-")
             || model.starts_with("aistudio/")
@@ -353,6 +388,13 @@ impl Relay {
         scoped_key: Option<&crate::management::settings::ScopedApiKey>,
     ) -> Option<String> {
         self.registry.worker_for_model(model, scoped_key)
+    }
+    pub fn worker_for_decisions(
+        &self,
+        model: &str,
+        scoped_key: Option<&crate::management::settings::ScopedApiKey>,
+    ) -> Option<String> {
+        self.registry.worker_for_decisions(model, scoped_key)
     }
     pub fn is_aistudio_model(&self, model: &str) -> bool {
         self.registry.is_aistudio_model(model)
