@@ -2769,6 +2769,13 @@ h2 {
   letter-spacing: .1em;
   text-transform: uppercase;
 }
+.quota-group.quota-group-account {
+  text-transform: none;
+  letter-spacing: .01em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
 .quota-group:first-child {
   margin-top: 0;
 }
@@ -5883,6 +5890,13 @@ h2 {
   text-transform: uppercase;
   color: #6e6e73;
   margin-bottom: 6px;
+}
+.tray-tile-group.tray-tile-group-account {
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1aa;
 }
 .tray-tile-row {
   display: flex;

@@ -242,7 +242,17 @@ export const TrayPanel = ({
                 const startsGroup = tile.group !== null && tile.group !== tiles[index - 1]?.group;
                 return (
                   <div className="tray-tile" key={`${index}-${tile.label}`}>
-                    {startsGroup ? <div className="tray-tile-group">{tile.group}</div> : null}
+                    {startsGroup ? (
+                      <div
+                        className={
+                          account.provider === "ai-studio"
+                            ? "tray-tile-group tray-tile-group-account"
+                            : "tray-tile-group"
+                        }
+                      >
+                        {tile.group}
+                      </div>
+                    ) : null}
                     <div className="tray-tile-row">
                       <span className="tray-tile-name">{tile.label}</span>
                       {tile.resetIn && <span className="tray-tile-reset">{tile.resetIn}</span>}

@@ -413,6 +413,20 @@ describe("NotchSurface reachability and reset copy", () => {
     expect(credits[0]?.textContent).toBe("2 resets");
   });
 
+  it("prints the reset countdown even when usage percentage is unmeasured", () => {
+    const { container } = render(
+      <NotchSurface
+        accounts={[account({ id: "ai-studio", provider: "ai-studio", usedPercent: null })]}
+        loadState="online"
+        showRemaining
+        notchExpanded
+        nativeCursor={null}
+      />,
+    );
+
+    expect(container.querySelector(".notch-tooltip-meta")?.textContent).toBe("Resets 4h 12m");
+  });
+
   it("prints a reset only when the gateway reported one", () => {
     const { container } = render(
       <NotchSurface

@@ -122,7 +122,11 @@ const ALWAYS_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["codex", "claude"])
 // Antigravity only reports quota once the gateway has observed its per-model
 // buckets; without them the account is unknown, never 0%. ClinePass likewise
 // reports its 5-hour / weekly / monthly windows as groups from usage-limits.
-const GROUPED_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "cline-pass"]);
+const GROUPED_QUOTA_PROVIDERS: ReadonlySet<string> = new Set([
+  "antigravity",
+  "cline-pass",
+  "ai-studio",
+]);
 
 export const getQuotaCapability = (
   provider: string,

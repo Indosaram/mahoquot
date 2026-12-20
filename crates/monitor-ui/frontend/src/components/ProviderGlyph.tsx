@@ -63,6 +63,7 @@ const providerLogoAsset: Readonly<Record<string, string>> = {
   bizrouter: "bizrouter",
   groq: "groq",
   google: "gemini",
+  "ai-studio": "gemini",
   "google-vertex": "vertex",
   vertex: "vertex",
   "google-antigravity": "antigravity",

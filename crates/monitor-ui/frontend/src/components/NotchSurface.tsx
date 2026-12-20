@@ -316,7 +316,10 @@ export function NotchSurface({
               errorStatus: account.lastError?.status ?? null,
               bankedResets: account.resetCreditsAvailable,
               rows: quotaRows(account, clineQuotaDisplay).map((row) => ({
-                name: row.name,
+                name:
+                  row.group && account.provider === "ai-studio"
+                    ? `${row.group} · ${row.name}`
+                    : row.name,
                 usedPercent: row.usedPercent,
                 resetSeconds: row.resetSeconds,
               })),
@@ -430,9 +433,9 @@ export function NotchSurface({
                         {display === null || row.resetSeconds !== null ? (
                           <div className="notch-tooltip-meta">
                             <span>
-                              {display === null
-                                ? "Not reported"
-                                : `Resets ${formatResetTime(row.resetSeconds)}`}
+                              {row.resetSeconds !== null
+                                ? `Resets ${formatResetTime(row.resetSeconds)}`
+                                : "Not reported"}
                             </span>
                           </div>
                         ) : null}

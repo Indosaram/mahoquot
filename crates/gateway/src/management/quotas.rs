@@ -32,6 +32,7 @@ fn provider_display_name(id: &str) -> &'static str {
         "claude" => "Claude",
         "cursor" => "Cursor",
         "kiro" => "Kiro",
+        "ai-studio" => "AI Studio",
         _ => "Provider",
     }
 }
@@ -48,7 +49,11 @@ async fn providers(State(state): State<Arc<AppState>>) -> axum::response::Respon
             } else if kind == ProviderKind::Generic {
                 if let Some((generic_provider, _)) = member.generic_models() {
                     let p_lower = generic_provider.to_ascii_lowercase();
-                    if p_lower == "inferx" || p_lower == "cline-pass" || p_lower == "cline" {
+                    if p_lower == "inferx"
+                        || p_lower == "cline-pass"
+                        || p_lower == "cline"
+                        || p_lower == "ai-studio"
+                    {
                         supported_ids.insert(p_lower);
                     }
                 }

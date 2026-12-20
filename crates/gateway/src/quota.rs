@@ -430,6 +430,9 @@ async fn refresh_generic_usage(
         Some(profile) => profile,
         None => return Err(QuotaError::Unsupported),
     };
+    if provider.eq_ignore_ascii_case("ai-studio") {
+        return refresh_aistudio2api_usage(state, member).await;
+    }
     // InferX is a prepaid wallet rather than a subscription, so its balance is
     // the only quantity the upstream reports.
     if provider.eq_ignore_ascii_case("inferx") {
@@ -525,6 +528,191 @@ async fn refresh_generic_usage(
         parse_clinepass_usage_summary(body, now).unwrap_or_default()
     })
     .await
+}
+
+fn aistudio_quota_caps_path(state: &AppState) -> std::path::PathBuf {
+    if let Ok(raw) = std::env::var("AISTUDIO2API_QUOTA_CAPS_PATH") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    let usage_path = state.usage_state.path();
+    if let Some(parent) = usage_path.parent() {
+        if parent.file_name().and_then(|n| n.to_str()) == Some("auth") {
+            if let Some(grand) = parent.parent() {
+                return grand.join("aistudio-quota-caps.json");
+            }
+        }
+        return parent.join("aistudio-quota-caps.json");
+    }
+    std::path::PathBuf::from("aistudio-quota-caps.json")
+}
+
+fn aistudio2api_origin(base: &str) -> Option<String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let path = parsed.path().trim_end_matches('/');
+    let stripped_path = path.strip_suffix("/v1").unwrap_or(path);
+    let mut out = format!("{}://{}", parsed.scheme(), parsed.host_str()?);
+    if let Some(port) = parsed.port() {
+        out.push_str(&format!(":{port}"));
+    }
+    if !stripped_path.is_empty() && stripped_path != "/" {
+        out.push_str(stripped_path);
+    }
+    Some(out)
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    reqwest::Url::parse(origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]")
+}
+
+async fn aistudio2api_get_json(
+    client: &reqwest::Client,
+    url: &str,
+    cookie_header: Option<&str>,
+) -> Result<serde_json::Value, QuotaError> {
+    let mut req = client.get(url);
+    if let Some(cookie) = cookie_header {
+        req = req.header(reqwest::header::COOKIE, cookie);
+    }
+    let resp = req
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(rejected_usage_error(status, &body));
+    }
+    if !status.is_success() {
+        return Err(QuotaError::Upstream(format!(
+            "aistudio2api endpoint {url} returned {status}"
+        )));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| QuotaError::Upstream(e.to_string()))
+}
+
+async fn refresh_aistudio2api_usage(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+) -> Result<(), QuotaError> {
+    let base = member
+        .usage_override
+        .clone()
+        .or_else(|| member.upstream_override.clone())
+        .or_else(|| member.generic_base_url())
+        .unwrap_or_default();
+    let Some(origin) = aistudio2api_origin(&base) else {
+        return Err(QuotaError::Unsupported);
+    };
+    let client = if is_loopback_origin(&origin) {
+        state.direct_client()
+    } else {
+        state.try_client_for_member(member).map_err(|error| {
+            QuotaError::Upstream(format!("proxy client construction failed: {error}"))
+        })?
+    };
+
+    let admin_password = std::env::var("AISTUDIO2API_ADMIN_PASSWORD")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cookie_header = if let Some(password) = admin_password {
+        let username = std::env::var("AISTUDIO2API_ADMIN_USERNAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "admin".to_string());
+        let login_resp = client
+            .post(format!("{origin}/api/auth/login"))
+            .json(&serde_json::json!({ "username": username, "password": password }))
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| QuotaError::Upstream(format!("aistudio2api login failed: {e}")))?;
+        if login_resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            || login_resp.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            let body = login_resp.text().await.unwrap_or_default();
+            return Err(rejected_usage_error(
+                reqwest::StatusCode::UNAUTHORIZED,
+                &body,
+            ));
+        }
+        let cookies: Vec<String> = login_resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|s| s.split(';').next().map(str::trim))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if cookies.is_empty() {
+            None
+        } else {
+            Some(cookies.join("; "))
+        }
+    } else {
+        None
+    };
+
+    let now_unix = now_unix();
+    let accounts_url = format!("{origin}/api/accounts");
+    let cooldowns_url = format!("{origin}/api/cooldowns");
+    let (accounts_res, cooldowns_res) = tokio::join!(
+        aistudio2api_get_json(&client, &accounts_url, cookie_header.as_deref()),
+        aistudio2api_get_json(&client, &cooldowns_url, cookie_header.as_deref()),
+    );
+    let accounts_json = accounts_res?;
+    let cooldowns_json = cooldowns_res.unwrap_or_else(|_| serde_json::json!({ "cooldowns": [] }));
+
+    let from_rfc3339 = crate::usage::current_pacific_quota_day_start_rfc3339(now_unix);
+    let to_rfc3339 = chrono::DateTime::<chrono::Utc>::from_timestamp(now_unix, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default();
+    let pairs_url = format!("{origin}/api/usage/pairs?from={from_rfc3339}&to={to_rfc3339}");
+    let pairs_json = aistudio2api_get_json(&client, &pairs_url, cookie_header.as_deref())
+        .await
+        .ok();
+
+    let caps_path = aistudio_quota_caps_path(state);
+    let (mut caps, seeded) = crate::usage::AiStudioQuotaCaps::load_or_seed(&caps_path);
+    let (usage, changed) = crate::usage::parse_aistudio2api_quota_with_caps(
+        &accounts_json,
+        &cooldowns_json,
+        pairs_json.as_ref(),
+        &mut caps,
+        now_unix,
+    );
+    if seeded || changed {
+        let caps_to_save = caps;
+        let save_path = caps_path;
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(error) = caps_to_save.save_atomic(&save_path) {
+                tracing::warn!(path = %save_path.display(), %error, "failed to save aistudio quota caps");
+            }
+        })
+        .await;
+    }
+    if usage.observed_at_unix.is_none() {
+        return Err(QuotaError::Upstream(
+            "aistudio2api returned no accounts".to_string(),
+        ));
+    }
+    member.set_usage(usage);
+    Ok(())
 }
 
 const ANTHROPIC_API_ORIGIN: &str = "https://api.anthropic.com";
@@ -2310,6 +2498,19 @@ mod tests {
             "quota endpoint returned 500".into()
         )));
         assert!(!credential_rejection(&QuotaError::RateLimited));
+    }
+
+    #[test]
+    fn aistudio2api_origin_strips_v1_suffix_cleanly() {
+        assert_eq!(
+            aistudio2api_origin("http://127.0.0.1:2048/v1").as_deref(),
+            Some("http://127.0.0.1:2048")
+        );
+        assert_eq!(
+            aistudio2api_origin("http://127.0.0.1:2048/").as_deref(),
+            Some("http://127.0.0.1:2048")
+        );
+        assert!(aistudio2api_origin("").is_none());
     }
 
     #[test]

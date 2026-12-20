@@ -1373,6 +1373,583 @@ fn coding_plan_used_percent(limit: &serde_json::Value) -> Option<f64> {
     json_f64(limit.get("remaining")).map(|remaining| 100.0 - remaining)
 }
 
+fn pacific_offset_secs(utc_unix: i64) -> i64 {
+    use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
+    let dt = DateTime::<Utc>::from_timestamp(utc_unix, 0)
+        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).expect("epoch"));
+    let year = dt.year();
+    let mar1 = NaiveDate::from_ymd_opt(year, 3, 1).expect("mar 1");
+    let mar_sun_offset = (7 - mar1.weekday().num_days_from_sunday() as i64) % 7;
+    let second_sun = (1 + mar_sun_offset + 7) as u32;
+    let dst_start = Utc
+        .from_utc_datetime(
+            &NaiveDate::from_ymd_opt(year, 3, second_sun)
+                .expect("dst start date")
+                .and_hms_opt(10, 0, 0)
+                .expect("10:00"),
+        )
+        .timestamp();
+
+    let nov1 = NaiveDate::from_ymd_opt(year, 11, 1).expect("nov 1");
+    let nov_sun_offset = (7 - nov1.weekday().num_days_from_sunday() as i64) % 7;
+    let first_sun = (1 + nov_sun_offset) as u32;
+    let dst_end = Utc
+        .from_utc_datetime(
+            &NaiveDate::from_ymd_opt(year, 11, first_sun)
+                .expect("dst end date")
+                .and_hms_opt(9, 0, 0)
+                .expect("09:00"),
+        )
+        .timestamp();
+
+    if utc_unix >= dst_start && utc_unix < dst_end {
+        -7 * 3600
+    } else {
+        -8 * 3600
+    }
+}
+
+pub fn pacific_quota_day_bounds(now_unix: i64) -> (i64, i64) {
+    use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+    let offset = pacific_offset_secs(now_unix);
+    let local_dt = DateTime::<Utc>::from_timestamp(now_unix + offset, 0)
+        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).expect("epoch"));
+    let today = local_dt.date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let midnight_utc = |date: NaiveDate| -> i64 {
+        let naive = date.and_hms_opt(0, 0, 0).expect("00:00");
+        let base_utc = Utc.from_utc_datetime(&naive).timestamp();
+        let off = pacific_offset_secs(base_utc + 8 * 3600);
+        base_utc - off
+    };
+    (midnight_utc(today), midnight_utc(tomorrow))
+}
+
+pub fn next_pacific_midnight_unix(now_unix: i64) -> i64 {
+    pacific_quota_day_bounds(now_unix).1
+}
+
+pub fn current_pacific_quota_day_start_rfc3339(now_unix: i64) -> String {
+    let start_unix = pacific_quota_day_bounds(now_unix).0;
+    chrono::DateTime::<chrono::Utc>::from_timestamp(start_unix, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn is_aistudio_daily_cooldown(reason: &str) -> bool {
+    let prefix = reason.split(':').next().unwrap_or("").trim();
+    prefix == "每日限额" || prefix.eq_ignore_ascii_case("daily limit")
+}
+
+fn display_aistudio_model(model_id: &str) -> String {
+    match model_id {
+        "gemini-4-neon" => "Gemini Neon".to_string(),
+        "gemini-helium" => "Gemini Helium".to_string(),
+        "gemini-4-carbon" => "Gemini Carbon".to_string(),
+        "gemini-4-hydrogen" => "Gemini Hydrogen".to_string(),
+        "gemini-3.8-flash" => "Gemini 3.8 Flash".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AiStudioQuotaCap {
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub updated_at_unix: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AiStudioQuotaCaps {
+    #[serde(default)]
+    pub caps: BTreeMap<String, AiStudioQuotaCap>,
+}
+
+impl AiStudioQuotaCaps {
+    const MIN_OBSERVED_TOKENS: u64 = 100_000;
+
+    pub fn seeded_default() -> Self {
+        let mut caps = BTreeMap::new();
+        let mut add = |acct: &str, model: &str, tokens: u64, requests: Option<u64>, src: &str| {
+            caps.insert(
+                format!("{}:{model}", acct.to_ascii_lowercase()),
+                AiStudioQuotaCap {
+                    tokens: Some(tokens),
+                    requests,
+                    source: src.to_string(),
+                    updated_at_unix: 0,
+                },
+            );
+        };
+        add(
+            "nicepopo8602@gmail.com",
+            "gemini-4-neon",
+            15_000_000,
+            Some(100),
+            "observed-2026-12-19",
+        );
+        add(
+            "linkeningdev@gmail.com",
+            "gemini-4-neon",
+            15_000_000,
+            Some(100),
+            "observed-2026-12-19",
+        );
+        add(
+            "nicepopo8602@gmail.com",
+            "gemini-helium",
+            35_000_000,
+            None,
+            "observed-2026-12-19",
+        );
+        add(
+            "linkeningdev@gmail.com",
+            "gemini-helium",
+            35_000_000,
+            None,
+            "seed-2026-12-19",
+        );
+        add(
+            "freedomzero91@gmail.com",
+            "gemini-helium",
+            10_000_000,
+            None,
+            "observed-2026-12-19",
+        );
+        add(
+            "nicepopo8602@gmail.com",
+            "gemini-4-carbon",
+            20_000_000,
+            None,
+            "observed-2026-12-18",
+        );
+        add(
+            "linkeningdev@gmail.com",
+            "gemini-4-carbon",
+            10_000_000,
+            None,
+            "observed-2026-12-18",
+        );
+        add(
+            "nicepopo8602@gmail.com",
+            "gemini-4-hydrogen",
+            33_400_000,
+            None,
+            "observed-2026-12-18",
+        );
+        add(
+            "linkeningdev@gmail.com",
+            "gemini-4-hydrogen",
+            16_300_000,
+            None,
+            "observed-2026-12-18",
+        );
+        add(
+            "freedomzero91@gmail.com",
+            "gemini-4-hydrogen",
+            8_000_000,
+            None,
+            "observed-2026-12-18",
+        );
+        Self { caps }
+    }
+
+    pub fn load_or_seed(path: &std::path::Path) -> (Self, bool) {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
+                return (parsed, false);
+            }
+            tracing::warn!(path = %path.display(), "invalid aistudio-quota-caps.json; reseeding defaults");
+        }
+        (Self::seeded_default(), true)
+    }
+
+    pub fn save_atomic(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, format!("{body}\n"))?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn lookup(&self, account: &str, model: &str, tier: &str) -> Option<AiStudioQuotaCap> {
+        let key = format!("{}:{model}", account.to_ascii_lowercase());
+        if let Some(entry) = self.caps.get(&key) {
+            return Some(entry.clone());
+        }
+        let is_free = tier.eq_ignore_ascii_case("free");
+        let (tokens, requests) = match (model, is_free) {
+            ("gemini-4-neon", false) => (15_000_000, Some(100)),
+            ("gemini-helium", false) => (35_000_000, None),
+            ("gemini-helium", true) => (10_000_000, None),
+            ("gemini-4-carbon", false) => (10_000_000, None),
+            ("gemini-4-hydrogen", false) => (16_000_000, None),
+            ("gemini-4-hydrogen", true) => (8_000_000, None),
+            _ => return None,
+        };
+        Some(AiStudioQuotaCap {
+            tokens: Some(tokens),
+            requests,
+            source: "tier-default".to_string(),
+            updated_at_unix: 0,
+        })
+    }
+
+    pub fn calibrate(
+        &mut self,
+        account: &str,
+        model: &str,
+        used_tokens: u64,
+        daily_429: bool,
+        now_unix: i64,
+    ) -> bool {
+        if used_tokens < Self::MIN_OBSERVED_TOKENS {
+            return false;
+        }
+        let key = format!("{}:{model}", account.to_ascii_lowercase());
+        if daily_429 {
+            let entry = self.caps.entry(key).or_default();
+            let changed = match entry.tokens {
+                Some(prev) if prev > 0 && entry.source == "observed" => {
+                    let diff = used_tokens.abs_diff(prev);
+                    diff * 100 > prev
+                }
+                _ => true,
+            };
+            if changed {
+                entry.tokens = Some(used_tokens);
+                entry.source = "observed".to_string();
+                entry.updated_at_unix = now_unix;
+                return true;
+            }
+            return false;
+        }
+        if let Some(entry) = self.caps.get_mut(&key) {
+            if entry.tokens.is_some_and(|prev| used_tokens > prev) {
+                entry.tokens = Some(used_tokens);
+                entry.source = "lower-bound".to_string();
+                entry.updated_at_unix = now_unix;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+const AISTUDIO_CORE_MODELS: &[&str] = &[
+    "gemini-4-neon",
+    "gemini-helium",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+];
+
+pub fn parse_aistudio2api_quota(
+    accounts_json: &serde_json::Value,
+    cooldowns_json: &serde_json::Value,
+    usage_pairs_json: Option<&serde_json::Value>,
+    now_unix: i64,
+) -> AccountUsage {
+    let mut caps = AiStudioQuotaCaps::seeded_default();
+    parse_aistudio2api_quota_with_caps(
+        accounts_json,
+        cooldowns_json,
+        usage_pairs_json,
+        &mut caps,
+        now_unix,
+    )
+    .0
+}
+
+/// Parses aistudio2api accounts, cooldowns, and quota-day usage pairs into
+/// per-account, per-model buckets and calibrates `caps` in place when a daily
+/// 429 or a new lower bound is observed. Returns `(usage, caps_changed)`.
+pub fn parse_aistudio2api_quota_with_caps(
+    accounts_json: &serde_json::Value,
+    cooldowns_json: &serde_json::Value,
+    usage_pairs_json: Option<&serde_json::Value>,
+    caps: &mut AiStudioQuotaCaps,
+    now_unix: i64,
+) -> (AccountUsage, bool) {
+    let Some(accounts) = accounts_json
+        .get("accounts")
+        .and_then(|value| value.as_array())
+    else {
+        return (AccountUsage::default(), false);
+    };
+
+    let mut usage_by_pair: HashMap<(String, String), (u64, u64)> = HashMap::new();
+    if let Some(pairs_val) = usage_pairs_json {
+        let pair_items = pairs_val
+            .get("pairs")
+            .and_then(|value| value.as_array())
+            .or_else(|| pairs_val.as_array());
+        if let Some(items) = pair_items {
+            for item in items {
+                let Some(acct) = item.get("account").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let acct = acct.trim();
+                if acct.is_empty() {
+                    continue;
+                }
+                let acct_key = acct.to_ascii_lowercase();
+                let req = item.get("requests").and_then(|v| v.as_u64()).unwrap_or(0);
+                let tok = item
+                    .get("total_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(model) = item.get("model").and_then(|v| v.as_str()) {
+                    let model = model.trim();
+                    if !model.is_empty() {
+                        let p = usage_by_pair
+                            .entry((acct_key, model.to_string()))
+                            .or_default();
+                        p.0 = p.0.saturating_add(req);
+                        p.1 = p.1.saturating_add(tok);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut cooldowns_by_account: HashMap<String, Vec<(String, String, i64, String)>> =
+        HashMap::new();
+    if let Some(cds) = cooldowns_json
+        .get("cooldowns")
+        .and_then(|value| value.as_array())
+    {
+        for cd in cds {
+            let until_unix = cd
+                .get("until")
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp())
+                .unwrap_or(0);
+            if until_unix <= now_unix {
+                continue;
+            }
+            let acct = cd
+                .get("account_id")
+                .or_else(|| cd.get("account_label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if acct.is_empty() {
+                continue;
+            }
+            let model_id = cd
+                .get("model_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let scope = cd
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reason = cd
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            cooldowns_by_account
+                .entry(acct)
+                .or_default()
+                .push((scope, model_id, until_unix, reason));
+        }
+    }
+
+    let next_reset = next_pacific_midnight_unix(now_unix);
+    let mut caps_changed = false;
+    let mut groups = Vec::new();
+    for acct in accounts {
+        let email = acct
+            .get("id")
+            .or_else(|| acct.get("email"))
+            .or_else(|| acct.get("label"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if email.is_empty() {
+            continue;
+        }
+        let tier = acct
+            .get("benefit_tier")
+            .or_else(|| acct.get("tier"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let enabled = acct
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let state = acct
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let callable: BTreeSet<String> = acct
+            .get("callable_models")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let key = email.to_ascii_lowercase();
+        let mut group_parts = Vec::new();
+        if tier.is_empty() {
+            group_parts.push(email.to_string());
+        } else {
+            group_parts.push(format!("{email} ({tier})"));
+        }
+        if !enabled {
+            group_parts.push("disabled".to_string());
+        } else if !state.is_empty() && state != "ready" && state != "busy" {
+            group_parts.push(state.to_string());
+        }
+
+        let acct_cds = cooldowns_by_account.remove(&key).unwrap_or_default();
+        let account_wide_until = acct_cds
+            .iter()
+            .filter(|(scope, model_id, _, _)| {
+                model_id.is_empty() || scope.is_empty() || scope.eq_ignore_ascii_case("account")
+            })
+            .map(|(_, _, until, _)| *until)
+            .max();
+
+        let mut model_cd: HashMap<String, (i64, String)> = HashMap::new();
+        for (scope, model_id, until_unix, reason) in acct_cds {
+            if model_id.is_empty() || scope.eq_ignore_ascii_case("account") {
+                continue;
+            }
+            model_cd
+                .entry(model_id)
+                .and_modify(|cur| {
+                    if until_unix > cur.0 {
+                        *cur = (until_unix, reason.clone());
+                    }
+                })
+                .or_insert((until_unix, reason));
+        }
+
+        let is_free = tier.eq_ignore_ascii_case("free");
+        let mut ordered_models: Vec<String> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for &core in AISTUDIO_CORE_MODELS {
+            let has_activity = usage_by_pair
+                .get(&(key.clone(), core.to_string()))
+                .is_some_and(|(r, t)| *r > 0 || *t > 0)
+                || model_cd.contains_key(core);
+            let allowed = if !callable.is_empty() {
+                callable.contains(core)
+            } else {
+                !(is_free && (core == "gemini-4-neon" || core == "gemini-4-carbon"))
+            };
+            if (allowed || has_activity) && seen.insert(core.to_string()) {
+                ordered_models.push(core.to_string());
+            }
+        }
+        let mut extras: Vec<String> = usage_by_pair
+            .iter()
+            .filter(|((a, _), (r, t))| a == &key && (*r > 0 || *t > 0))
+            .map(|((_, m), _)| m.clone())
+            .chain(model_cd.keys().cloned())
+            .filter(|m| !seen.contains(m))
+            .collect();
+        extras.sort();
+        extras.dedup();
+        ordered_models.extend(extras);
+
+        let mut buckets = Vec::new();
+        for model_id in ordered_models {
+            let (used_req, used_tok) = usage_by_pair
+                .get(&(key.clone(), model_id.clone()))
+                .copied()
+                .unwrap_or((0, 0));
+            let cd = model_cd.get(&model_id);
+            let daily_429 = cd.is_some_and(|(_, reason)| is_aistudio_daily_cooldown(reason));
+            if caps.calibrate(&key, &model_id, used_tok, daily_429, now_unix) {
+                caps_changed = true;
+            }
+            let cap = caps.lookup(&key, &model_id, tier);
+            let label = display_aistudio_model(&model_id);
+            let used_percent = if cd.is_some() || account_wide_until.is_some() {
+                Some(100.0)
+            } else if let Some(cap) = cap {
+                let tok_pct = cap
+                    .tokens
+                    .map(|c| used_tok as f64 / c.max(1) as f64 * 100.0)
+                    .unwrap_or(0.0);
+                let req_pct = cap
+                    .requests
+                    .map(|c| used_req as f64 / c.max(1) as f64 * 100.0)
+                    .unwrap_or(0.0);
+                Some(tok_pct.max(req_pct).clamp(0.0, 99.0).round())
+            } else {
+                None
+            };
+            let reset_at = cd
+                .map(|(u, _)| *u)
+                .into_iter()
+                .chain(account_wide_until)
+                .max()
+                .unwrap_or(next_reset);
+            buckets.push(QuotaBucket {
+                bucket_id: Some(format!("{email}:{model_id}")),
+                display_name: Some(label),
+                window: None,
+                used_percent,
+                reset_at_unix: Some(reset_at),
+            });
+        }
+
+        if buckets.is_empty() {
+            buckets.push(QuotaBucket {
+                bucket_id: Some(format!("{email}:daily")),
+                display_name: Some("Daily reset".to_string()),
+                window: None,
+                used_percent: account_wide_until.map(|_| 100.0),
+                reset_at_unix: Some(account_wide_until.unwrap_or(next_reset)),
+            });
+        }
+
+        groups.push(QuotaGroup {
+            display_name: Some(group_parts.join(" · ")),
+            models: None,
+            buckets,
+        });
+    }
+
+    if groups.is_empty() {
+        return (AccountUsage::default(), false);
+    }
+
+    (
+        AccountUsage {
+            groups,
+            observed_at_unix: Some(now_unix),
+            refreshed_at_unix: Some(now_unix),
+            refresh_status: Some("ok".to_string()),
+            ..AccountUsage::default()
+        },
+        caps_changed,
+    )
+}
+
 fn coding_plan_reset_unix(value: &serde_json::Value) -> Option<i64> {
     let raw = value
         .as_i64()
@@ -2437,6 +3014,10 @@ impl UsageStateStore {
 
     pub fn load(path: std::path::PathBuf) -> Self {
         Self { path }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// Restores the persisted snapshots, or an empty map when the file is
@@ -4187,6 +4768,10 @@ mod tests {
         // Crucial: BOTH named limits must survive in `groups` with their distinct identities!
         // Duration dedup must NOT have collapsed or discarded either model group.
         assert_eq!(usage.groups.len(), 2);
+        assert_eq!(
+            usage.groups[1].display_name.as_deref(),
+            Some("freedomzero91@gmail.com (Free)")
+        );
         let names: Vec<&str> = usage
             .groups
             .iter()
@@ -4788,6 +5373,138 @@ mod coding_plan_quota_tests {
             crate::quota::claude_claim_outcome(reqwest::StatusCode::UNAUTHORIZED, ""),
             ResetAttemptPolicy::Unauthorized
         );
+    }
+
+    #[test]
+    fn pacific_quota_day_handles_winter_and_summer_dst_boundaries() {
+        let winter_now = chrono::DateTime::parse_from_rfc3339("2026-12-18T14:40:00Z")
+            .unwrap()
+            .timestamp();
+        let (w_start, w_next) = pacific_quota_day_bounds(winter_now);
+        assert_eq!(
+            chrono::DateTime::from_timestamp(w_start, 0)
+                .unwrap()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+            "2026-12-18T08:00:00Z"
+        );
+        assert_eq!(
+            chrono::DateTime::from_timestamp(w_next, 0)
+                .unwrap()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+            "2026-12-19T08:00:00Z"
+        );
+
+        let summer_now = chrono::DateTime::parse_from_rfc3339("2026-07-15T14:00:00Z")
+            .unwrap()
+            .timestamp();
+        let (s_start, s_next) = pacific_quota_day_bounds(summer_now);
+        assert_eq!(
+            chrono::DateTime::from_timestamp(s_start, 0)
+                .unwrap()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+            "2026-07-15T07:00:00Z"
+        );
+        assert_eq!(
+            chrono::DateTime::from_timestamp(s_next, 0)
+                .unwrap()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+            "2026-07-16T07:00:00Z"
+        );
+    }
+
+    #[test]
+    fn parse_aistudio2api_quota_emits_per_account_resets_and_active_cooldowns() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T14:40:00Z")
+            .unwrap()
+            .timestamp();
+        let accounts = serde_json::json!({
+            "accounts": [
+                {"id": "linkeningdev@gmail.com", "state": "ready", "enabled": true, "benefit_tier": "Ultra"},
+                {"id": "freedomzero91@gmail.com", "state": "ready", "enabled": true, "benefit_tier": "Free"}
+            ]
+        });
+        let cooldowns = serde_json::json!({
+            "cooldowns": [
+                {
+                    "account_id": "freedomzero91@gmail.com",
+                    "model_id": "gemini-4-hydrogen",
+                    "scope": "gemini-4-hydrogen",
+                    "until": "2026-12-19T08:00:00Z",
+                    "reason": "每日限额: Quota exceeded"
+                }
+            ]
+        });
+        let pairs = serde_json::json!({
+            "pairs": [
+                {"account": "linkeningdev@gmail.com", "model": "gemini-4-neon", "requests": 50, "total_tokens": 7500000},
+                {"account": "freedomzero91@gmail.com", "model": "gemini-4-hydrogen", "requests": 16, "total_tokens": 3332170}
+            ]
+        });
+        let mut caps = AiStudioQuotaCaps::seeded_default();
+        let (usage, changed) =
+            parse_aistudio2api_quota_with_caps(&accounts, &cooldowns, Some(&pairs), &mut caps, now);
+        assert!(
+            changed,
+            "daily 429 should calibrate freedomzero91 hydrogen cap"
+        );
+        assert_eq!(
+            caps.caps["freedomzero91@gmail.com:gemini-4-hydrogen"].tokens,
+            Some(3_332_170)
+        );
+        assert_eq!(usage.groups.len(), 2);
+        assert_eq!(usage.groups[0].buckets.len(), 4);
+        assert_eq!(
+            usage.groups[0].buckets[0].display_name.as_deref(),
+            Some("Gemini Neon")
+        );
+        assert_eq!(usage.groups[0].buckets[0].used_percent, Some(50.0));
+        assert_eq!(
+            usage.groups[0].buckets[0].reset_at_unix,
+            Some(next_pacific_midnight_unix(now))
+        );
+        assert_eq!(usage.groups[1].buckets.len(), 2);
+        assert_eq!(
+            usage.groups[1].buckets[1].display_name.as_deref(),
+            Some("Gemini Hydrogen")
+        );
+        assert_eq!(usage.groups[1].buckets[1].used_percent, Some(100.0));
+    }
+
+    #[test]
+    fn aistudio_caps_raise_lower_bound_and_cap_percent_at_99_without_429() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z")
+            .unwrap()
+            .timestamp();
+        let accounts = serde_json::json!({
+            "accounts": [
+                {"id": "linkeningdev@gmail.com", "state": "ready", "enabled": true, "benefit_tier": "Ultra"}
+            ]
+        });
+        let cooldowns = serde_json::json!({"cooldowns": []});
+        let pairs = serde_json::json!({
+            "pairs": [
+                {"account": "linkeningdev@gmail.com", "model": "gemini-helium", "requests": 80, "total_tokens": 40_000_000},
+                {"account": "linkeningdev@gmail.com", "model": "gemini-4-neon", "requests": 99, "total_tokens": 14_999_000}
+            ]
+        });
+        let mut caps = AiStudioQuotaCaps::seeded_default();
+        let (usage, changed) =
+            parse_aistudio2api_quota_with_caps(&accounts, &cooldowns, Some(&pairs), &mut caps, now);
+        assert!(changed);
+        assert_eq!(
+            caps.caps["linkeningdev@gmail.com:gemini-helium"].tokens,
+            Some(40_000_000)
+        );
+        assert_eq!(
+            caps.caps["linkeningdev@gmail.com:gemini-helium"].source,
+            "lower-bound"
+        );
+        assert_eq!(usage.groups[0].buckets[0].used_percent, Some(99.0));
+        assert_eq!(usage.groups[0].buckets[1].used_percent, Some(99.0));
     }
 
     #[test]

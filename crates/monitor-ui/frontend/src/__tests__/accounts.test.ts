@@ -1024,3 +1024,14 @@ describe("Claude subscription display order", () => {
     expect(ordered.map(({ id }) => id)).toEqual(["weekly", "no-weekly", "expired-weekly"]);
   });
 });
+
+describe("ai-studio grouped quota capability", () => {
+  it("treats ai-studio as supported once per-account groups are present", () => {
+    expect(getQuotaCapability("ai-studio", undefined)).toBe("unsupported");
+    expect(
+      getQuotaCapability("ai-studio", {
+        groups: [{ display_name: "nicepopo8602@gmail.com (Ultra)", buckets: [] }],
+      }),
+    ).toBe("supported");
+  });
+});

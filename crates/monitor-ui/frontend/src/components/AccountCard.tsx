@@ -797,7 +797,17 @@ export const AccountCard = memo(function AccountCard({
               const startsGroup = row.group !== null && row.group !== list[index - 1]?.group;
               return (
                 <Fragment key={`${row.group ?? ""}-${row.name}-${index}`}>
-                  {startsGroup ? <div className="quota-group">{row.group}</div> : null}
+                  {startsGroup ? (
+                    <div
+                      className={
+                        account.provider === "ai-studio"
+                          ? "quota-group quota-group-account"
+                          : "quota-group"
+                      }
+                    >
+                      {row.group}
+                    </div>
+                  ) : null}
                   <div className="quota-row">
                     <span className="quota-name">{row.name}</span>
                     <span
