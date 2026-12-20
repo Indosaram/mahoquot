@@ -27,6 +27,19 @@ pub fn derive_profile(
     existing: &OmoProfile,
     servable: &dyn Fn(&str) -> bool,
 ) -> Option<OmoProfile> {
+    derive_profile_with_generic(registry, existing, servable, &|_| false)
+}
+
+/// Like [`derive_profile`], but also preserves curated entries served by an
+/// active generic provider (such as `ai-studio/*`) that has no catalog binding
+/// in `registry`, unless the entry is tombstoned, globally excluded, or no
+/// account can currently serve it.
+pub fn derive_profile_with_generic(
+    registry: &Registry,
+    existing: &OmoProfile,
+    servable: &dyn Fn(&str) -> bool,
+    generic_servable: &dyn Fn(&str) -> bool,
+) -> Option<OmoProfile> {
     if registry.models().is_empty() {
         return None;
     }
@@ -111,10 +124,17 @@ pub fn derive_profile(
         if derived.contains(id) || tombstones.contains(id) || !servable(id) {
             return None;
         }
-        let resolved = registry.resolve(id).ok()?;
+        let resolved = match registry.resolve(id) {
+            Ok(resolved) => Some(resolved),
+            Err(mahoquot_registry::RegistryError::ModelExcluded { .. }) => return None,
+            Err(_) if generic_servable(id) => None,
+            Err(_) => return None,
+        };
         let mut model = model.clone();
-        if accepts_images(&resolved.effective_capabilities) {
-            add_image_input(&mut model);
+        if let Some(resolved) = resolved {
+            if accepts_images(&resolved.effective_capabilities) {
+                add_image_input(&mut model);
+            }
         }
         Some(model)
     }));
@@ -419,6 +439,35 @@ mod tests {
             provider_id: None,
         });
         assert!(derive_profile(&registry, &existing, &all_servable).is_none());
+    }
+
+    #[test]
+    fn curated_generic_model_survives_when_served_by_generic_provider() {
+        let existing = OmoProfile {
+            models: vec![
+                entry("ai-studio/gemini-helium"),
+                entry("ai-studio/excluded"),
+                entry("ai-studio/unservable"),
+                entry("orphan-unbound"),
+            ],
+            ..Default::default()
+        };
+        let mut registry = registry(vec![model("ready", true, true)]);
+        registry.exclusions.insert(ModelExclusionRule {
+            model_id: ModelId::new("ai-studio/excluded").unwrap(),
+            provider_id: None,
+        });
+        let servable = |id: &str| id != "ai-studio/unservable";
+        let generic_servable = |id: &str| id.starts_with("ai-studio/");
+        let result =
+            derive_profile_with_generic(&registry, &existing, &servable, &generic_servable)
+                .unwrap();
+        let ids: Vec<_> = result
+            .models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["ai-studio/gemini-helium", "ready"]);
     }
 
     #[test]

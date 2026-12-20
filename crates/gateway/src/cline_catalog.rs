@@ -225,16 +225,34 @@ pub async fn derive_into_settings(state: &AppState) {
                 .unwrap_or_default(),
         )
         .collect();
+    let pool = state.pool.load();
     let servable: BTreeSet<String> = candidates
         .into_iter()
         .filter(|id| !crate::relay::eligible_account_ids_for_model(state, id, now_ms).is_empty())
+        .collect();
+    let generic_servable: BTreeSet<String> = servable
+        .iter()
+        .filter(|id| {
+            pool.members.iter().any(|m| {
+                m.kind() == crate::account::ProviderKind::Generic
+                    && !m.is_manually_disabled()
+                    && m.generic_supports_model(id, id)
+            })
+        })
+        .cloned()
         .collect();
     let settings = Arc::clone(&state.settings);
     let outcome = tokio::task::spawn_blocking(move || {
         settings.try_mutate(|settings| {
             let existing = settings.omo_profile.clone().unwrap_or_default();
             let servable = |model: &str| servable.contains(model);
-            match crate::omo_profile_derive::derive_profile(&snapshot, &existing, &servable) {
+            let generic_servable = |model: &str| generic_servable.contains(model);
+            match crate::omo_profile_derive::derive_profile_with_generic(
+                &snapshot,
+                &existing,
+                &servable,
+                &generic_servable,
+            ) {
                 Some(next) => {
                     settings.omo_profile = Some(next);
                     Ok(())
