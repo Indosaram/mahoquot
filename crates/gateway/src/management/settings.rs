@@ -787,6 +787,15 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub omo_profile: Option<OmoProfile>,
+    /// Upper bound on every `contextWindow` the derived omo profile
+    /// advertises. Clients size compaction from this value, so a smaller cap
+    /// keeps prompts short even when the catalog allows a larger window.
+    #[serde(
+        rename = "omo-profile-max-context",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub omo_profile_max_context: Option<u64>,
     #[serde(default)]
     pub warmup: WarmupSettings,
     #[serde(
@@ -893,6 +902,7 @@ impl Default for Settings {
             oauth_request_scoped_errors: serde_json::Value::Null,
             model_catalog: None,
             omo_profile: None,
+            omo_profile_max_context: None,
             warmup: WarmupSettings::default(),
             credit_codex_account_ids: Vec::new(),
             claude_route_mode: ClaudeRouteMode::default(),

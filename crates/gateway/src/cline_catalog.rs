@@ -245,6 +245,7 @@ pub async fn derive_into_settings(state: &AppState) {
     let outcome = tokio::task::spawn_blocking(move || {
         settings.try_mutate(|settings| {
             let existing = settings.omo_profile.clone().unwrap_or_default();
+            let max_context = settings.omo_profile_max_context;
             let servable = |model: &str| servable.contains(model);
             let generic_servable = |model: &str| generic_servable.contains(model);
             match crate::omo_profile_derive::derive_profile_with_generic(
@@ -252,6 +253,7 @@ pub async fn derive_into_settings(state: &AppState) {
                 &existing,
                 &servable,
                 &generic_servable,
+                max_context,
             ) {
                 Some(next) => {
                     settings.omo_profile = Some(next);

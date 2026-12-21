@@ -27,19 +27,23 @@ pub fn derive_profile(
     existing: &OmoProfile,
     servable: &dyn Fn(&str) -> bool,
 ) -> Option<OmoProfile> {
-    derive_profile_with_generic(registry, existing, servable, &|_| false)
+    derive_profile_with_generic(registry, existing, servable, &|_| false, None)
 }
 
 /// Like [`derive_profile`], but also preserves curated entries served by an
 /// active generic provider (such as `ai-studio/*`) that has no catalog binding
 /// in `registry`, unless the entry is tombstoned, globally excluded, or no
 /// account can currently serve it.
+///
+/// `max_context` caps every emitted `contextWindow`, derived or preserved.
 pub fn derive_profile_with_generic(
     registry: &Registry,
     existing: &OmoProfile,
     servable: &dyn Fn(&str) -> bool,
     generic_servable: &dyn Fn(&str) -> bool,
+    max_context: Option<u64>,
 ) -> Option<OmoProfile> {
+    let cap = |context: u64| max_context.map_or(context, |max| context.min(max));
     if registry.models().is_empty() {
         return None;
     }
@@ -76,7 +80,10 @@ pub fn derive_profile_with_generic(
         });
         // Presence, not parseability, is the inclusion contract. Keep unknown
         // numeric metadata null rather than silently excluding the model.
-        let context = descriptor.metadata["context_limit"].parse::<u64>().ok();
+        let context = descriptor.metadata["context_limit"]
+            .parse::<u64>()
+            .ok()
+            .map(cap);
         let output = descriptor
             .metadata
             .get("max_output_tokens")
@@ -131,6 +138,9 @@ pub fn derive_profile_with_generic(
             Err(_) => return None,
         };
         let mut model = model.clone();
+        if let Some(context) = model.get("contextWindow").and_then(Value::as_u64) {
+            model.insert("contextWindow".into(), json!(cap(context)));
+        }
         if let Some(resolved) = resolved {
             if accepts_images(&resolved.effective_capabilities) {
                 add_image_input(&mut model);
@@ -460,7 +470,7 @@ mod tests {
         let servable = |id: &str| id != "ai-studio/unservable";
         let generic_servable = |id: &str| id.starts_with("ai-studio/");
         let result =
-            derive_profile_with_generic(&registry, &existing, &servable, &generic_servable)
+            derive_profile_with_generic(&registry, &existing, &servable, &generic_servable, None)
                 .unwrap();
         let ids: Vec<_> = result
             .models
@@ -468,6 +478,49 @@ mod tests {
             .map(|m| m["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["ai-studio/gemini-helium", "ready"]);
+    }
+
+    #[test]
+    fn max_context_caps_derived_and_preserved_windows() {
+        let mut large = entry("ai-studio/large");
+        large.insert("contextWindow".into(), json!(1_048_576));
+        let mut small = entry("ai-studio/small");
+        small.insert("contextWindow".into(), json!(128_000));
+        let existing = OmoProfile {
+            models: vec![large, small],
+            ..Default::default()
+        };
+        let registry = registry(vec![model("ready", true, true)]);
+        let generic_servable = |id: &str| id.starts_with("ai-studio/");
+        let result = derive_profile_with_generic(
+            &registry,
+            &existing,
+            &all_servable,
+            &generic_servable,
+            Some(150_000),
+        )
+        .unwrap();
+        let windows: Vec<_> = result
+            .models
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap(), m["contextWindow"].as_u64()))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("ai-studio/large", Some(150_000)),
+                ("ai-studio/small", Some(128_000)),
+                ("ready", Some(150_000)),
+            ]
+        );
+        assert!(derive_profile_with_generic(
+            &registry,
+            &result,
+            &all_servable,
+            &generic_servable,
+            Some(150_000),
+        )
+        .is_none());
     }
 
     #[test]
