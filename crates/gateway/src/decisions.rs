@@ -78,6 +78,8 @@ fn decisions_url_for_base(base: &str) -> String {
         base.to_string()
     } else if base.ends_with("/v1beta") {
         format!("{base}/decisions")
+    } else if let Some(origin) = base.strip_suffix("/v1") {
+        format!("{origin}/v1beta/decisions")
     } else {
         format!("{base}/v1beta/decisions")
     }
@@ -152,10 +154,10 @@ pub async fn handle(
         .iter()
         .filter(|member| {
             member.kind() == ProviderKind::Generic
-                && matches!(
+                && (matches!(
                     member.generic_adapter().as_deref(),
                     Some("google") | Some("google-ai-ultra")
-                )
+                ) || member.provider_name().eq_ignore_ascii_case("ai-studio"))
                 && !member.is_manually_disabled()
                 && member.health().is_available(now_ms)
                 && state.scheduler.permits(member.id())
@@ -177,10 +179,13 @@ pub async fn handle(
         .cloned()
         .collect();
 
-    // Prefer `google` API-key accounts (standard AI Studio REST endpoint) over `google-ai-ultra`
+    // Prefer `ai-studio` and `google` API-key accounts over `google-ai-ultra`
     let google_api_accounts: Vec<_> = eligible
         .iter()
-        .filter(|m| m.generic_adapter().as_deref() == Some("google"))
+        .filter(|m| {
+            m.provider_name().eq_ignore_ascii_case("ai-studio")
+                || m.generic_adapter().as_deref() == Some("google")
+        })
         .cloned()
         .collect();
     let accounts = if !google_api_accounts.is_empty() {
@@ -259,6 +264,10 @@ mod tests {
         assert_eq!(
             decisions_url_for_base("https://generativelanguage.googleapis.com/v1beta/"),
             "https://generativelanguage.googleapis.com/v1beta/decisions"
+        );
+        assert_eq!(
+            decisions_url_for_base("http://127.0.0.1:2048/v1"),
+            "http://127.0.0.1:2048/v1beta/decisions"
         );
         assert_eq!(
             decisions_url_for_base("http://127.0.0.1:18850/v1beta/decisions"),
