@@ -94,7 +94,7 @@ async fn spent_streaming_accounts_are_skipped_until_a_serving_account_is_found()
                 .header("authorization", "Bearer fixture")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"model":"claude-opus-5-5", "stream":true,
+                    json!({"model":"claude-opus-5-6", "stream":true,
                 "messages":[{"role":"user", "content":"hello"}]})
                     .to_string(),
                 ))
@@ -269,7 +269,7 @@ async fn permission_denial_preserves_account_state(stream_error: bool, serving_p
                 .header("content-type", "application/json")
                 .header("x-session-id", "session-denial-check")
                 .body(Body::from(
-                    json!({"model":"claude-opus-5-5", "stream":true,
+                    json!({"model":"claude-opus-5-6", "stream":true,
                     "messages":[{"role":"user", "content":"hello"}]})
                     .to_string(),
                 ))
@@ -325,7 +325,7 @@ async fn permission_denial_preserves_account_state(stream_error: bool, serving_p
                 .header("content-type", "application/json")
                 .header("x-session-id", "session-denial-check")
                 .body(Body::from(
-                    json!({"model":"claude-opus-5-5", "stream":true,
+                    json!({"model":"claude-opus-5-6", "stream":true,
                     "messages":[{"role":"user", "content":"turn 2"}]})
                     .to_string(),
                 ))

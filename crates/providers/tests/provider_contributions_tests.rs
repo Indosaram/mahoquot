@@ -171,6 +171,8 @@ fn test_claude_typed_contribution_and_capabilities() {
         "claude-sonnet-5",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-haiku-5-5",
     ] {
         assert!(

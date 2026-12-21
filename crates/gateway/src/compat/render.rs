@@ -740,12 +740,12 @@ mod openai_stream_tests {
 
     #[test]
     fn reasoning_signature_survives_the_chat_round_trip() {
-        let mut r = ChunkRenderer::new("claude-opus-5-5".into(), 0, false);
+        let mut r = ChunkRenderer::new("claude-opus-5-6".into(), 0, false);
         let frames = r.render(CodexEvent::ReasoningSignature("SIG".into()));
         let text = String::from_utf8(frames.concat()).unwrap();
         assert!(text.contains(r#""reasoning_details":[{"#), "{text}");
         assert!(text.contains(r#""signature":"SIG""#), "{text}");
-        let mut agg = Aggregator::new("claude-opus-5-5".into(), 1);
+        let mut agg = Aggregator::new("claude-opus-5-6".into(), 1);
         agg.push(CodexEvent::ReasoningSignature("SIG".into()));
         let message = &agg.into_completion()["choices"][0]["message"];
         assert_eq!(message["reasoning_details"][0]["signature"], "SIG");

@@ -4694,7 +4694,7 @@ mod identity_tests {
         let mut doc = serde_json::json!({
             "type":"generic", "provider":"claude-api", "adapter":"anthropic",
             "base_url":"https://api.anthropic.com", "api_key":"fixture", "label":"key1",
-            "models":["claude-opus-5-5-api"], "disabled":true, "priority":7, "order":2,
+            "models":["claude-opus-5-6-api"], "disabled":true, "priority":7, "order":2,
             "billing":{"admin_key":"fixture-admin", "baseline_usd":268.8,
                        "baseline_at":"2026-12-12T22:41:07Z"}
         });

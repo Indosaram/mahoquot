@@ -239,7 +239,7 @@ const seriesAccounts = hourBuckets.flatMap(({ bucketStart, requests }) =>
 
 const modelMix = [
   { model: "gemini-3.8-pro", provider: "antigravity", weight: 0.38 },
-  { model: "claude-opus-5-5", provider: "claude", weight: 0.27 },
+  { model: "claude-opus-5-6", provider: "claude", weight: 0.27 },
   { model: "gpt-6-astra", provider: "codex", weight: 0.21 },
   { model: "glm-5.3", provider: "zai", weight: 0.14 },
 ];

@@ -37,7 +37,7 @@ async fn npm_stable_tag_moves_the_claimed_version_forward_only() {
     assert_eq!(wire::cli_version(), "2.9.1");
 
     let wire = wire::build(
-        serde_json::json!({"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}),
+        serde_json::json!({"model":"claude-opus-5-6","messages":[{"role":"user","content":"hi"}]}),
         &wire::Identity::new("a", "u", None, "d"),
         None,
         false,

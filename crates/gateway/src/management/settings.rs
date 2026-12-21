@@ -1496,14 +1496,14 @@ mod tests {
         let raw = r#"
 model-catalog:
   custom-models:
-  - id: claude-opus-5-5-api
+  - id: claude-opus-5-6-api
     owned_by: claude-api
     bindings:
       claude-api:
         provider_id: claude-api
         policy: closed
         source: local_override
-        upstream_model_id: claude-opus-5-5
+        upstream_model_id: claude-opus-5-6
         priority: 100
     metadata:
       context_limit: '400000'
@@ -1530,7 +1530,7 @@ model-catalog:
         assert_eq!(binding.provider_id, claude);
         assert_eq!(
             binding.upstream_model_id.as_deref(),
-            Some("claude-opus-5-5")
+            Some("claude-opus-5-6")
         );
         assert_eq!(binding.priority, 100);
         assert_eq!(

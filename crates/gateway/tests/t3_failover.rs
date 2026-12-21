@@ -1222,14 +1222,14 @@ async fn test_t3_sustained_5xx_releases_affinity_without_benching() {
 /// The model an operator's `claude-api` route serves. It is deliberately absent
 /// from the catalog: the models a generic credential declares are what bind it,
 /// which is how an Anthropic-key lane is configured in practice.
-const ANTHROPIC_API_MODEL: &str = "claude-opus-5-5-api";
+const ANTHROPIC_API_MODEL: &str = "claude-opus-5-6-api";
 const ANTHROPIC_MESSAGES_PATH: &str = "/v1/messages";
 
 /// Verbatim shape of Anthropic's drained-key rejection: 400, `error.type`
 /// `invalid_request_error`, and a message naming the empty credit balance.
 const ANTHROPIC_CREDIT_BODY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."},"request_id":"req_fixture"}"#;
 
-const ANTHROPIC_OK_BODY: &str = r#"{"id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":"claude fixture"}],"model":"claude-opus-5-5-api","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+const ANTHROPIC_OK_BODY: &str = r#"{"id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":"claude fixture"}],"model":"claude-opus-5-6-api","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()

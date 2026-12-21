@@ -11188,8 +11188,8 @@ mod routing_tests {
 
     #[test]
     fn console_and_subscription_routes_are_disjoint_and_preserve_scoped_order() {
-        let model = "claude-opus-5-5-api";
-        let plain = "claude-opus-5-5";
+        let model = "claude-opus-5-6-api";
+        let plain = "claude-opus-5-6";
         let (state, dir) = state_with_credentials(
             "console-routing",
             &[
@@ -11232,7 +11232,7 @@ mod routing_tests {
 
     #[test]
     fn console_keys_use_the_anthropic_adapter_without_subscription_identity() {
-        let model = "claude-opus-5-5-api";
+        let model = "claude-opus-5-6-api";
         let (state, dir) = state_with_credentials(
             "console-wire",
             &[("claude-key.json", anthropic_api_credential("key1", model))],
@@ -11277,7 +11277,7 @@ mod routing_tests {
         assert_eq!(target.url, "https://api.anthropic.com/v1/messages");
         assert!(target.headers.is_none());
         let sent: serde_json::Value = serde_json::from_slice(&target.body).unwrap();
-        assert_eq!(sent["model"], "claude-opus-5-5");
+        assert_eq!(sent["model"], "claude-opus-5-6");
         assert!(sent.get("system").is_none());
         assert_eq!(
             sent["thinking"]["block_binding"]["prefix_mismatch_behavior"],
@@ -11290,7 +11290,7 @@ mod routing_tests {
 
     #[tokio::test]
     async fn an_out_of_credit_anthropic_key_is_benched_and_reports_a_credit_block() {
-        let model = "claude-opus-5-5-api";
+        let model = "claude-opus-5-6-api";
         let (state, auth_dir) = state_with_credentials(
             "anthropic-credit",
             &[(
@@ -11897,14 +11897,14 @@ mod routing_tests {
         );
         assert_eq!(eligible, vec![official_idx]);
 
-        // 8. Bare claude-opus-5-5 routes cleanly to official
-        let route = resolve_route(&pool, Some("claude-opus-5-5"), None)
+        // 8. Bare claude-opus-5-6 routes cleanly to official
+        let route = resolve_route(&pool, Some("claude-opus-5-6"), None)
             .unwrap()
             .unwrap();
         let eligible = eligible_indices(
             &pool,
             Some(&route),
-            Some("claude-opus-5-5"),
+            Some("claude-opus-5-6"),
             0,
             None,
             None,

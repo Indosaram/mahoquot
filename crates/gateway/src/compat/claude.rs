@@ -583,11 +583,13 @@ pub fn anthropic_to_openai(body: &Value) -> Result<Value, String> {
 /// must take the top-level effort (which does invalidate the message cache).
 pub fn supports_mid_conversation_effort(model: &str) -> bool {
     let model = model.rsplit('/').next().unwrap_or(model);
-    const SUPPORTED: [&str; 6] = [
+    const SUPPORTED: [&str; 8] = [
         "claude-fable-5-1",
         "claude-mythos-5-1",
+        "claude-opus-5-6",
         "claude-opus-5-5",
         "claude-opus-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
     ];
@@ -664,7 +666,7 @@ pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// Lets the upstream drop a replayed thinking block whose signed prefix no
 /// longer matches instead of failing the request.
 ///
-/// Claude 5.5-generation models bind each thinking signature to the `system`,
+/// Claude 5.5/5.6-generation models bind each thinking signature to the `system`,
 /// `tools` and earlier messages it was produced under, and API accounts created
 /// after 2026-08-31 enforce that by default. Agent clients rebuild their system
 /// prompt between turns (memory, skills, tool lists), so without this every
@@ -2667,7 +2669,7 @@ mod contract_tests {
     #[test]
     fn mid_conversation_effort_emits_a_system_message_for_supported_models() {
         let body = json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "messages": [
                 {"role": "user", "content": "question"},
                 {"role": "assistant", "content": "answer"},
@@ -2715,16 +2717,18 @@ mod contract_tests {
         for model in [
             "claude-fable-5-1",
             "claude-mythos-5-1",
+            "claude-opus-5-6",
             "claude-opus-5-5",
             "claude-opus-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
-            "anthropic/claude-opus-5-5",
+            "anthropic/claude-opus-5-6",
         ] {
             assert!(supports_mid_conversation_effort(model), "{model}");
         }
         for model in [
-            "claude-opus-5-50",
+            "claude-opus-5-60",
             "claude-sonnet-4-5-2",
             "claude-haiku-4-5-2",
             "gpt-6-astra",
@@ -3887,7 +3891,7 @@ mod openai_to_anthropic_tests {
     #[test]
     fn translated_requests_mark_only_the_conversation_tail_for_caching() {
         let mut body = openai_to_anthropic(&json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "messages": [
                 {"role": "system", "content": "rules"},
                 {"role": "user", "content": "hi"},

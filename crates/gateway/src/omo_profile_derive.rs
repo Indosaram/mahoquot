@@ -652,9 +652,9 @@ mod tests {
         // Without context_limit metadata the model is not derived, so the
         // curated text-only entry is the one that reaches the client; it must
         // still advertise image input while every other field stays as written.
-        let mut descriptor = model("claude-sonnet-5-5", false, true);
+        let mut descriptor = model("claude-sonnet-5-6", false, true);
         descriptor.capabilities.insert(ModelCapability::Vision);
-        let mut curated = entry("claude-sonnet-5-5");
+        let mut curated = entry("claude-sonnet-5-6");
         curated.insert("input".into(), json!(["text"]));
         let existing = OmoProfile {
             models: vec![curated.clone(), entry("text-only")],

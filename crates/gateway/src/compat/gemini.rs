@@ -2382,7 +2382,7 @@ mod tests {
         );
 
         let antigravity = json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "messages": [{ "role": "user", "content": "hi" }],
             "tools": body["tools"].clone()
         });
@@ -2433,7 +2433,7 @@ mod tests {
         assert_eq!(props["tags"]["items"]["type"], json!("string"));
 
         let antigravity = json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "messages": [{ "role": "user", "content": "hi" }],
             "tools": body["tools"].clone()
         });

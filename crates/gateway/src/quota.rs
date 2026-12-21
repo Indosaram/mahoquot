@@ -2232,7 +2232,7 @@ mod tests {
             "adapter": "anthropic",
             "base_url": "https://api.anthropic.com",
             "api_key": "fixture-key",
-            "models": ["claude-opus-5-5-api"],
+            "models": ["claude-opus-5-6-api"],
             "usage_override": mock,
             "billing": {
                 "admin_key": "fixture-admin",

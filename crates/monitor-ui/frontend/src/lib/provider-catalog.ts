@@ -143,6 +143,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.anthropic.com",
     defaultModel: "claude-sonnet-5",
     models: [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-fable-5",
       "claude-sonnet-5",
       "claude-opus-5",
@@ -161,6 +163,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.anthropic.com",
     defaultModel: "claude-sonnet-5",
     models: [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-fable-5",
       "claude-sonnet-5",
       "claude-opus-5",

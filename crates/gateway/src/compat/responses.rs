@@ -1506,7 +1506,7 @@ mod effort_cache_tests {
     #[test]
     fn configuration_update_becomes_an_effort_marker() {
         let req = json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "input": [
                 {"role": "user", "content": "a"},
                 {"role": "assistant", "content": "b"},

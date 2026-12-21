@@ -649,6 +649,41 @@
         "max_output_tokens": "128000"
       }
     },
+    "claude-opus-5-6": {
+      "id": "claude-opus-5-6",
+      "owned_by": "anthropic",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "claude": {
+          "provider_id": "claude",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "400000",
+        "thinking.claude": "{\"zero_allowed\":true,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
+        "max_output_tokens": "128000"
+      }
+    },
     "claude-sonnet-4-5": {
       "id": "claude-sonnet-4-5",
       "owned_by": "anthropic",
@@ -973,6 +1008,41 @@
       "metadata": {
         "context_limit": "1000000",
         "thinking.antigravity": "{\"min\":1024,\"max\":64000,\"zero_allowed\":true,\"dynamic_allowed\":true}",
+        "max_output_tokens": "128000"
+      }
+    },
+    "claude-sonnet-5-6": {
+      "id": "claude-sonnet-5-6",
+      "owned_by": "anthropic",
+      "capabilities": [
+        "chat",
+        "tools",
+        "vision"
+      ],
+      "bindings": {
+        "claude": {
+          "provider_id": "claude",
+          "policy": "closed",
+          "source": "embedded_fallback",
+          "capabilities": [
+            "chat",
+            "tools",
+            "vision"
+          ],
+          "authority": {
+            "models": true,
+            "capabilities": true,
+            "aliases": true,
+            "prefixes": true,
+            "upstream_id": true
+          },
+          "priority": 100
+        }
+      },
+      "aliases": [],
+      "metadata": {
+        "context_limit": "1000000",
+        "thinking.claude": "{\"zero_allowed\":true,\"dynamic_allowed\":true,\"levels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}",
         "max_output_tokens": "128000"
       }
     },

@@ -780,13 +780,16 @@ fn compute_betas(
     // mid-conversation-system-2026-04-07 is generally available: Claude Code
     // keeps it in its registry with no header and never sends it.
     let per_turn = has("per-turn-control-2026-07-01")
+        || model == "claude-opus-5-6"
         || model == "claude-opus-5-5"
         || model.starts_with("claude-fable-5-1");
     if per_turn {
         betas.push("per-turn-control-2026-07-01");
     }
     let pre_tool_change_sonnet = model == "claude-sonnet-5"
-        || (model.starts_with("claude-sonnet-5-") && !model.starts_with("claude-sonnet-5-5"));
+        || (model.starts_with("claude-sonnet-5-")
+            && !model.starts_with("claude-sonnet-5-5")
+            && !model.starts_with("claude-sonnet-5-6"));
     if !legacy && !pre_tool_change_sonnet {
         betas.push("mid-conversation-tool-changes-2026-07-01");
     }
@@ -1459,7 +1462,7 @@ mod tests {
     #[test]
     fn build_preserves_tools_system_and_isolates_sessions() {
         let body = json!({
-            "model": "claude-opus-5-5", "max_tokens": 1000, "stream": true,
+            "model": "claude-opus-5-6", "max_tokens": 1000, "stream": true,
             "system": "be terse", "temperature": 0.2,
             "thinking": {"type": "adaptive"},
             "tools": [{"name": "Read", "input_schema": {"type": "object"}}],
@@ -1480,7 +1483,7 @@ mod tests {
         .unwrap();
         let text = String::from_utf8(wire.body.clone()).unwrap();
         assert!(
-            text.starts_with(r#"{"model":"claude-opus-5-5","messages":"#),
+            text.starts_with(r#"{"model":"claude-opus-5-6","messages":"#),
             "{text}"
         );
         let v: Value = serde_json::from_slice(&wire.body).unwrap();
@@ -1550,7 +1553,7 @@ mod tests {
     #[test]
     fn build_with_headers_preserves_native_cli_profile() {
         let body = json!({
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "max_tokens": 1000,
             "system": [{"type":"text","text":"x-anthropic-billing-header: cc_entrypoint=cli; cch=00000; cc_turn_origin=human; cc_prompt_id=prompt-native-456;"}],
             "metadata":{"user_id":"{\"session_id\":\"session-native-123\"}"},
@@ -1613,12 +1616,12 @@ mod tests {
     #[test]
     fn session_isolation_without_affinity() {
         let body1 = json!({
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "max_tokens": 1000,
             "messages": [{"role": "user", "content": "turn one"}],
         });
         let body2 = json!({
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "max_tokens": 1000,
             "messages": [{"role": "user", "content": "turn two"}],
         });
@@ -1642,7 +1645,7 @@ mod tests {
 
     #[test]
     fn synthesized_history_does_not_invent_turn_position() {
-        let body = json!({"model":"claude-opus-5-5","messages":[
+        let body = json!({"model":"claude-opus-5-6","messages":[
             {"role":"user","content":"first"},
             {"role":"assistant","content":"response"},
             {"role":"user","content":"next"}
@@ -1659,7 +1662,7 @@ mod tests {
     fn chained_turn_names_the_previous_response_like_claude_code() {
         let chain = TurnChain::default();
         let body = || {
-            json!({"model":"claude-opus-5-5","messages":[
+            json!({"model":"claude-opus-5-6","messages":[
                 {"role":"user","content":"first"},
                 {"role":"assistant","content":"response"},
                 {"role":"user","content":"next"}
@@ -1714,7 +1717,7 @@ mod tests {
 
     #[test]
     fn identity_block_is_not_duplicated() {
-        let body = json!({"model":"claude-opus-5-5","system":[{"type":"text","text":IDENTITY_SDK_APPEND},{"type":"text","text":"rest"}],
+        let body = json!({"model":"claude-opus-5-6","system":[{"type":"text","text":IDENTITY_SDK_APPEND},{"type":"text","text":"rest"}],
             "messages":[{"role":"user","content":"hi"}]});
         let wire = build(body, &Identity::new("a", "u", None, "d"), None, false).unwrap();
         let value: Value = serde_json::from_slice(&wire.body).unwrap();
