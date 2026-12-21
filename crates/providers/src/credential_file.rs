@@ -19,6 +19,24 @@ fn random_suffix() -> u64 {
     value
 }
 
+#[cfg(feature = "tla-trace")]
+fn emit_tla_trace_credential_write(bytes_len: usize, ok: bool) {
+    let Ok(path) = std::env::var("MAHOQUOT_TLA_TRACE") else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let line = format!(
+        "{{\"event\":\"WriteCredentialAtomic\",\"bytes_len\":{},\"ok\":{}}}\n",
+        bytes_len,
+        if ok { "true" } else { "false" }
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 pub fn write_credential_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
@@ -65,6 +83,8 @@ pub fn write_credential_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> 
         if result.is_err() {
             let _ = fs::remove_file(&temp_path);
         }
+        #[cfg(feature = "tla-trace")]
+        emit_tla_trace_credential_write(bytes.len(), result.is_ok());
         return result;
     }
 
@@ -175,5 +195,30 @@ mod tests {
             b"original"
         );
         std::fs::remove_dir_all(dir).expect("remove test directory");
+    }
+}
+
+#[cfg(all(test, feature = "tla-trace"))]
+mod tla_trace_tests {
+    use super::write_credential_atomically;
+
+    #[test]
+    fn emit_token_refresh_trace() {
+        let trace_path = std::env::var("MAHOQUOT_TLA_TRACE")
+            .unwrap_or_else(|_| "../../formal/evidence/TokenRefresh.trace.ndjson".to_string());
+        let _ = std::fs::remove_file(&trace_path);
+        std::env::set_var("MAHOQUOT_TLA_TRACE", &trace_path);
+
+        let dir = std::env::temp_dir().join(format!("mahoquot-tla-cred-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("cred.json");
+
+        write_credential_atomically(&path, br#"{"access_token":"v1"}"#).unwrap();
+        write_credential_atomically(&path, br#"{"access_token":"v2","refresh_token":"r2"}"#).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            br#"{"access_token":"v2","refresh_token":"r2"}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

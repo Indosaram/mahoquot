@@ -5,3 +5,9 @@ edition.workspace = true
 
 [dependencies]
 mahoquot-types.workspace = true
+
+[features]
+tla-trace = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

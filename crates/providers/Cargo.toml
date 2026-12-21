@@ -26,3 +26,9 @@ zstd = "0.14"
 [dev-dependencies]
 tokio.workspace = true
 axum.workspace = true
+
+[features]
+tla-trace = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

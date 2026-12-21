@@ -97,6 +97,61 @@ fn prune_affinity(affinity: &mut HashMap<String, (String, u64)>, current_seq: u6
     }
 }
 
+#[cfg(feature = "tla-trace")]
+fn emit_tla_trace_select(
+    strategy: Strategy,
+    members: &[Arc<dyn PoolMember>],
+    now_unix_ms: i64,
+    chosen: Option<&str>,
+    seq: u64,
+    last_served: &HashMap<String, u64>,
+) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("MAHOQUOT_TLA_TRACE") else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let avail: Vec<String> = members
+        .iter()
+        .filter(|m| m.health().is_available(now_unix_ms))
+        .map(|m| format!("\"{}\"", m.id()))
+        .collect();
+    let unavail: Vec<String> = members
+        .iter()
+        .filter(|m| !m.health().is_available(now_unix_ms))
+        .map(|m| format!("\"{}\"", m.id()))
+        .collect();
+    let ls_entries: Vec<String> = members
+        .iter()
+        .map(|m| {
+            let v = last_served.get(m.id()).copied().unwrap_or(0);
+            format!("\"{}\":{}", m.id(), v)
+        })
+        .collect();
+    let chosen_json = match chosen {
+        Some(id) => format!("\"{}\"", id),
+        None => "\"None\"".to_string(),
+    };
+    let strat_str = match strategy {
+        Strategy::StrictRoundRobin => "StrictRoundRobin",
+        Strategy::FillFirst => "FillFirst",
+    };
+    let line = format!(
+        "{{\"event\":\"RouterSelect\",\"strategy\":\"{}\",\"chosen\":{},\"seq\":{},\"available\":[{}],\"unavailable\":[{}],\"last_served\":{{{}}}}}\n",
+        strat_str,
+        chosen_json,
+        seq,
+        avail.join(","),
+        unavail.join(","),
+        ls_entries.join(","),
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Router {
     strategy: AtomicU8,
@@ -148,6 +203,8 @@ impl Router {
                         let seq = state.seq.wrapping_add(1);
                         state.seq = seq;
                         state.last_served.insert(bound_id.clone(), seq);
+                        #[cfg(feature = "tla-trace")]
+                        emit_tla_trace_select(self.strategy(), members, now_unix_ms, Some(bound_id.as_str()), seq, &state.last_served);
                         state.affinity.insert(key.to_string(), (bound_id, seq));
                         return Some(idx);
                     }
@@ -182,6 +239,8 @@ impl Router {
                     }
                 }
 
+                #[cfg(feature = "tla-trace")]
+                emit_tla_trace_select(Strategy::FillFirst, members, now_unix_ms, Some(members[chosen_idx].id()), seq, &state.last_served);
                 Some(chosen_idx)
             }
             Strategy::StrictRoundRobin => {
@@ -231,6 +290,8 @@ impl Router {
                     }
                 }
 
+                #[cfg(feature = "tla-trace")]
+                emit_tla_trace_select(Strategy::StrictRoundRobin, members, now_unix_ms, Some(members[chosen_idx].id()), next_seq, &state.last_served);
                 Some(chosen_idx)
             }
         }
@@ -892,5 +953,97 @@ mod red_tests {
             r.tracked_members().is_empty(),
             "a member outside the activated pool must never be recorded"
         );
+    }
+}
+
+#[cfg(all(test, feature = "tla-trace"))]
+mod tla_trace_tests {
+    use super::*;
+    use mahoquot_types::{Health, PoolMember};
+
+    struct TraceMember {
+        id: String,
+        h: Health,
+    }
+    impl PoolMember for TraceMember {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn health(&self) -> Health {
+            self.h
+        }
+    }
+
+    #[test]
+    fn emit_account_quota_scheduler_trace() {
+        let trace_path = std::env::var("MAHOQUOT_TLA_TRACE")
+            .unwrap_or_else(|_| "../../formal/evidence/AccountQuotaScheduler.trace.ndjson".to_string());
+        let _ = std::fs::remove_file(&trace_path);
+        std::env::set_var("MAHOQUOT_TLA_TRACE", &trace_path);
+
+        let router = Router::new(Strategy::StrictRoundRobin);
+        let hint = SessionHint::default();
+        let future_ms = i64::MAX / 2;
+
+        // Step 1: both a1, a2 available -> picks a1 (seq=1)
+        let pool1: Vec<Arc<dyn PoolMember>> = vec![
+            Arc::new(TraceMember { id: "a1".into(), h: Health::Available }),
+            Arc::new(TraceMember { id: "a2".into(), h: Health::Available }),
+        ];
+        assert_eq!(router.select(&pool1, &hint), Some(0));
+
+        // Step 2: both available -> RR picks a2 (seq=2)
+        assert_eq!(router.select(&pool1, &hint), Some(1));
+
+        // Step 3: a1 in cooldown, a2 available -> picks a2 (seq=3)
+        let pool2: Vec<Arc<dyn PoolMember>> = vec![
+            Arc::new(TraceMember { id: "a1".into(), h: Health::Cooldown { until_unix_ms: future_ms } }),
+            Arc::new(TraceMember { id: "a2".into(), h: Health::Available }),
+        ];
+        assert_eq!(router.select(&pool2, &hint), Some(1));
+
+        // Step 4: a1 available, a2 disabled -> picks a1 (seq=4)
+        let pool3: Vec<Arc<dyn PoolMember>> = vec![
+            Arc::new(TraceMember { id: "a1".into(), h: Health::Available }),
+            Arc::new(TraceMember { id: "a2".into(), h: Health::Disabled }),
+        ];
+        assert_eq!(router.select(&pool3, &hint), Some(0));
+
+        // Step 5: a1 auth-failed, a2 cooldown expired (until_unix_ms=0) -> picks a2 (seq=5)
+        let pool4: Vec<Arc<dyn PoolMember>> = vec![
+            Arc::new(TraceMember { id: "a1".into(), h: Health::AuthFailed }),
+            Arc::new(TraceMember { id: "a2".into(), h: Health::Cooldown { until_unix_ms: 0 } }),
+        ];
+        assert_eq!(router.select(&pool4, &hint), Some(1));
+    }
+}
+
+#[allow(unexpected_cfgs)]
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use mahoquot_types::Health;
+
+    #[kani::proof]
+    fn kani_strategy_u8_roundtrip() {
+        let is_ff: bool = kani::any();
+        let s = if is_ff {
+            Strategy::FillFirst
+        } else {
+            Strategy::StrictRoundRobin
+        };
+        assert_eq!(u8_to_strategy(strategy_to_u8(s)), s);
+    }
+
+    #[kani::proof]
+    fn kani_health_is_available_contract() {
+        let now: i64 = kani::any();
+        let until: i64 = kani::any();
+        assert!(Health::Available.is_available(now));
+        assert!(!Health::Disabled.is_available(now));
+        assert!(!Health::AuthFailed.is_available(now));
+        let cd = Health::Cooldown { until_unix_ms: until };
+        assert_eq!(cd.is_available(now), until <= now);
     }
 }

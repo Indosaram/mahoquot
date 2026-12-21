@@ -436,3 +436,18 @@ fn inline_refs(
     }
     Ok(())
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_tool_schema_depth_guard() {
+        let depth: usize = kani::any();
+        kani::assume(depth > 64);
+        let mut v = Value::Null;
+        // Depth > MAX_DEPTH must cleanly return Err without panicking or recursing
+        let res = flatten_unions(&mut v, depth);
+        assert!(res.is_err());
+    }
+}

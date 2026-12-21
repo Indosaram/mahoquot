@@ -413,6 +413,15 @@ impl SchedulerRegistry {
             return;
         }
 
+        let reserved: BTreeSet<String> = self
+            .reservations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reservations
+            .values()
+            .cloned()
+            .collect();
+
         let now = now_unix();
         let mut runtime = self
             .runtime
@@ -490,6 +499,7 @@ impl SchedulerRegistry {
                     key: id,
                     manually_disabled: !health.is_available(now * 1000)
                         || *failures >= 3
+                        || reserved.contains(*id)
                         || exhausted_since
                             .is_some_and(|since| now.saturating_sub(since) < MINIMUM_HOLD_SECS),
                     manual_priority: if explicit_priorities {

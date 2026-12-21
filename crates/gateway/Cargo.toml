@@ -66,3 +66,9 @@ tower.workspace = true
 ed25519-dalek.workspace = true
 zstd = "0.14"
 
+
+[features]
+tla-trace = ["mahoquot-router/tla-trace", "mahoquot-providers/tla-trace"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

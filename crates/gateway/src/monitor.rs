@@ -128,9 +128,29 @@ pub struct InFlightGuard {
     state: Arc<MonitorState>,
 }
 
+#[cfg(feature = "tla-trace")]
+fn emit_tla_trace_inflight(event: &str, in_flight_after: u64) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("MAHOQUOT_TLA_TRACE") else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let line = format!(
+        "{{\"event\":\"{}\",\"in_flight\":{}}}\n",
+        event, in_flight_after
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let _prev = self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(feature = "tla-trace")]
+        emit_tla_trace_inflight("InFlightLeave", _prev.saturating_sub(1));
     }
 }
 
@@ -197,7 +217,9 @@ impl MonitorState {
     }
 
     pub fn track_in_flight(self: &Arc<Self>) -> InFlightGuard {
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let _prev = self.in_flight.fetch_add(1, Ordering::SeqCst);
+        #[cfg(feature = "tla-trace")]
+        emit_tla_trace_inflight("InFlightEnter", _prev + 1);
         InFlightGuard {
             state: Arc::clone(self),
         }

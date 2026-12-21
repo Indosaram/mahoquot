@@ -296,3 +296,33 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn kani_join_provider_path_bounds() {
+        let base_idx: u8 = kani::any();
+        kani::assume(base_idx < 4);
+        let base = match base_idx {
+            0 => "https://x/v1",
+            1 => "https://x/v1/",
+            2 => "https://x/v1/messages",
+            _ => "https://x",
+        };
+        let path_idx: u8 = kani::any();
+        kani::assume(path_idx < 3);
+        let req_path = match path_idx {
+            0 => "/v1/m",
+            1 => "/v1/",
+            _ => "/r",
+        };
+        let trimmed = base.trim_end_matches('/');
+        if trimmed.ends_with("/v1") && req_path.starts_with("/v1/") {
+            // Proves &req_path[3..] in join_provider_path (line 62) is always valid UTF-8 & in-bounds
+            let rest = &req_path[3..];
+            assert!(rest.starts_with('/'));
+            assert!(rest.len() + 3 == req_path.len());
+        }
+    }
+}

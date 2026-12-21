@@ -75,3 +75,22 @@ pub enum Strategy {
     /// Always the first available member in list order until it cools down.
     FillFirst,
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_types_health_and_strategy_invariants() {
+        let until: i64 = kani::any();
+        let now: i64 = kani::any();
+        assert!(Health::Available.is_available(now));
+        assert!(!Health::AuthFailed.is_available(now));
+        assert!(!Health::Disabled.is_available(now));
+        assert_eq!(
+            Health::Cooldown { until_unix_ms: until }.is_available(now),
+            until <= now
+        );
+        assert_eq!(Strategy::default(), Strategy::StrictRoundRobin);
+    }
+}

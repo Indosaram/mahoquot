@@ -20,23 +20,33 @@ pub struct Candidate<'a> {
     pub exhausted_since_unix: Option<i64>,
 }
 
+pub fn is_candidate_eligible(candidate: &Candidate<'_>, now_unix: i64) -> bool {
+    if candidate.manually_disabled || candidate.remaining_percent.is_none() {
+        return false;
+    }
+    let remaining = candidate.remaining_percent.unwrap_or(0);
+    if remaining <= EXHAUSTION_ENTER_PERCENT {
+        return false;
+    }
+    if candidate
+        .exhausted_since_unix
+        .is_some_and(|since| now_unix.saturating_sub(since) < MINIMUM_HOLD_SECS)
+    {
+        return false;
+    }
+    if candidate.exhausted_since_unix.is_some() && remaining <= EXHAUSTION_RECOVER_PERCENT {
+        return false;
+    }
+    true
+}
+
 pub fn select_candidate<'a>(
     candidates: &'a [Candidate<'a>],
     now_unix: i64,
 ) -> Option<&'a Candidate<'a>> {
-    let eligible = candidates.iter().filter(|candidate| {
-        if candidate.manually_disabled || candidate.remaining_percent.is_none() {
-            return false;
-        }
-        let remaining = candidate.remaining_percent.unwrap_or(0);
-        if remaining <= EXHAUSTION_ENTER_PERCENT {
-            return false;
-        }
-        if candidate.exhausted_since_unix.is_some() && remaining <= EXHAUSTION_RECOVER_PERCENT {
-            return false;
-        }
-        true
-    });
+    let eligible = candidates
+        .iter()
+        .filter(|candidate| is_candidate_eligible(candidate, now_unix));
 
     let mut ranked: Vec<_> = eligible.collect();
     if ranked.is_empty() {
@@ -199,5 +209,42 @@ mod tests {
         let alpha = candidate("alpha");
 
         assert_eq!(selected_key(&[beta, alpha]), Some("alpha"));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_select_candidate_safety() {
+        let has_rem: bool = kani::any();
+        let rem_val: u8 = kani::any();
+        kani::assume(rem_val <= 100);
+        let has_exh: bool = kani::any();
+        let exh_val: i64 = kani::any();
+        let now_unix: i64 = kani::any();
+
+        let c = Candidate {
+            key: "a",
+            manually_disabled: kani::any(),
+            manual_priority: None,
+            remaining_percent: if has_rem { Some(rem_val) } else { None },
+            reset_at_unix: None,
+            window_activity: WindowActivity::Active,
+            exhausted_since_unix: if has_exh { Some(exh_val) } else { None },
+        };
+        if is_candidate_eligible(&c, now_unix) {
+            assert!(!c.manually_disabled);
+            let rem = c.remaining_percent.expect("eligible must have remaining_percent");
+            assert!(rem > EXHAUSTION_ENTER_PERCENT);
+            if let Some(since) = c.exhausted_since_unix {
+                assert!(now_unix.saturating_sub(since) >= MINIMUM_HOLD_SECS);
+                assert!(rem > EXHAUSTION_RECOVER_PERCENT);
+            }
+        }
+        // Also prove switch-margin arithmetic never overflows
+        let best_reset: i64 = kani::any();
+        let _margin = best_reset.saturating_add(SWITCH_MARGIN_SECS);
     }
 }

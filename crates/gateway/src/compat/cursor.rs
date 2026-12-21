@@ -2181,3 +2181,23 @@ pub(crate) fn exec_trace_enabled() -> bool {
         )
     })
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_connect_frame_header_roundtrip() {
+        let flags: u8 = kani::any();
+        let payload: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= payload.len());
+        let frame = connect_frame(&payload[..len], flags);
+        assert_eq!(frame.len(), len + 5);
+        assert_eq!(frame[0], flags);
+        let decoded_len = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+        assert_eq!(decoded_len, len);
+        assert_eq!(&frame[5..], &payload[..len]);
+    }
+}

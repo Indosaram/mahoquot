@@ -359,3 +359,47 @@ fn extract_presented_key(req: &Request) -> Option<&str> {
 
     None
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn kani_scoped_key_usability_and_management_gate() {
+        let is_active: bool = kani::any();
+        let has_exp: bool = kani::any();
+        let exp: i64 = kani::any();
+        let now: i64 = kani::any();
+        let limit: u64 = kani::any();
+        let used: u64 = kani::any();
+
+        let key = ScopedApiKey {
+            id: String::new(),
+            name: String::new(),
+            key_identifier: String::new(),
+            key_prefix: String::new(),
+            raw_key: None,
+            allowed_providers: Vec::new(),
+            allowed_accounts: Vec::new(),
+            allowed_models: Vec::new(),
+            token_limit: limit,
+            token_used: used,
+            is_active,
+            created_at_ms: 0,
+            expires_at_ms: if has_exp { Some(exp) } else { None },
+        };
+
+        if !is_active {
+            assert!(!key.is_usable_at(now));
+        }
+        if has_exp && now >= exp {
+            assert!(!key.is_usable_at(now));
+        }
+        assert_eq!(key.is_exhausted(), limit > 0 && used >= limit);
+        assert!(is_management_path("/v0/management/config"));
+        assert!(is_management_path("/admin/stats"));
+        assert!(!is_management_path("/v1/chat/completions"));
+        std::mem::forget(key);
+    }
+}

@@ -407,3 +407,22 @@ mod tests {
         std::fs::remove_dir_all(auth_dir).ok();
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_reset_window_bounds() {
+        let now_unix: i64 = kani::any();
+        let next_check = now_unix.saturating_add(REFRESH_INTERVAL_SECS);
+        // saturating_add must never wrap backward
+        assert!(next_check >= now_unix);
+        let reset: i64 = kani::any();
+        if reset > now_unix {
+            let valid_until = reset.min(next_check);
+            assert!(valid_until > now_unix);
+            assert!(valid_until <= next_check);
+        }
+    }
+}

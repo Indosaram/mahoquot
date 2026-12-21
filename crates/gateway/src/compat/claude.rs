@@ -4001,3 +4001,35 @@ mod openai_to_anthropic_tests {
         assert!(blocks[1].get("cache_control").is_none());
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn kani_stop_reason_and_prefix_invariants() {
+        let finishes = ["length", "tool_calls", "stop", "content_filter", ""];
+        let idx: usize = kani::any();
+        kani::assume(idx < finishes.len());
+        let reason = stop_reason_for(finishes[idx]);
+        assert!(matches!(reason, "max_tokens" | "tool_use" | "end_turn"));
+        if finishes[idx] == "length" {
+            assert_eq!(reason, "max_tokens");
+        } else if finishes[idx] == "tool_calls" {
+            assert_eq!(reason, "tool_use");
+        } else {
+            assert_eq!(reason, "end_turn");
+        }
+
+        let names = ["", "custom_", "custom_foo", "custom_custom_y", "foo"];
+        let nidx: usize = kani::any();
+        kani::assume(nidx < names.len());
+        let name = names[nidx];
+        let stripped = strip_custom_prefix(name);
+        assert!(stripped.len() <= name.len());
+        if name == "custom_custom_y" {
+            assert_eq!(stripped, "custom_y");
+        }
+    }
+}

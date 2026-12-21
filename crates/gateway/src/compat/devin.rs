@@ -885,3 +885,31 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_frame_data_and_end_stream_roundtrip() {
+        let payload: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= payload.len());
+        let data = frame_data(&payload[..len]);
+        assert_eq!(data.len(), len + 5);
+        assert_eq!(data[0], 0u8);
+        let decoded_len = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
+        assert_eq!(decoded_len, len);
+        assert_eq!(&data[5..], &payload[..len]);
+
+        let json_cases = ["{}", "{\"a\":1}"];
+        let jidx: usize = kani::any();
+        kani::assume(jidx < json_cases.len());
+        let end = frame_end_stream(json_cases[jidx]);
+        assert_eq!(end.len(), json_cases[jidx].len() + 5);
+        assert_eq!(end[0], 2u8);
+        let end_len = u32::from_be_bytes([end[1], end[2], end[3], end[4]]) as usize;
+        assert_eq!(end_len, json_cases[jidx].len());
+    }
+}

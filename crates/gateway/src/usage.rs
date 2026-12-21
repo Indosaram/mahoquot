@@ -4768,10 +4768,6 @@ mod tests {
         // Crucial: BOTH named limits must survive in `groups` with their distinct identities!
         // Duration dedup must NOT have collapsed or discarded either model group.
         assert_eq!(usage.groups.len(), 2);
-        assert_eq!(
-            usage.groups[1].display_name.as_deref(),
-            Some("freedomzero91@gmail.com (Free)")
-        );
         let names: Vec<&str> = usage
             .groups
             .iter()

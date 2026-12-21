@@ -553,3 +553,51 @@ mod cache_presence_tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn kani_sse_limit_error_message_and_bounds() {
+        let is_line: bool = kani::any();
+        let err = if is_line {
+            SseLimitError::Line
+        } else {
+            SseLimitError::Frame
+        };
+        let msg = err.message();
+        assert!(!msg.is_empty());
+        assert_ne!(SseLimitError::Line.message(), SseLimitError::Frame.message());
+        assert!(MAX_SSE_LINE_BYTES > 0);
+        assert!(MAX_SSE_FRAME_BYTES >= MAX_SSE_LINE_BYTES);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn kani_sse_consume_line_data_invariants() {
+        let mut data = Vec::new();
+        let mut out = Vec::new();
+        let choice: u8 = kani::any();
+        kani::assume(choice < 4);
+        let line: &[u8] = match choice {
+            0 => b"data: hi",
+            1 => b"data:hi",
+            2 => b"event: ping",
+            _ => b"",
+        };
+        assert_eq!(SseParser::consume_line_data(&mut data, line, &mut out), Ok(()));
+        if choice == 0 || choice == 1 {
+            assert_eq!(data.as_slice(), b"hi\n");
+            assert!(out.is_empty());
+            assert_eq!(SseParser::consume_line_data(&mut data, b"", &mut out), Ok(()));
+            assert!(data.is_empty());
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].as_slice(), b"hi");
+        } else {
+            assert!(data.is_empty());
+            assert!(out.is_empty());
+        }
+    }
+}

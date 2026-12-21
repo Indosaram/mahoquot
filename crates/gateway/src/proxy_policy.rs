@@ -112,7 +112,7 @@ pub fn format_session_proxy_url(
         let sanitized = sanitize_session_id(member_id);
         if let Some(ttl_secs) = std::num::NonZeroU64::new(ttl_secs) {
             let bucket =
-                (now_unix + session_phase_offset(&sanitized, ttl_secs.get())) / ttl_secs.get();
+                now_unix.saturating_add(session_phase_offset(&sanitized, ttl_secs.get())) / ttl_secs.get();
             format!("sess={sanitized}-b{bucket};any=1")
         } else {
             format!("sess={sanitized};any=1")
@@ -782,5 +782,19 @@ mod tests {
         assert!(!token_endpoint_bypasses_egress_proxy("claude"));
         assert!(!token_endpoint_bypasses_egress_proxy("codex"));
         assert!(!token_endpoint_bypasses_egress_proxy(""));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    fn kani_bucket_arithmetic_no_overflow() {
+        let now_unix: u64 = kani::any();
+        let ttl_secs: u64 = kani::any();
+        let phase: u64 = kani::any();
+        kani::assume(ttl_secs > 0);
+        kani::assume(phase < ttl_secs);
+        let bucket = now_unix.saturating_add(phase) / ttl_secs;
+        let _ = bucket;
     }
 }

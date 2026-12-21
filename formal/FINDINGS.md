@@ -1,0 +1,10 @@
+# Formal Verification Findings & Discrepancy Log
+
+This log records every counterexample, invariant check, trace validation discrepancy, and Kani finding, explicitly distinguishing **Spec Bug** vs **Rust Implementation Bug** with `file:line` references.
+
+| ID | Module | Layer | Classification | Status | Location (`file:line`) | Summary & Resolution |
+|---|---|---|---|---|---|---|
+| F-001 | AccountQuotaScheduler | TLA+ / Code Audit | **Rust Implementation Bug (Liveness/Starvation)** | **RESOLVED** | `crates/gateway/src/scheduler/mod.rs:352-527` (`SchedulerRegistry::reconcile`) | `reconcile` now snapshots reserved account IDs before locking `runtime` and marks reserved accounts ineligible so unreserved eligible peers are selected instead of starved. Verified by `crates/gateway/tests/f001_scheduler_reservation.rs`. |
+| F-002 | AccountQuotaScheduler | Code Audit / Kani | **Rust Implementation Bug (Hold Window Gap)** | **RESOLVED** | `crates/gateway/src/scheduler/algorithm.rs:3,23-77` (`is_candidate_eligible`) | `is_candidate_eligible` now enforces `now_unix.saturating_sub(since) >= MINIMUM_HOLD_SECS` directly and is proved by `kani_select_candidate_safety` + verified by `crates/gateway/tests/f002_minimum_hold.rs`. |
+| F-003 | AuthGate | TLA+ / Code Audit | **Rust Implementation Bug (Security: Revocation -> Master Escalation)** | **RESOLVED** | `crates/gateway/src/inbound.rs:126-148` (`ApiKeys::authorizes`) | Open-gateway branch now matches `key.key_identifier == identifier` first and immediately returns `None` when `!key.is_usable_at(now_ms)`, preventing revoked/expired scoped keys from escalating to `AuthIdentity::Master`. Verified by `crates/gateway/tests/f003_revoked_scoped_key.rs` and `t27_scoped_key_enforcement` (16/16). |
+| F-004 | EgressRelay / ProxyPolicy | Code Audit / Kani | **Minor Integer Overflow Risk** | **RESOLVED** | `crates/gateway/src/proxy_policy.rs:105` (`format_session_proxy_url`) | Replaced unchecked `+` with `now_unix.saturating_add(session_phase_offset(&sanitized, ttl_secs))`. Proved overflow-free by Kani (`kani_bucket_arithmetic_no_overflow`) + verified by `crates/gateway/tests/f004_proxy_overflow.rs`. |

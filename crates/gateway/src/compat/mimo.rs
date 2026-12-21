@@ -7,11 +7,11 @@ pub fn inject_system_marker(body: &mut serde_json::Value) {
         return;
     };
     let present = messages.iter().any(|message| {
-        message.get("role").and_then(serde_json::Value::as_str) == Some("system")
-            && message
-                .get("content")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|content| content.contains(MIMO_SYSTEM_MARKER))
+        is_marker_system_message(
+            message.get("role").and_then(serde_json::Value::as_str),
+            message.get("content").and_then(serde_json::Value::as_str),
+            MIMO_SYSTEM_MARKER,
+        )
     });
     if present {
         return;
@@ -74,5 +74,40 @@ mod tests {
     fn the_session_affinity_id_is_stable_for_the_process() {
         assert_eq!(session_affinity_id(), session_affinity_id());
         assert!(session_affinity_id().starts_with("ses_"));
+    }
+}
+
+fn is_marker_system_message(role: Option<&str>, content: Option<&str>, marker: &str) -> bool {
+    role == Some("system")
+        && content.is_some_and(|c| {
+            let m = marker.as_bytes();
+            m.is_empty() || c.as_bytes().windows(m.len()).any(|w| w == m)
+        })
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn kani_is_marker_system_message_invariants() {
+        let roles = [None, Some("system"), Some("user"), Some("")];
+        let contents = [None, Some("mk"), Some("xmk"), Some("abc"), Some("")];
+        let ridx: usize = kani::any();
+        let cidx: usize = kani::any();
+        kani::assume(ridx < roles.len() && cidx < contents.len());
+        let role = roles[ridx];
+        let content = contents[cidx];
+        let matched = is_marker_system_message(role, content, "mk");
+        if role != Some("system") || content.is_none() {
+            assert!(!matched);
+        }
+        if role == Some("system") && (content == Some("mk") || content == Some("xmk")) {
+            assert!(matched);
+        }
+        if content == Some("abc") || content == Some("") {
+            assert!(!matched);
+        }
     }
 }

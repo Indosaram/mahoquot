@@ -226,3 +226,46 @@ mod tests {
         assert!(!should_warn_for_unauthenticated_bind("0.0.0.0", false));
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn kani_resolve_bind_addr_precedence() {
+        let has_cli: bool = kani::any();
+        let has_env: bool = kani::any();
+        let cli = if has_cli {
+            Some("192.0.2.10".to_string())
+        } else {
+            None
+        };
+        let env = if has_env {
+            Some("198.51.100.20".to_string())
+        } else {
+            None
+        };
+        let resolved = resolve_bind_addr(cli, env);
+        if has_env {
+            assert_eq!(resolved, "198.51.100.20");
+        } else if has_cli {
+            assert_eq!(resolved, "192.0.2.10");
+        } else {
+            assert_eq!(resolved, "127.0.0.1");
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn kani_should_warn_for_unauthenticated_bind() {
+        let api_keys_empty: bool = kani::any();
+        assert_eq!(should_warn_for_unauthenticated_bind("localhost", api_keys_empty), false);
+        assert_eq!(should_warn_for_unauthenticated_bind("LOCALHOST", api_keys_empty), false);
+        assert_eq!(should_warn_for_unauthenticated_bind("127.0.0.1", api_keys_empty), false);
+        assert_eq!(should_warn_for_unauthenticated_bind("::1", api_keys_empty), false);
+        assert_eq!(should_warn_for_unauthenticated_bind("0.0.0.0", api_keys_empty), api_keys_empty);
+        assert_eq!(should_warn_for_unauthenticated_bind("::", api_keys_empty), api_keys_empty);
+        assert_eq!(should_warn_for_unauthenticated_bind("", api_keys_empty), api_keys_empty);
+    }
+}

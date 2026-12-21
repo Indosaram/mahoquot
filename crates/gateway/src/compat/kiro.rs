@@ -3133,3 +3133,32 @@ mod tests {
         assert!((44_000..=46_000).contains(&hu.cached_tokens));
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_next_json_object_bounds() {
+        let choices: [u8; 4] = [b'{', b'}', b'"', b'a'];
+        let i0: usize = kani::any();
+        let i1: usize = kani::any();
+        let i2: usize = kani::any();
+        let i3: usize = kani::any();
+        kani::assume(
+            i0 < choices.len()
+                && i1 < choices.len()
+                && i2 < choices.len()
+                && i3 < choices.len()
+        );
+        let buf = [choices[i0], choices[i1], choices[i2], choices[i3]];
+        let s = std::str::from_utf8(&buf).unwrap();
+        if let Some((start, end)) = next_json_object(s) {
+            assert!(start < end);
+            assert!(end < buf.len());
+            assert_eq!(buf[start], b'{');
+            assert_eq!(buf[end], b'}');
+        }
+    }
+}

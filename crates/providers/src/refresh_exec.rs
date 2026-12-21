@@ -98,8 +98,9 @@ impl RefreshError {
     /// timeouts, 5xx, and I/O errors are likewise transient.
     pub fn is_auth_failure(&self) -> bool {
         match self {
-            RefreshError::Status { code: 401, .. } => true,
-            RefreshError::Status { code: 400, body } => is_grant_rejection_body(body),
+            RefreshError::Status { code, body } => {
+                is_auth_failure_status(*code, *code == 400 && is_grant_rejection_body(body))
+            }
             _ => false,
         }
     }
@@ -825,5 +826,28 @@ mod tests {
             body: format!(r#"{{"error_description":"{}"}}"#, "word ".repeat(100)),
         };
         assert!(long.oauth_reason().unwrap().chars().count() <= 161);
+    }
+}
+
+fn is_auth_failure_status(code: u16, grant_rejected: bool) -> bool {
+    code == 401 || (code == 400 && grant_rejected)
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_refresh_error_is_auth_failure() {
+        let code: u16 = kani::any();
+        let grant_rejected: bool = kani::any();
+        let is_auth = is_auth_failure_status(code, grant_rejected);
+        if code == 401 {
+            assert!(is_auth);
+        } else if code == 400 {
+            assert_eq!(is_auth, grant_rejected);
+        } else {
+            assert!(!is_auth);
+        }
     }
 }

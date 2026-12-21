@@ -3439,3 +3439,32 @@ mod signature_tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn kani_reserve_thinking_budget_floor() {
+        let models = [
+            "gemini-2.5-pro",
+            "gemini-3-flash",
+            "custom-thinking",
+            "gemini-2.0-flash",
+            "",
+        ];
+        let idx: usize = kani::any();
+        kani::assume(idx < models.len());
+        let model = models[idx];
+        let requested: i64 = kani::any();
+        let reserved = reserve_thinking_budget(model, requested);
+
+        if is_thinking_model(model) {
+            assert!(reserved >= THINKING_BUDGET_FLOOR);
+            assert!(reserved >= requested);
+        } else {
+            assert_eq!(reserved, requested);
+        }
+    }
+}

@@ -2530,3 +2530,23 @@ mod tests {
         assert!(coding_plan_quota_url("openrouter", "https://openrouter.ai/api/v1").is_none());
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_poll_allowed_backoff_contract() {
+        let now: i64 = kani::any();
+        let has_backoff: bool = kani::any();
+        let until: i64 = kani::any();
+        let backoff = if has_backoff { Some(until) } else { None };
+        let allowed = poll_allowed(now, backoff);
+        if has_backoff && now < until {
+            assert!(!allowed);
+        }
+        if !has_backoff || now >= until {
+            assert!(allowed);
+        }
+    }
+}
