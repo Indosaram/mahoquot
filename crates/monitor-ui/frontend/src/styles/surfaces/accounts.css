@@ -1,0 +1,1093 @@
+/* OpenGestalt v4.2 — Accounts surface instrument deck
+ * Human-Pro manifold: layered elevation, specular top hairlines, semantic
+ * provider accent rails, tactile controls, recessed quota meters, crisp
+ * dark + light contrast (WCAG 2.2 AA >= 4.5:1), and zero-overflow 390px reflow.
+ */
+
+/* --------------------------------------------------------------------------
+ * Surface-scoped design tokens (dark default + light override)
+ * -------------------------------------------------------------------------- */
+.accounts,
+.account-overflow-menu,
+.reset-credits-popover,
+.warmup-dialog,
+.models-drawer {
+  --acct-elev-top: #1a1a21;
+  --acct-elev-bot: #131318;
+  --acct-elev-hover-top: #1f1f28;
+  --acct-elev-hover-bot: #16161d;
+  --acct-recess-bg: #0e0e13;
+  --acct-border: rgba(255, 255, 255, 0.085);
+  --acct-border-strong: rgba(255, 255, 255, 0.14);
+  --acct-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --acct-shadow-card: 0 10px 28px -14px rgba(0, 0, 0, 0.72), 0 1px 3px rgba(0, 0, 0, 0.45);
+  --acct-shadow-card-hover: 0 14px 34px -14px rgba(0, 0, 0, 0.82), 0 2px 6px rgba(0, 0, 0, 0.5);
+  --acct-shadow-popover: 0 22px 48px -10px rgba(0, 0, 0, 0.78), 0 2px 8px rgba(0, 0, 0, 0.45);
+  --acct-track-bg: #0b0b0f;
+  --acct-track-border: rgba(255, 255, 255, 0.08);
+  --acct-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.75);
+  --acct-divider: rgba(255, 255, 255, 0.065);
+  --acct-chip-bg: #1e1e26;
+  --acct-chip-border: rgba(255, 255, 255, 0.09);
+  --acct-text-muted: #a6a6b2;
+  --acct-text-subtle: #9696a4;
+
+  /* Provider brand rail defaults */
+  --prov-color: var(--accent);
+  --prov-rgb: var(--accent-rgb);
+
+  /* Semantic quota fill gradients */
+  --meter-ok-grad: linear-gradient(90deg, #1ea853 0%, #3fb950 55%, #5ad672 100%);
+  --meter-warn-grad: linear-gradient(90deg, #c98212 0%, #e0a526 60%, #f2c14e 100%);
+  --meter-bad-grad: linear-gradient(90deg, #c92e2e 0%, #f04d46 60%, #ff6b63 100%);
+  --meter-idle-grad: linear-gradient(90deg, #4b4b57 0%, #636372 100%);
+}
+
+:root[data-theme="light"] .accounts,
+:root[data-theme="light"] .account-overflow-menu,
+:root[data-theme="light"] .reset-credits-popover,
+:root[data-theme="light"] .warmup-dialog,
+:root[data-theme="light"] .models-drawer {
+  --acct-elev-top: #ffffff;
+  --acct-elev-bot: #f7f8fb;
+  --acct-elev-hover-top: #ffffff;
+  --acct-elev-hover-bot: #f2f4f8;
+  --acct-recess-bg: #eef0f5;
+  --acct-border: rgba(15, 23, 42, 0.11);
+  --acct-border-strong: rgba(15, 23, 42, 0.19);
+  --acct-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --acct-shadow-card: 0 8px 22px -12px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --acct-shadow-card-hover: 0 12px 28px -12px rgba(15, 23, 42, 0.22), 0 2px 4px
+    rgba(15, 23, 42, 0.08);
+  --acct-shadow-popover: 0 18px 40px -10px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --acct-track-bg: #e2e6ee;
+  --acct-track-border: rgba(15, 23, 42, 0.11);
+  --acct-track-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
+  --acct-divider: rgba(15, 23, 42, 0.08);
+  --acct-chip-bg: #edf0f5;
+  --acct-chip-border: rgba(15, 23, 42, 0.12);
+  --acct-text-muted: #4b5563;
+  --acct-text-subtle: #525b68;
+
+  --meter-ok-grad: linear-gradient(90deg, #13682e 0%, #1d8a3f 60%, #2aa350 100%);
+  --meter-warn-grad: linear-gradient(90deg, #9a6400 0%, #bd7d00 60%, #d4920a 100%);
+  --meter-bad-grad: linear-gradient(90deg, #ad1d28 0%, #cf222e 60%, #e03e49 100%);
+  --meter-idle-grad: linear-gradient(90deg, #94a3b8 0%, #64748b 100%);
+}
+
+/* Provider brand color accents */
+.accounts [data-provider="claude"],
+.accounts [data-provider="anthropic"] {
+  --prov-color: #e07b53;
+  --prov-rgb: 224 123 83;
+}
+.accounts [data-provider="codex"],
+.accounts [data-provider="openai"] {
+  --prov-color: #2fbf8f;
+  --prov-rgb: 47 191 143;
+}
+.accounts [data-provider="gemini"],
+.accounts [data-provider="ai-studio"],
+.accounts [data-provider="vertex"] {
+  --prov-color: #4f8ef7;
+  --prov-rgb: 79 142 247;
+}
+.accounts [data-provider="antigravity"] {
+  --prov-color: #9b7bff;
+  --prov-rgb: 155 123 255;
+}
+.accounts [data-provider="grok"],
+.accounts [data-provider="xai"] {
+  --prov-color: #38bdf8;
+  --prov-rgb: 56 189 248;
+}
+.accounts [data-provider="cline"] {
+  --prov-color: #f0801a;
+  --prov-rgb: 240 128 26;
+}
+.accounts [data-provider="devin"] {
+  --prov-color: #34c2d6;
+  --prov-rgb: 52 194 214;
+}
+.accounts [data-provider="copilot"],
+.accounts [data-provider="github-copilot"] {
+  --prov-color: #a78bfa;
+  --prov-rgb: 167 139 250;
+}
+
+:root[data-theme="light"] .accounts [data-provider="claude"],
+:root[data-theme="light"] .accounts [data-provider="anthropic"] {
+  --prov-color: #b84a22;
+}
+:root[data-theme="light"] .accounts [data-provider="codex"],
+:root[data-theme="light"] .accounts [data-provider="openai"] {
+  --prov-color: #0e7a56;
+}
+:root[data-theme="light"] .accounts [data-provider="gemini"],
+:root[data-theme="light"] .accounts [data-provider="ai-studio"],
+:root[data-theme="light"] .accounts [data-provider="vertex"] {
+  --prov-color: #1d5ed6;
+}
+:root[data-theme="light"] .accounts [data-provider="antigravity"] {
+  --prov-color: #6338d4;
+}
+:root[data-theme="light"] .accounts [data-provider="grok"],
+:root[data-theme="light"] .accounts [data-provider="xai"] {
+  --prov-color: #0369a1;
+}
+:root[data-theme="light"] .accounts [data-provider="cline"] {
+  --prov-color: #b44e00;
+}
+:root[data-theme="light"] .accounts [data-provider="devin"] {
+  --prov-color: #0e7490;
+}
+
+/* --------------------------------------------------------------------------
+ * Surface container & zero horizontal overflow guard
+ * -------------------------------------------------------------------------- */
+.accounts {
+  min-width: 0;
+  max-width: 100%;
+  gap: 14px;
+}
+
+/* --------------------------------------------------------------------------
+ * Provider Filter Capsule Dock
+ * -------------------------------------------------------------------------- */
+.accounts .provider-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid var(--acct-border);
+  border-radius: 14px;
+  background: var(--acct-recess-bg);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.32), var(--acct-specular);
+  scrollbar-width: thin;
+}
+
+:root[data-theme="light"] .accounts .provider-tabs {
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.07), var(--acct-specular);
+}
+
+.accounts .provider-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 3px;
+}
+
+.accounts .provider-tab-content {
+  position: relative;
+  height: 40px;
+  padding: 0 12px 0 7px;
+  border-radius: 10px;
+  border: 1px solid var(--acct-border);
+  background: linear-gradient(180deg, var(--acct-elev-top) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), 0 1px 2px rgba(0, 0, 0, 0.25);
+  color: var(--acct-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 8px;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms
+    ease;
+}
+
+:root[data-theme="light"] .accounts .provider-tab-content {
+  box-shadow: var(--acct-specular), 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.accounts .provider-tab > input:checked + .provider-tab-content {
+  color: var(--fg);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--prov-color) 58%, var(--acct-border-strong));
+  background: linear-gradient(
+      180deg,
+      rgba(var(--prov-rgb), 0.17) 0%,
+      rgba(var(--prov-rgb), 0.06) 100%
+    ), linear-gradient(180deg, var(--acct-elev-hover-top) 0%, var(--acct-elev-hover-bot) 100%);
+  box-shadow: inset 0 1px 0 rgba(var(--prov-rgb), 0.32), inset 0 -2px 0 var(--prov-color), 0 6px
+    16px -8px rgba(var(--prov-rgb), 0.55);
+}
+
+.accounts .provider-tab > input:focus-visible + .provider-tab-content {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .accounts .provider-tab:hover .provider-tab-content {
+    color: var(--fg);
+    border-color: var(--acct-border-strong);
+    background: linear-gradient(
+      180deg,
+      var(--acct-elev-hover-top) 0%,
+      var(--acct-elev-hover-bot) 100%
+    );
+  }
+}
+
+.accounts .provider-tab-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--acct-chip-bg);
+  border: 1px solid var(--acct-chip-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.accounts .provider-tab > input:checked + .provider-tab-content .provider-tab-icon {
+  border-color: rgba(var(--prov-rgb), 0.42);
+  background: rgba(var(--prov-rgb), 0.15);
+  box-shadow: inset 0 1px 0 rgba(var(--prov-rgb), 0.25);
+}
+
+.accounts .provider-count {
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--acct-chip-bg);
+  border: 1px solid var(--acct-chip-border);
+  color: var(--acct-text-muted);
+}
+
+.accounts .provider-tab > input:checked + .provider-tab-content .provider-count {
+  background: rgba(var(--prov-rgb), 0.2);
+  border-color: rgba(var(--prov-rgb), 0.42);
+  color: var(--fg);
+}
+
+.accounts .provider-tab-content > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1px solid var(--acct-text-subtle);
+  background: transparent;
+  flex: 0 0 auto;
+}
+
+.accounts .provider-tab-content > i.healthy {
+  border-color: var(--ok);
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-dim), 0 0 8px rgba(63, 185, 80, 0.45);
+}
+
+.accounts .provider-tab-menu {
+  width: 28px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--acct-text-muted);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .accounts .provider-tab-menu:hover {
+    color: var(--fg);
+    background: var(--acct-chip-bg);
+    border-color: var(--acct-chip-border);
+  }
+}
+
+/* Provider warm-settings trigger */
+.accounts > button[aria-label^="Warm settings for provider"] {
+  align-self: flex-start;
+  background: linear-gradient(180deg, var(--acct-elev-top) 0%, var(--acct-elev-bot) 100%);
+  border: 1px solid var(--acct-border-strong);
+  box-shadow: var(--acct-specular), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
+  color: var(--fg);
+  font-weight: 500;
+  font-size: 12px;
+  border-radius: 9px;
+  padding: 6px 12px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+@media (hover: hover) {
+  .accounts > button[aria-label^="Warm settings for provider"]:hover {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--acct-border-strong));
+    background: linear-gradient(
+      180deg,
+      var(--acct-elev-hover-top) 0%,
+      var(--acct-elev-hover-bot) 100%
+    );
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Section / Group Headers
+ * -------------------------------------------------------------------------- */
+.accounts .account-list {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.accounts .account-list + .account-list {
+  margin-top: 10px;
+}
+
+.accounts .account-kind-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--acct-text-muted);
+}
+
+.accounts .account-kind-title::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(90deg, var(--acct-border-strong) 0%, transparent 100%);
+}
+
+/* --------------------------------------------------------------------------
+ * Cline Pool Quota Summary Instrument Deck
+ * -------------------------------------------------------------------------- */
+.accounts .pool-quota {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--acct-border);
+  border-left: 3px solid var(--prov-color, var(--accent));
+  background: linear-gradient(180deg, var(--acct-elev-top) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), var(--acct-shadow-card);
+  display: grid;
+  gap: 8px;
+}
+
+.accounts .pool-quota > div:first-child {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--acct-text-muted);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--acct-divider);
+}
+
+.accounts .pool-quota-row {
+  margin-top: 2px;
+  grid-template-columns: minmax(0, 210px) minmax(80px, 1fr) auto;
+  gap: 12px;
+}
+
+.accounts .pool-quota-track {
+  display: flex;
+  gap: 1px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--acct-track-bg);
+  border: 1px solid var(--acct-track-border);
+  box-shadow: var(--acct-track-shadow);
+  overflow: hidden;
+}
+
+.accounts .pool-quota-track i[data-tone="ok"] {
+  background: var(--meter-ok-grad);
+}
+.accounts .pool-quota-track i[data-tone="idle"] {
+  background: var(--meter-idle-grad);
+  opacity: 0.55;
+}
+.accounts .pool-quota-track i[data-tone="bad"] {
+  background: var(--meter-bad-grad);
+}
+
+/* --------------------------------------------------------------------------
+ * Account Card — Studio Instrument Anatomy
+ * Note: avoid transform/filter on .account-card to keep stacking clean.
+ * -------------------------------------------------------------------------- */
+.accounts .account-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 16px 17px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--acct-border);
+  border-left: 3px solid var(--prov-color);
+  background: linear-gradient(180deg, var(--acct-elev-top) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), var(--acct-shadow-card);
+  transition: border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+
+@media (hover: hover) {
+  .accounts .account-card:hover:not([data-disabled="true"]) {
+    border-color: var(--acct-border-strong);
+    border-left-color: var(--prov-color);
+    background: linear-gradient(
+      180deg,
+      var(--acct-elev-hover-top) 0%,
+      var(--acct-elev-hover-bot) 100%
+    );
+    box-shadow: var(--acct-specular), var(--acct-shadow-card-hover);
+  }
+}
+
+.accounts .account-card[data-health="cooldown"],
+.accounts .account-card[data-health="auth_required"] {
+  border-left-color: var(--warn);
+}
+
+.accounts .account-card[data-health="error"],
+.accounts .account-card[data-health="quota_exhausted"] {
+  border-left-color: var(--bad);
+}
+
+.accounts .account-card[data-disabled="true"] {
+  opacity: 0.78;
+  border-style: dashed;
+  border-left-style: solid;
+  border-left-color: var(--acct-text-subtle);
+  background: repeating-linear-gradient(
+      -45deg,
+      rgba(var(--fg-rgb), 0.015) 0,
+      rgba(var(--fg-rgb), 0.015) 6px,
+      transparent 6px,
+      transparent 12px
+    ), var(--acct-recess-bg);
+  box-shadow: none;
+}
+
+.accounts .account-card[data-dragging="true"] {
+  opacity: 0.48;
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+/* Header */
+.accounts .account-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.accounts .account-title {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.accounts .account-provider-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--prov-rgb), 0.32);
+  background: linear-gradient(
+      180deg,
+      rgba(var(--prov-rgb), 0.16) 0%,
+      rgba(var(--prov-rgb), 0.05) 100%
+    ), var(--acct-chip-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 2px 8px -4px rgba(var(--prov-rgb), 0.45);
+}
+
+.accounts .plan-badge {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.accounts .account-id {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.accounts .account-id > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.accounts .account-id strong {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.accounts .account-id > span {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--acct-text-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Header Action Buttons */
+.accounts .account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.accounts .account-actions .button {
+  border-radius: 8px;
+  border: 1px solid var(--acct-border-strong);
+  background: linear-gradient(180deg, var(--acct-chip-bg) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), 0 1px 2px rgba(0, 0, 0, 0.2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+:root[data-theme="light"] .accounts .account-actions .button {
+  box-shadow: var(--acct-specular), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+@media (hover: hover) {
+  .accounts .account-actions .button:hover:not(:disabled) {
+    border-color: rgba(var(--prov-rgb), 0.48);
+    color: var(--fg);
+  }
+}
+
+.accounts .account-actions .button-danger {
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  background: var(--bad-dim);
+  color: var(--bad);
+}
+
+/* --------------------------------------------------------------------------
+ * Usage Telemetry & Recessed Quota Meters
+ * WCAG INVARIANT: reading text MUST remain opacity: 1 and >= 4.5:1 AA!
+ * -------------------------------------------------------------------------- */
+.accounts .usage-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--acct-divider);
+  min-width: 0;
+}
+
+.accounts .usage-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--acct-divider);
+  background: var(--acct-recess-bg);
+  font-size: 12px;
+  color: var(--acct-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.accounts .usage-totals strong {
+  color: var(--fg);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.accounts .usage-windows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--acct-text-muted);
+}
+
+.accounts .usage-windows > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--acct-chip-bg);
+  border: 1px solid var(--acct-chip-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.accounts .usage-windows > span strong {
+  color: var(--fg);
+  font-weight: 650;
+}
+
+.accounts .quota-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+  min-width: 0;
+}
+
+.accounts .quota-unverified-note {
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--warn-dim);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+}
+
+.accounts .quota-group {
+  margin-top: 6px;
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.accounts .quota-group.quota-group-account {
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.accounts .quota-row {
+  display: grid;
+  grid-template-columns: minmax(0, 128px) minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 8px;
+  margin-inline: -8px;
+  border-radius: 8px;
+  transition: background-color 110ms ease;
+}
+
+@media (hover: hover) {
+  .accounts .quota-row:hover {
+    background: rgba(var(--fg-rgb), 0.035);
+  }
+}
+
+.accounts .quota-name {
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts .quota-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--acct-track-bg);
+  border: 1px solid var(--acct-track-border);
+  box-shadow: var(--acct-track-shadow);
+  overflow: hidden;
+}
+
+.accounts .quota-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--meter-ok-grad);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: width 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.accounts .quota-track i[data-tone="warn"] {
+  background: var(--meter-warn-grad);
+}
+
+.accounts .quota-track i[data-tone="bad"] {
+  background: var(--meter-bad-grad);
+}
+
+.accounts .quota-track i[data-tone="idle"] {
+  background: var(--meter-idle-grad);
+  opacity: 0.4;
+}
+
+/* Keep historical reading text opaque; only dim the bar fill. */
+.accounts .quota-list-unverified .quota-track i {
+  opacity: 0.45;
+}
+
+.accounts .quota-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.accounts .quota-meta strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.accounts .quota-meta small {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--acct-chip-bg);
+  border: 1px solid var(--acct-chip-border);
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.accounts .quota-empty {
+  color: var(--acct-text-subtle);
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--acct-border);
+  background: var(--acct-recess-bg);
+}
+
+/* Credit balance readout strip */
+.accounts .credit-balance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--acct-divider);
+  background: var(--acct-recess-bg);
+  font-size: 12.5px;
+}
+
+.accounts .credit-balance-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Banked reset credits trigger chip */
+.accounts .reset-credits-trigger {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--acct-border-strong);
+  background: var(--acct-chip-bg);
+  box-shadow: var(--acct-specular);
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+  gap: 4px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.accounts .reset-credits-trigger strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Devin model discovery & errors */
+.accounts .account-discovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--acct-divider);
+  background: var(--acct-recess-bg);
+  font-size: 12px;
+}
+
+.accounts .account-discovery-label {
+  color: var(--acct-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.accounts .account-discovery-list {
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.accounts .account-error,
+.accounts .restart-note {
+  padding: 9px 11px;
+  border-top: 0;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--bad) 36%, transparent);
+  border-left: 3px solid var(--bad);
+  background: var(--bad-dim);
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.accounts .restart-note {
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  border-left-color: var(--warn);
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+
+/* --------------------------------------------------------------------------
+ * Portaled Overlays: Overflow Menu & Banked Reset Credits Popover
+ * Keep z-index: 60 and position: fixed untouched for portal stacking.
+ * -------------------------------------------------------------------------- */
+.account-overflow-menu,
+.reset-credits-popover {
+  border: 1px solid var(--acct-border-strong);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--acct-elev-hover-top) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), var(--acct-shadow-popover);
+}
+
+.account-overflow-item {
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+@media (hover: hover) {
+  .account-overflow-item:hover:not(:disabled) {
+    background: var(--acct-chip-bg);
+  }
+  .account-overflow-item[data-danger="true"]:hover:not(:disabled) {
+    background: var(--bad-dim);
+  }
+}
+
+.reset-credits-popover-head {
+  padding: 4px 6px 9px;
+  border-bottom: 1px solid var(--acct-divider);
+  color: var(--acct-text-muted);
+}
+
+.reset-credits-popover li {
+  padding: 6px 6px;
+  border-radius: 7px;
+  transition: background-color 110ms ease;
+}
+
+@media (hover: hover) {
+  .reset-credits-popover li:hover {
+    background: rgba(var(--fg-rgb), 0.04);
+  }
+}
+
+.reset-credits-use {
+  border: 1px solid var(--acct-border-strong);
+  background: var(--acct-chip-bg);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-weight: 600;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .reset-credits-use:hover {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+    color: var(--accent-fg);
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Warmup Dialog & Provider Models Drawer
+ * NOTE: Never suppress focus outline on .models-search input.
+ * -------------------------------------------------------------------------- */
+.warmup-dialog {
+  border: 1px solid var(--acct-border-strong);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--acct-elev-top) 0%, var(--acct-elev-bot) 100%);
+  box-shadow: var(--acct-specular), var(--acct-shadow-popover);
+}
+
+.warmup-dialog-head,
+.warmup-dialog-foot {
+  background: var(--acct-recess-bg);
+  border-color: var(--acct-divider);
+}
+
+.warmup-status {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--acct-divider);
+  background: var(--acct-recess-bg);
+  color: var(--fg-dim);
+}
+
+.warmup-account .warmup-policy-section {
+  border-top-color: var(--acct-divider);
+}
+
+.models-drawer .models-list {
+  border-radius: 12px;
+  border: 1px solid var(--acct-border);
+  background: var(--acct-recess-bg);
+  gap: 2px;
+}
+
+.models-drawer .models-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+@media (hover: hover) {
+  .models-drawer .models-row:hover {
+    background: var(--acct-elev-top);
+    border-color: var(--acct-border);
+  }
+}
+
+.models-drawer .models-row-shared {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--acct-chip-border);
+  background: var(--acct-chip-bg);
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+ * Responsive 390px Mobile Reflow (Zero Horizontal Overflow)
+ * -------------------------------------------------------------------------- */
+@media (max-width: 680px) {
+  .accounts .account-card {
+    padding: 14px 13px 14px 12px;
+    gap: 12px;
+  }
+
+  .accounts .account-card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .accounts .account-title {
+    min-width: 0;
+  }
+
+  .accounts .account-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .accounts .pool-quota-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .accounts .quota-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name meta"
+      "track track";
+    gap: 5px 10px;
+    padding: 6px 6px;
+    margin-inline: -6px;
+  }
+
+  .accounts .quota-name {
+    grid-area: name;
+  }
+
+  .accounts .quota-meta {
+    grid-area: meta;
+  }
+
+  .accounts .quota-track {
+    grid-area: track;
+    height: 7px;
+  }
+
+  .warmup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 430px) {
+  .accounts .provider-tabs {
+    padding: 5px;
+    gap: 6px;
+    border-radius: 12px;
+  }
+
+  .accounts .provider-tab-content {
+    height: 36px;
+    padding: 0 10px 0 6px;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .accounts .provider-tab-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .accounts .account-provider-icon {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+  }
+
+  .accounts .account-reset-select {
+    max-width: 100%;
+    flex: 1 1 auto;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Reduced Motion
+ * -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .accounts .provider-tab-content,
+  .accounts .provider-tab-menu,
+  .accounts .account-card,
+  .accounts .account-actions .button,
+  .accounts .quota-row,
+  .accounts .quota-track i,
+  .accounts .reset-credits-trigger,
+  .account-overflow-item,
+  .reset-credits-popover li,
+  .reset-credits-use,
+  .models-drawer .models-row {
+    transition: none !important;
+  }
+}

@@ -609,6 +609,8 @@ export const AccountCard = memo(function AccountCard({
   return (
     <Card
       className="account-card"
+      data-provider={account.provider}
+      data-health={account.health}
       data-disabled={account.disabled ? "true" : undefined}
       draggable={Boolean(account.credentialName) && !isPending && !reorderLocked}
       data-dragging={dragging === account.credentialName ? "true" : undefined}

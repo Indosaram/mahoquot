@@ -1,4 +1,4 @@
-import { type JSX, useMemo, useState } from "react";
+import { type CSSProperties, type JSX, useMemo, useState } from "react";
 import type { BreakdownRow, OverviewAnalytics } from "../lib/overview-analytics";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { Button } from "./ui";
@@ -80,12 +80,7 @@ export const OverviewBreakdownTable = ({
   const visibleRows = rows.slice(pageStart, pageStart + PAGE_SIZE);
 
   return (
-    <section
-      className="overview-breakdown"
-      aria-label="Usage breakdown"
-      aria-busy={loading}
-      style={{ borderTop: "1px solid var(--line-soft)", paddingTop: 16 }}
-    >
+    <section className="overview-breakdown" aria-label="Usage breakdown" aria-busy={loading}>
       <header>
         <h2>Usage breakdown</h2>
         <div className="overview-token-header-meta">
@@ -145,9 +140,12 @@ export const OverviewBreakdownTable = ({
                   const canFocus = Boolean(onFocusChange) && !row.isOther;
                   const isFocused = canFocus && row.key === focusKey;
                   const toggle = () => onFocusChange?.(isFocused ? null : row.key);
+                  const sharePct = Math.max(0, Math.min(100, Math.round(row.share * 1000) / 10));
+                  const rowStyle = { "--row-share": `${sharePct}%` } as CSSProperties;
                   return (
                     <tr
                       key={row.key}
+                      style={rowStyle}
                       className={
                         [
                           row.isOther

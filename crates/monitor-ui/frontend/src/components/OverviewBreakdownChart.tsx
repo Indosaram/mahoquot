@@ -76,12 +76,7 @@ export const OverviewBreakdownChart = ({
       <div
         className="overview-breakdown-chart overview-chart-loading flex items-center justify-center text-xs text-muted-foreground"
         aria-busy="true"
-        style={{
-          height,
-          border: "1px dashed var(--line-soft)",
-          borderRadius: 6,
-          background: "var(--panel-2)",
-        }}
+        style={heightStyle}
       >
         Loading activity…
       </div>

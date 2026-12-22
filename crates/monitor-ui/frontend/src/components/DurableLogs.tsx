@@ -82,6 +82,27 @@ const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
   second: "2-digit",
 });
 
+const statusTone = (event: HistoryEvent): "ok" | "warn" | "bad" => {
+  if (event.succeeded || (event.status >= 200 && event.status < 300)) return "ok";
+  if (event.status >= 400 && event.status < 500) return "warn";
+  return "bad";
+};
+
+const normalizeProviderKey = (provider: string): string => provider.trim().toLowerCase();
+
+const proxyLevel = (eventName: string | null, message: string): "error" | "warn" | "info" => {
+  const text = `${eventName ?? ""} ${message}`.toLowerCase();
+  if (
+    /failover|warn|retry|throttle|rate.?limit|cooldown|backoff|back-off|stale|degraded/.test(text)
+  ) {
+    return "warn";
+  }
+  if (/error|fail|crash|fatal|panic|denied|timeout|unavailable|abort/.test(text)) {
+    return "error";
+  }
+  return "info";
+};
+
 const formatTime = (occurredAtMs: number): string => {
   if (occurredAtMs <= 0) return "-";
   return timeFormatter24.format(occurredAtMs);
@@ -439,7 +460,7 @@ export function DurableLogs({
   const lastVisible = visibleEvents.length ? visibleOffset + visibleEvents.length : 0;
 
   return (
-    <div className="durable-logs">
+    <div className="durable-logs" data-has-selection={selected ? "true" : undefined}>
       <section className="durable-logs-console">
         <header className="durable-logs-head">
           <div className="durable-logs-tabs" role="tablist" aria-label="Log view">
@@ -518,29 +539,37 @@ export function DurableLogs({
           <section aria-label="Request history" aria-busy={pending}>
             {!actionError && !pending ? (
               <section className="durable-logs-summary" aria-label="Request totals">
-                <div>
+                <div data-metric="total">
                   <span>Total</span>
                   <strong>{windowTotal.toLocaleString("en-US")}</strong>
                 </div>
-                <div>
+                <div data-metric="success">
                   <span>Success</span>
-                  <strong>{activeTotals["successful-requests"].toLocaleString("en-US")}</strong>
+                  <strong className={activeTotals["successful-requests"] > 0 ? "ok" : undefined}>
+                    {activeTotals["successful-requests"].toLocaleString("en-US")}
+                  </strong>
                 </div>
-                <div>
+                <div data-metric="failed">
                   <span>Failed</span>
-                  <strong>{activeTotals["failed-requests"].toLocaleString("en-US")}</strong>
+                  <strong className={activeTotals["failed-requests"] > 0 ? "bad" : undefined}>
+                    {activeTotals["failed-requests"].toLocaleString("en-US")}
+                  </strong>
                 </div>
-                <div>
+                <div data-metric="latency">
                   <span>Avg Time</span>
-                  <strong>
+                  <strong
+                    className={
+                      (activeTotals["average-latency-ms"] ?? 0) >= 2000 ? "warn" : undefined
+                    }
+                  >
                     {Math.round(activeTotals["average-latency-ms"] ?? 0).toLocaleString("en-US")} ms
                   </strong>
                 </div>
-                <div>
+                <div data-metric="tokens">
                   <span>Tokens</span>
                   <strong>{activeTotals["total-tokens"].toLocaleString("en-US")}</strong>
                 </div>
-                <div>
+                <div data-metric="cache">
                   <span>Cache Write</span>
                   <CacheTokenValue reading={cacheWriteReading} />
                 </div>
@@ -561,44 +590,56 @@ export function DurableLogs({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleEvents.map((event) => (
-                    <tr key={event["event-id"]}>
-                      <td className="dim">{formatTime(event["occurred-at-ms"])}</td>
-                      <td>
-                        <span className={`badge ${event.succeeded ? "badge-ok" : "badge-bad"}`}>
-                          {event.status || "-"}
-                        </span>
-                      </td>
-                      <td>
-                        <strong>{event.provider}</strong>
-                        <small>{event.account}</small>
-                      </td>
-                      <td className="mono">
-                        {event.fast ? (
-                          <Zap
-                            size={13}
-                            role="img"
-                            aria-label="Sent with the priority service tier"
-                            data-testid="fast-marker"
-                            style={{ verticalAlign: "-2px", marginRight: "4px" }}
-                          />
-                        ) : null}
-                        {event.model}
-                      </td>
-                      <td className="num">{event["total-tokens"].toLocaleString("en-US")}</td>
-                      <td className="num">{event["latency-ms"].toLocaleString("en-US")} ms</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="durable-log-detail-trigger"
-                          aria-label={`View ${event["event-id"]} details`}
-                          onClick={() => void openDetail(event)}
-                        >
-                          {event["event-id"]}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {visibleEvents.map((event) => {
+                    const tone = statusTone(event);
+                    const isSelected = selected?.["event-id"] === event["event-id"];
+                    return (
+                      <tr
+                        key={event["event-id"]}
+                        data-provider={normalizeProviderKey(event.provider)}
+                        data-status-tone={tone}
+                        data-selected={isSelected ? "true" : undefined}
+                        data-fast={event.fast ? "true" : undefined}
+                      >
+                        <td className="dim mono">{formatTime(event["occurred-at-ms"])}</td>
+                        <td>
+                          <span className={`badge badge-${tone}`}>{event.status || "-"}</span>
+                        </td>
+                        <td>
+                          <strong>{event.provider}</strong>
+                          <small>{event.account}</small>
+                        </td>
+                        <td className="mono">
+                          {event.fast ? (
+                            <Zap
+                              size={12}
+                              role="img"
+                              className="durable-fast-icon"
+                              aria-label="Sent with the priority service tier"
+                              data-testid="fast-marker"
+                            />
+                          ) : null}
+                          {event.model}
+                        </td>
+                        <td className="num mono">
+                          {event["total-tokens"].toLocaleString("en-US")}
+                        </td>
+                        <td className="num mono">
+                          {event["latency-ms"].toLocaleString("en-US")} ms
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="durable-log-detail-trigger mono"
+                            aria-label={`View ${event["event-id"]} details`}
+                            onClick={() => void openDetail(event)}
+                          >
+                            {event["event-id"]}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {visibleEvents.length === 0 && !actionError ? (
@@ -653,12 +694,14 @@ export function DurableLogs({
             ) : null}
             {proxyRecords.map(({ record, rowKey }) => {
               const event = (record as Record<string, unknown>).event;
+              const eventName = typeof event === "string" ? event : null;
+              const level = proxyLevel(eventName, record.message ?? "");
               return (
-                <article key={rowKey}>
+                <article key={rowKey} data-level={level} data-event={eventName ?? undefined}>
                   <time>
                     {record.timestamp ? proxyTimeFormatter.format(record.timestamp * 1000) : "-"}
                   </time>
-                  {typeof event === "string" ? <strong>{event}</strong> : null}
+                  {eventName ? <strong>{eventName}</strong> : null}
                   <span>{record.message ?? "-"}</span>
                 </article>
               );
@@ -676,7 +719,12 @@ export function DurableLogs({
       </section>
 
       {selected ? (
-        <section className="durable-log-detail" aria-label="Request detail">
+        <section
+          className="durable-log-detail"
+          aria-label="Request detail"
+          data-status-tone={statusTone(selected)}
+          data-provider={normalizeProviderKey(selected.provider)}
+        >
           <header>
             <h2>Request detail</h2>
             <Button aria-label="Close request detail" onClick={() => setSelected(null)}>
@@ -706,7 +754,7 @@ export function DurableLogs({
             </div>
             <div>
               <dt>Status</dt>
-              <dd>{selected.status}</dd>
+              <dd data-tone={statusTone(selected)}>{selected.status}</dd>
             </div>
             <div>
               <dt>Occurred</dt>

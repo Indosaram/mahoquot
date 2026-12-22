@@ -1,0 +1,1210 @@
+/* ==========================================================================
+   OpenGestalt v4.2 — Settings, Agents, Shared Keys, Tunnel & TOTP Vault
+   Precision studio control deck aesthetic with layered surface elevation,
+   specular top hairlines, semantic accent rails, tabular-nums telemetry,
+   WCAG 2.2 AA contrast in dark + light themes, and zero-overflow 390px reflow.
+   ========================================================================== */
+
+/* Surface-local semantic accents (complement shell.css tokens) */
+:root {
+  --settings-frosted-bg: rgba(11, 12, 16, 0.84);
+  --settings-card-bg: linear-gradient(180deg, #17181d 0%, #131418 100%);
+  --settings-card-border: rgba(255, 255, 255, 0.1);
+  --settings-card-border-hover: rgba(255, 255, 255, 0.18);
+  --settings-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 10px 26px -14px
+    rgba(0, 0, 0, 0.78);
+  --settings-well-bg: rgba(0, 0, 0, 0.24);
+  --settings-row-hover: rgba(255, 255, 255, 0.032);
+  --settings-accent-gateway: #f0801a;
+  --settings-accent-gateway-dim: rgba(240, 128, 26, 0.14);
+  --settings-accent-proxy: #38bdf8;
+  --settings-accent-proxy-dim: rgba(56, 189, 248, 0.13);
+  --settings-accent-agents: #a78bfa;
+  --settings-accent-agents-dim: rgba(167, 139, 250, 0.13);
+  --settings-accent-security: #3fb950;
+  --settings-accent-security-dim: rgba(63, 185, 80, 0.13);
+  --settings-accent-storage: #94a3b8;
+  --settings-accent-storage-dim: rgba(148, 163, 184, 0.13);
+  --settings-track-bg: rgba(255, 255, 255, 0.09);
+  --settings-code-bg: rgba(255, 255, 255, 0.055);
+  --settings-code-fg: #f8fafc;
+  --settings-danger-border: rgba(248, 81, 73, 0.44);
+  --settings-danger-bg: rgba(248, 81, 73, 0.11);
+  --settings-danger-fg: #ff8b83;
+}
+
+:root[data-theme="light"] {
+  --settings-frosted-bg: rgba(244, 245, 249, 0.88);
+  --settings-card-bg: linear-gradient(180deg, #ffffff 0%, #fafbfd 100%);
+  --settings-card-border: rgba(15, 23, 42, 0.13);
+  --settings-card-border-hover: rgba(15, 23, 42, 0.23);
+  --settings-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 2px 6px rgba(15, 23, 42, 0.04),
+    0 10px 24px -14px rgba(15, 23, 42, 0.14);
+  --settings-well-bg: rgba(15, 23, 42, 0.035);
+  --settings-row-hover: rgba(15, 23, 42, 0.03);
+  --settings-accent-gateway: #b84c00;
+  --settings-accent-gateway-dim: rgba(194, 84, 0, 0.11);
+  --settings-accent-proxy: #0369a1;
+  --settings-accent-proxy-dim: rgba(3, 105, 161, 0.11);
+  --settings-accent-agents: #6d28d9;
+  --settings-accent-agents-dim: rgba(109, 40, 217, 0.1);
+  --settings-accent-security: #156f30;
+  --settings-accent-security-dim: rgba(21, 111, 48, 0.1);
+  --settings-accent-storage: #475569;
+  --settings-accent-storage-dim: rgba(71, 85, 105, 0.1);
+  --settings-track-bg: rgba(15, 23, 42, 0.1);
+  --settings-code-bg: rgba(15, 23, 42, 0.06);
+  --settings-code-fg: #0f172a;
+  --settings-danger-border: rgba(185, 28, 28, 0.36);
+  --settings-danger-bg: rgba(185, 28, 28, 0.07);
+  --settings-danger-fg: #991b1b;
+}
+
+/* --------------------------------------------------------------------------
+   Outer settings deck container
+   -------------------------------------------------------------------------- */
+.settings {
+  max-width: 1180px;
+  min-width: 0;
+  display: grid;
+  gap: 20px;
+  align-content: start;
+}
+
+.settings-body {
+  display: grid;
+  gap: 32px;
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Sticky frosted section jump bar
+   -------------------------------------------------------------------------- */
+.settings-jump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  padding: 10px 14px;
+  margin: 0 -2px;
+  background: var(--settings-frosted-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--settings-card-border);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 20px -14px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="light"] .settings-jump {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 6px 18px -12px rgba(15, 23, 42, 0.14);
+}
+
+.settings-find-field {
+  flex: 0 1 220px;
+  min-width: 140px;
+}
+
+.settings-find-field input {
+  width: 100%;
+  font-size: 12.5px;
+  padding: 6px 11px;
+  min-height: 32px;
+  border-radius: 8px;
+  background: var(--settings-well-bg);
+  border-color: var(--settings-card-border);
+}
+
+.settings-find-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-find-status button {
+  color: var(--accent-fg);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.settings-jump-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.settings-jump-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-jump-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow
+    140ms ease;
+}
+
+@media (hover: hover) {
+  .settings-jump-link:hover:not(.active) {
+    background: var(--settings-row-hover);
+    border-color: var(--settings-card-border);
+    color: var(--fg);
+  }
+}
+
+.settings-jump-link.active {
+  background: var(--accent-dim);
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  color: var(--accent-fg);
+  font-weight: 650;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+/* --------------------------------------------------------------------------
+   Five architectural settings domains with semantic left accent rails
+   -------------------------------------------------------------------------- */
+.settings-section {
+  --domain-accent: var(--accent);
+  --domain-accent-dim: var(--accent-dim);
+  scroll-margin-top: 88px;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px 28px;
+  padding-top: 28px;
+  border-top: 1px solid var(--settings-card-border);
+}
+
+.settings-section:first-child {
+  padding-top: 6px;
+  border-top: 0;
+}
+
+#settings-gateway {
+  --domain-accent: var(--settings-accent-gateway);
+  --domain-accent-dim: var(--settings-accent-gateway-dim);
+}
+
+#settings-proxy {
+  --domain-accent: var(--settings-accent-proxy);
+  --domain-accent-dim: var(--settings-accent-proxy-dim);
+}
+
+#settings-agents {
+  --domain-accent: var(--settings-accent-agents);
+  --domain-accent-dim: var(--settings-accent-agents-dim);
+}
+
+#settings-security {
+  --domain-accent: var(--settings-accent-security);
+  --domain-accent-dim: var(--settings-accent-security-dim);
+}
+
+#settings-storage {
+  --domain-accent: var(--settings-accent-storage);
+  --domain-accent-dim: var(--settings-accent-storage-dim);
+}
+
+.settings-section-head {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--domain-accent);
+}
+
+.settings-section-head h2 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  color: var(--fg);
+}
+
+.settings-section-head p {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-dim);
+  max-width: 30ch;
+}
+
+.settings-section-cards {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Elevated settings cards & row cards (specular top edge, no nested boxes)
+   -------------------------------------------------------------------------- */
+.settings .settings-card,
+.settings .settings-row-card {
+  min-width: 0;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 13px;
+  background: var(--settings-card-bg);
+  box-shadow: var(--settings-card-shadow);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.settings .settings-card:hover,
+.settings .settings-row-card:hover {
+  border-color: var(--settings-card-border-hover);
+}
+
+.settings .settings-card {
+  padding: 18px 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.settings .settings-row-card {
+  padding: 16px 20px;
+}
+
+.settings .settings-compact-card {
+  padding: 16px 20px;
+  gap: 12px;
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.settings-card-head h3 {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.settings-card-head p {
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  line-height: 1.4;
+}
+
+.settings-icon,
+.connection-orb {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--domain-accent, var(--accent)) 32%, transparent);
+  background: var(--domain-accent-dim, var(--accent-dim));
+  color: var(--domain-accent, var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.connection-orb.online {
+  border-color: color-mix(in srgb, var(--ok) 42%, transparent);
+  background: var(--ok-dim);
+  color: var(--ok);
+}
+
+.connection-orb.starting,
+.connection-orb.loading {
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+
+.connection-orb.stopped,
+.connection-orb.relay-locked {
+  border-color: color-mix(in srgb, var(--bad) 42%, transparent);
+  background: var(--bad-dim);
+  color: var(--bad);
+}
+
+/* Gateway lifecycle card with crisp status rail */
+.gateway-process-card {
+  position: relative;
+  overflow: hidden;
+  border-left: 3px solid var(--domain-accent);
+}
+
+.gateway-process-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-row-copy h3 {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.settings-row-copy p {
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+
+.settings-inline-select {
+  min-width: 148px;
+  max-width: 220px;
+}
+
+/* Constrained form inputs per DESIGN.md contract */
+.settings .connection-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.settings .proxy-scalars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.settings .field {
+  min-width: 0;
+  gap: 5px;
+}
+
+.settings .field > span,
+.settings .field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.settings .field small {
+  font-size: 11.5px;
+  color: var(--fg-faint);
+  line-height: 1.4;
+}
+
+.settings .input {
+  width: 100%;
+  max-width: 100%;
+  min-height: 36px;
+  background: var(--settings-well-bg);
+  border: 1px solid var(--settings-card-border);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.settings .secret-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings .connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings .connection-actions span {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+/* Clean non-nested toggle rows (horizontal hairlines only, no inner boxes) */
+.settings .settings-toggle-list-clean,
+.settings .settings-toggle-list {
+  display: grid;
+  gap: 0;
+}
+
+.settings .toggle-field {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 4px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.settings .toggle-field:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.settings .toggle-field:last-child {
+  padding-bottom: 4px;
+}
+
+@media (hover: hover) {
+  .settings .toggle-field:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.settings .toggle-field > span strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.settings .toggle-field > span small {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+/* Tactile native toggle appearance for checkboxes inside toggle-field & switch chip */
+.settings .toggle-field > input[type="checkbox"],
+.settings .settings-switch-chip > input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.settings .settings-switch-chip {
+  background: var(--settings-well-bg);
+  border: 1px solid var(--settings-card-border);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.settings .settings-switch-chip:has(input:checked) {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: var(--ok-dim);
+  color: var(--fg);
+}
+
+/* --------------------------------------------------------------------------
+   Per-provider proxy routing (clean hairline rows, no nested toggle boxes)
+   -------------------------------------------------------------------------- */
+.settings .provider-proxy-list {
+  display: grid;
+  gap: 0;
+}
+
+.settings .provider-proxy-item {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  border-top: 1px solid var(--line-soft);
+  padding: 6px 0;
+}
+
+.settings .provider-proxy-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.settings .provider-proxy-name {
+  text-transform: capitalize;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.settings .provider-proxy-details {
+  padding: 8px 12px 12px 14px;
+  margin: 4px 0 6px;
+  border-left: 2px solid color-mix(in srgb, var(--settings-accent-proxy) 55%, transparent);
+  background: var(--settings-well-bg);
+  border-radius: 0 8px 8px 0;
+  display: grid;
+  gap: 10px;
+}
+
+.settings .provider-proxy-details .toggle-field {
+  padding: 4px 0 8px;
+}
+
+/* --------------------------------------------------------------------------
+   Account scheduling order rows
+   -------------------------------------------------------------------------- */
+.settings .scheduler-order {
+  display: grid;
+  gap: 0;
+}
+
+.settings .scheduler-order-row {
+  padding: 10px 6px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.settings .scheduler-order-row:first-child {
+  border-top: 0;
+}
+
+@media (hover: hover) {
+  .settings .scheduler-order-row:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.settings .scheduler-rank {
+  min-width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--settings-well-bg);
+  border: 1px solid var(--line-soft);
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .scheduler-remaining {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   TunnelCard status indicator & warning banner
+   -------------------------------------------------------------------------- */
+.settings .tunnel-card[data-running="true"],
+.settings .tunnel-card:has(.badge-warn) {
+  border-color: color-mix(in srgb, var(--warn) 46%, transparent);
+}
+
+.settings .tunnel-warning {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  border-left: 3px solid var(--warn);
+  border-radius: 9px;
+  background: var(--warn-dim);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+
+.settings .tunnel-warning strong {
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.settings .tunnel-warning span {
+  color: color-mix(in srgb, var(--fg) 84%, var(--warn));
+}
+
+.settings .tunnel-url-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 9px;
+  background: var(--settings-well-bg);
+}
+
+.settings .tunnel-url-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--settings-code-fg);
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------------------------
+   SharedKeysCard rows, meter bars, and scope chips
+   -------------------------------------------------------------------------- */
+.settings .shared-key-row {
+  padding: 14px 6px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.settings .shared-key-row:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+@media (hover: hover) {
+  .settings .shared-key-row:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.settings .shared-key-identity strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.settings .shared-key-prefix-copy code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--settings-code-bg);
+  color: var(--fg-dim);
+}
+
+.settings .shared-key-usage .quota-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--settings-track-bg);
+  overflow: hidden;
+  border: 0;
+}
+
+.settings .shared-key-usage .quota-track i {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ok) 0%, #56d364 100%);
+  transition: width 240ms ease;
+}
+
+.settings .shared-key-usage .quota-track i[data-tone="warn"] {
+  background: linear-gradient(90deg, var(--warn) 0%, #e3b341 100%);
+}
+
+.settings .shared-key-usage .quota-track i[data-tone="bad"] {
+  background: linear-gradient(90deg, var(--bad) 0%, #ff7b72 100%);
+}
+
+.settings .shared-key-usage-meta {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .shared-key-usage-meta small {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.settings .shared-key-scopes {
+  gap: 6px 14px;
+}
+
+.settings .shared-key-scopes > div {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--settings-well-bg);
+  border: 1px solid var(--line-soft);
+}
+
+.settings .shared-key-scopes dt {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-faint);
+}
+
+.settings .shared-key-scopes dd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--fg);
+}
+
+.settings .scope-chip {
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--settings-well-bg);
+  border: 1px solid var(--settings-card-border);
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.settings .scope-chip[data-checked="true"] {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: var(--accent-dim);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.shared-key-reveal {
+  background: var(--settings-well-bg);
+  border: 1px solid var(--settings-card-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.shared-key-reveal code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--settings-code-fg);
+}
+
+/* --------------------------------------------------------------------------
+   AgentsSurface CLI integration cards, conflict banners & Codex launcher
+   -------------------------------------------------------------------------- */
+.settings .agents-content {
+  gap: 16px;
+}
+
+.settings .settings-subgroup-head h3 {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+
+.settings .settings-subgroup-head p {
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+
+.settings .agents-grid {
+  gap: 14px;
+}
+
+.settings .agent-card {
+  border: 1px solid var(--settings-card-border);
+  border-radius: 13px;
+  background: var(--settings-card-bg);
+  box-shadow: var(--settings-card-shadow);
+  padding: 16px 18px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.settings .agent-card:hover {
+  border-color: var(--settings-card-border-hover);
+}
+
+.settings .agent-card:has(.badge-ok) {
+  border-top: 2px solid var(--ok);
+}
+
+.settings .agent-card:has(.badge-bad) {
+  border-top: 2px solid var(--bad);
+}
+
+.settings .agent-card:has(.badge-warn) {
+  border-top: 2px solid var(--warn);
+}
+
+.settings .agent-glyph {
+  border: 1px solid color-mix(in srgb, var(--settings-accent-agents) 36%, transparent);
+  background: var(--settings-accent-agents-dim);
+  color: var(--settings-accent-agents);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.settings .agent-card header h4 {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.settings .agent-card header p {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+
+.settings .agent-conflict {
+  border: 1px solid var(--settings-danger-border);
+  border-left: 3px solid var(--bad);
+  background: var(--settings-danger-bg);
+  color: var(--settings-danger-fg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.48;
+}
+
+.settings .agent-preview {
+  background: var(--settings-well-bg);
+  border: 1px solid var(--settings-card-border);
+  border-radius: 9px;
+  padding: 12px;
+}
+
+.settings .agent-preview dd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--fg);
+}
+
+.settings .codex-instance-row {
+  padding: 10px 8px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.settings .codex-instance-row:first-child {
+  border-top: 0;
+}
+
+@media (hover: hover) {
+  .settings .codex-instance-row:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.settings .codex-instance-meta span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   TOTP Vault & Quick Access — bold spaced OTP codes + crisp countdown bar
+   -------------------------------------------------------------------------- */
+.totp-vault-card,
+.totp-quick-access {
+  border: 1px solid var(--settings-card-border);
+  border-radius: 13px;
+  background: var(--settings-card-bg);
+  box-shadow: var(--settings-card-shadow);
+  padding: 18px 20px;
+}
+
+.totp-vault-card-head h3 {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.totp-vault-timer,
+.totp-countdown-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.totp-countdown-track {
+  width: 54px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--settings-track-bg);
+  overflow: hidden;
+  display: inline-block;
+}
+
+.totp-countdown-track-lg {
+  width: 76px;
+  height: 6px;
+}
+
+.totp-countdown-track > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ok) 0%, #56d364 100%);
+  transition: width 320ms linear, background-color 180ms ease;
+}
+
+.totp-countdown-track > i[data-urgent="true"] {
+  background: linear-gradient(90deg, var(--bad) 0%, #ff7b72 100%);
+}
+
+.totp-vault-timer .badge[data-urgent="true"] {
+  color: var(--bad);
+  border-color: var(--settings-danger-border);
+  background: var(--settings-danger-bg);
+}
+
+.totp-entry {
+  padding: 12px 6px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.totp-entry:first-child {
+  border-top: 0;
+  padding-top: 6px;
+}
+
+@media (hover: hover) {
+  .totp-entry:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.totp-inline-code {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--settings-card-border));
+  border-radius: 9px;
+  background: var(--settings-well-bg);
+  color: var(--accent-fg);
+  transition: border-color 140ms ease, background-color 140ms ease, transform 90ms ease;
+}
+
+@media (hover: hover) {
+  .totp-inline-code:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+}
+
+.totp-inline-code code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+}
+
+.totp-code-button {
+  border: 1px solid var(--settings-card-border);
+  border-radius: 10px;
+  background: var(--settings-well-bg);
+  padding: 10px 12px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.totp-code-button code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--accent-fg);
+}
+
+.totp-vault-card input,
+.totp-vault-card textarea,
+.totp-entry input {
+  background: var(--settings-well-bg);
+  border-color: var(--settings-card-border);
+}
+
+/* --------------------------------------------------------------------------
+   Storage, Model Pricing & Destructive Action / Dialog polish
+   -------------------------------------------------------------------------- */
+.settings .model-price-table-row {
+  padding: 11px 6px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+
+.settings .model-price-table-row:first-child {
+  border-top: 0;
+}
+
+@media (hover: hover) {
+  .settings .model-price-table-row:hover {
+    background: var(--settings-row-hover);
+  }
+}
+
+.settings .model-price-estimate strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  color: var(--fg);
+}
+
+.settings .button.danger,
+.history-dialog .button.danger {
+  border-color: var(--settings-danger-border);
+  background: var(--settings-danger-bg);
+  color: var(--settings-danger-fg);
+  font-weight: 600;
+}
+
+.history-dialog {
+  border: 1px solid var(--settings-danger-border);
+  border-top: 3px solid var(--bad);
+  border-radius: 14px;
+  background: var(--settings-card-bg);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="light"] .history-dialog {
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+}
+
+/* --------------------------------------------------------------------------
+   Responsive layout — crisp mobile stack with zero horizontal overflow at 390px
+   -------------------------------------------------------------------------- */
+@media (max-width: 980px) {
+  .settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding-top: 22px;
+  }
+
+  .settings-section-head {
+    padding: 0 0 8px 12px;
+  }
+
+  .settings-section-head p {
+    max-width: 65ch;
+  }
+}
+
+@media (max-width: 860px) {
+  .settings .proxy-scalars-grid,
+  .settings .connection-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .settings-jump {
+    top: 48px;
+    padding: 8px 10px;
+    margin: 0;
+    border-radius: 10px;
+  }
+
+  .settings-jump-title {
+    display: none;
+  }
+
+  .settings-find-field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .settings .settings-card,
+  .settings .settings-row-card,
+  .totp-vault-card,
+  .totp-quick-access {
+    padding: 14px 14px;
+  }
+
+  .settings .tunnel-url-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings .secret-input-row {
+    flex-wrap: wrap;
+  }
+
+  .settings .secret-input-row .input {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  .totp-entry {
+    gap: 8px;
+  }
+
+  .totp-inline-code code {
+    font-size: 14.5px;
+    letter-spacing: 0.1em;
+  }
+
+  .settings .settings-section {
+    scroll-margin-top: 190px;
+  }
+}
+
+@media (max-width: 480px) {
+  .settings .settings-card-head {
+    flex-wrap: wrap;
+  }
+
+  .settings .shared-key-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .settings .shared-key-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .settings .scheduler-order-row {
+    flex-wrap: wrap;
+  }
+
+  .settings .scheduler-order-actions {
+    margin-left: auto;
+  }
+
+  .settings .codex-instance-row {
+    flex-wrap: wrap;
+  }
+
+  .settings .agent-card header {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .settings .agent-card header .badge {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .totp-countdown-track-lg {
+    width: 48px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Reduced motion safety
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .settings-jump-link,
+  .settings .settings-card,
+  .settings .settings-row-card,
+  .settings .toggle-field,
+  .settings .settings-switch-chip,
+  .settings .scheduler-order-row,
+  .settings .shared-key-row,
+  .settings .shared-key-usage .quota-track i,
+  .settings .scope-chip,
+  .settings .agent-card,
+  .settings .codex-instance-row,
+  .totp-countdown-track > i,
+  .totp-entry,
+  .totp-inline-code,
+  .totp-code-button,
+  .settings .model-price-table-row {
+    transition: none;
+  }
+}

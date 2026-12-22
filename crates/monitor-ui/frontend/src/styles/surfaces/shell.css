@@ -1,0 +1,256 @@
+/* ==========================================================================
+   OpenGestalt v4.2 — Studio Command Center Shared Shell & Design System
+   Preserves all WCAG 2.2 AA contrast contracts, single-scroll-owner geometry,
+   and prefers-reduced-motion invariants.
+   ========================================================================== */
+
+:root {
+  --studio-grid-dot: rgba(255, 255, 255, 0.045);
+  --studio-surface-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(255, 255, 255, 0) 48%
+  );
+  --studio-card-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 8px 24px -12px
+    rgba(0, 0, 0, 0.72);
+  --studio-card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 12px 28px -10px
+    rgba(0, 0, 0, 0.85);
+  --studio-accent-glow: 0 0 0 1px rgba(240, 128, 26, 0.32), 0 6px 20px -8px rgba(240, 128, 26, 0.42);
+  --studio-info: #38bdf8;
+  --studio-info-dim: rgba(56, 189, 248, 0.14);
+  --studio-elevated-border: rgba(255, 255, 255, 0.11);
+  --studio-recessed: #090a0d;
+  --studio-sidebar-bg: #0e0f13;
+  --studio-topbar-bg: rgba(14, 15, 19, 0.86);
+}
+
+:root[data-theme="light"] {
+  --studio-grid-dot: rgba(17, 24, 39, 0.065);
+  --studio-surface-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0) 50%
+  );
+  --studio-card-shadow: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 2px 6px rgba(15, 23, 42, 0.05), 0
+    8px 20px -12px rgba(15, 23, 42, 0.12);
+  --studio-card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 1) inset, 0 4px 12px
+    rgba(15, 23, 42, 0.08), 0 12px 24px -10px rgba(15, 23, 42, 0.16);
+  --studio-accent-glow: 0 0 0 1px rgba(194, 84, 0, 0.28), 0 6px 16px -8px rgba(194, 84, 0, 0.34);
+  --studio-info: #0369a1;
+  --studio-info-dim: rgba(3, 105, 161, 0.11);
+  --studio-elevated-border: rgba(15, 23, 42, 0.14);
+  --studio-recessed: #eceff4;
+  --studio-sidebar-bg: #f8f9fb;
+  --studio-topbar-bg: rgba(248, 249, 251, 0.88);
+}
+
+/* Precision studio canvas with ultra-subtle dot-matrix calibration grid */
+.app {
+  background-color: var(--studio-recessed);
+}
+
+.app > main,
+.workspace-main,
+main.content,
+.main {
+  background-color: var(--studio-recessed);
+  background-image: radial-gradient(
+      circle at 18% 0%,
+      rgba(var(--accent-rgb), 0.055) 0%,
+      transparent 42%
+    ), radial-gradient(var(--studio-grid-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
+  background-position: 0 0, -1px -1px;
+}
+
+/* Sidebar: machined instrument rail */
+.sidebar {
+  background: var(--studio-sidebar-bg);
+  border-right: 1px solid var(--studio-elevated-border);
+  box-shadow: 1px 0 0 rgba(0, 0, 0, 0.08);
+}
+
+.brand {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.brand-mark {
+  background: linear-gradient(145deg, var(--accent) 0%, #c95d06 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 12px -4px rgba(var(--accent-rgb), 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.brand strong {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+
+.brand small {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Navigation items with precision left indicator rail */
+.nav-item {
+  position: relative;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform
+    120ms ease;
+}
+
+.nav-item:hover:not(.active) {
+  background: rgba(var(--fg-rgb), 0.045);
+  border-color: var(--line-soft);
+}
+
+.nav-item.active {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--accent-rgb), 0.16) 0%,
+    rgba(var(--accent-rgb), 0.06) 100%
+  );
+  border-color: rgba(var(--accent-rgb), 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  font-weight: 600;
+}
+
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.65);
+}
+
+.sidebar-foot {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+
+/* Topbar: translucent frosted console header */
+.topbar {
+  background: var(--studio-topbar-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--studio-elevated-border);
+}
+
+.topbar h1 {
+  letter-spacing: -0.028em;
+  font-weight: 700;
+}
+
+/* Elevated Instrument Cards */
+.card {
+  background: var(--panel);
+  background-image: var(--studio-surface-sheen);
+  border: 1px solid var(--studio-elevated-border);
+  box-shadow: var(--studio-card-shadow);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.card:hover {
+  border-color: rgba(var(--fg-rgb), 0.16);
+}
+
+/* Tactile Buttons */
+.button {
+  border: 1px solid var(--studio-elevated-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.16);
+  font-weight: 500;
+  transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease, transform
+    90ms ease;
+}
+
+.button:hover:not(:disabled) {
+  border-color: rgba(var(--fg-rgb), 0.24);
+}
+
+.button-primary {
+  background: linear-gradient(180deg, var(--accent) 0%, #d4650c 100%);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px -4px rgba(var(--accent-rgb), 0.55);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+:root[data-theme="light"] .button-primary {
+  background: linear-gradient(180deg, #d15d00 0%, #b04b00 100%);
+  color: #ffffff;
+}
+
+.button-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 18px -4px rgba(var(--accent-rgb), 0.65);
+}
+
+.button-ghost {
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.button-ghost:hover:not(:disabled) {
+  border-color: var(--line);
+}
+
+/* Crisp Telemetry Badges */
+.badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.015em;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+
+.badge-ok {
+  border-color: rgba(63, 185, 80, 0.34);
+}
+
+.badge-warn {
+  border-color: rgba(210, 153, 34, 0.36);
+}
+
+.badge-bad {
+  border-color: rgba(248, 81, 73, 0.38);
+}
+
+.badge-neutral {
+  border-color: var(--line);
+}
+
+/* Inputs & Selects */
+.input {
+  border: 1px solid var(--studio-elevated-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+:root[data-theme="light"] .input {
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
+  outline: none;
+}
+
+/* Mobile bottom nav polish */
+.mobile-nav {
+  background: var(--studio-topbar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid var(--studio-elevated-border);
+}
+
+.mobile-nav button.active {
+  color: var(--accent-fg);
+  font-weight: 650;
+}

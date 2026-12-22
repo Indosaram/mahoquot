@@ -1,0 +1,867 @@
+/* OpenGestalt v4.2 — overview surface overrides
+   Aesthetic: app-workspace Human-Pro manifold (Linear / Stripe / Teenage Engineering).
+   Dual-theme WCAG 2.2 AA (>= 4.5:1) contrast in dark (:root) and light (:root[data-theme="light"]). */
+
+/* ── Scoped semantic telemetry tokens ──────────────────────────────────────── */
+:root {
+  --ov-surface: #131318;
+  --ov-surface-elevated: #17171d;
+  --ov-surface-well: #0d0d11;
+  --ov-surface-header: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.032) 0%,
+      rgba(255, 255, 255, 0.008) 100%
+    ), #18181f;
+  --ov-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --ov-specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --ov-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.36), 0 8px 24px -16px rgba(0, 0, 0, 0.65);
+  --ov-shadow-well: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --ov-border: #2c2c35;
+  --ov-border-strong: #393946;
+  --ov-border-subtle: #21212a;
+  --ov-grid-line: rgba(255, 255, 255, 0.038);
+  --ov-grid-major: rgba(255, 255, 255, 0.068);
+  --ov-dot: rgba(255, 255, 255, 0.055);
+  --ov-kpi-req: #f0801a;
+  --ov-kpi-req-tint: rgba(240, 128, 26, 0.09);
+  --ov-kpi-ok: #3fb950;
+  --ov-kpi-ok-tint: rgba(63, 185, 80, 0.085);
+  --ov-kpi-bad: #f85149;
+  --ov-kpi-bad-tint: rgba(248, 81, 73, 0.12);
+  --ov-kpi-flight: #38bdf8;
+  --ov-kpi-flight-tint: rgba(56, 189, 248, 0.08);
+  --ov-kpi-p50: #818cf8;
+  --ov-kpi-p50-tint: rgba(129, 140, 248, 0.08);
+  --ov-kpi-p90: #e3a008;
+  --ov-kpi-p90-tint: rgba(227, 160, 8, 0.085);
+  --ov-share-fill: rgba(240, 128, 26, 0.14);
+  --ov-share-bar: rgba(240, 128, 26, 0.52);
+  --ov-row-hover: rgba(255, 255, 255, 0.038);
+  --ov-row-focus: rgba(240, 128, 26, 0.12);
+  --ov-label: #b4b4c0;
+  --ov-mono-meta: #a8a8b5;
+  --ov-pill-bg: #25252f;
+  --ov-pill-fg: #f4f4f8;
+  --ov-pill-border: #3d3d4a;
+}
+
+:root[data-theme="light"] {
+  --ov-surface: #ffffff;
+  --ov-surface-elevated: #fcfcfd;
+  --ov-surface-well: #f2f3f7;
+  --ov-surface-header: linear-gradient(180deg, #fafbfe 0%, #f1f3f8 100%);
+  --ov-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --ov-specular-strong: inset 0 1px 0 rgba(255, 255, 255, 1);
+  --ov-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 18px -12px rgba(15, 23, 42, 0.16);
+  --ov-shadow-well: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  --ov-border: #d4d8e1;
+  --ov-border-strong: #bfc5d1;
+  --ov-border-subtle: #e3e6ed;
+  --ov-grid-line: rgba(15, 23, 42, 0.045);
+  --ov-grid-major: rgba(15, 23, 42, 0.085);
+  --ov-dot: rgba(15, 23, 42, 0.06);
+  --ov-kpi-req: #c25400;
+  --ov-kpi-req-tint: rgba(194, 84, 0, 0.075);
+  --ov-kpi-ok: #156f30;
+  --ov-kpi-ok-tint: rgba(21, 111, 48, 0.07);
+  --ov-kpi-bad: #cf222e;
+  --ov-kpi-bad-tint: rgba(207, 34, 46, 0.09);
+  --ov-kpi-flight: #0369a1;
+  --ov-kpi-flight-tint: rgba(3, 105, 161, 0.065);
+  --ov-kpi-p50: #4338ca;
+  --ov-kpi-p50-tint: rgba(67, 56, 202, 0.065);
+  --ov-kpi-p90: #8c5d00;
+  --ov-kpi-p90-tint: rgba(140, 93, 0, 0.07);
+  --ov-share-fill: rgba(194, 84, 0, 0.09);
+  --ov-share-bar: rgba(194, 84, 0, 0.45);
+  --ov-row-hover: rgba(15, 23, 42, 0.032);
+  --ov-row-focus: rgba(194, 84, 0, 0.095);
+  --ov-label: #475060;
+  --ov-mono-meta: #4f5866;
+  --ov-pill-bg: #ffffff;
+  --ov-pill-fg: #111827;
+  --ov-pill-border: #c5cbd6;
+}
+
+/* ── Root overview container ───────────────────────────────────────────────── */
+.minimal-dashboard.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ── 1. Machined control strip ─────────────────────────────────────────────── */
+.minimal-dashboard .overview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--ov-border);
+  border-radius: 10px;
+  background: var(--ov-surface-header);
+  box-shadow: var(--ov-specular), var(--ov-shadow-card);
+  min-width: 0;
+}
+
+.minimal-dashboard .range-selector,
+.minimal-dashboard .overview-dimension-selector,
+.minimal-dashboard .overview-metric-selector {
+  width: fit-content;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--ov-border-subtle);
+  border-radius: 8px;
+  background: var(--ov-surface-well);
+  box-shadow: var(--ov-shadow-well);
+  min-width: 0;
+}
+
+.minimal-dashboard .range-selector label,
+.minimal-dashboard .overview-dimension-selector label,
+.minimal-dashboard .overview-metric-selector label {
+  position: relative;
+  cursor: pointer;
+  margin: 0;
+}
+
+.minimal-dashboard .range-selector span,
+.minimal-dashboard .overview-dimension-selector span,
+.minimal-dashboard .overview-metric-selector span {
+  display: block;
+  min-width: 40px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--ov-label);
+  font: 600 11px / 1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.01em;
+  text-align: center;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow
+    140ms ease;
+}
+
+@media (hover: hover) {
+  .minimal-dashboard .range-selector label:hover input:not(:checked) + span,
+  .minimal-dashboard .overview-dimension-selector label:hover input:not(:checked) + span,
+  .minimal-dashboard .overview-metric-selector label:hover input:not(:checked) + span {
+    color: var(--fg);
+    background: var(--ov-row-hover);
+  }
+}
+
+.minimal-dashboard .range-selector input:checked + span,
+.minimal-dashboard .overview-dimension-selector input:checked + span,
+.minimal-dashboard .overview-metric-selector input:checked + span {
+  background: var(--ov-pill-bg);
+  border-color: var(--ov-pill-border);
+  color: var(--ov-pill-fg);
+  box-shadow: var(--ov-specular-strong), 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.minimal-dashboard .range-selector input:checked + span {
+  border-bottom-color: var(--accent);
+}
+
+:root[data-theme="light"] .minimal-dashboard .range-selector input:checked + span,
+:root[data-theme="light"] .minimal-dashboard .overview-dimension-selector input:checked + span,
+:root[data-theme="light"] .minimal-dashboard .overview-metric-selector input:checked + span {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 1px 0 rgba(255, 255, 255, 0.9) inset;
+}
+
+.minimal-dashboard .overview-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent-dim);
+  color: var(--fg);
+  font: 600 11px / 1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  box-shadow: var(--ov-specular);
+  max-width: 100%;
+  min-width: 0;
+  transition: background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+
+.minimal-dashboard .overview-focus-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.minimal-dashboard .overview-focus-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+.minimal-dashboard .overview-focus-chip b {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+@media (hover: hover) {
+  .minimal-dashboard .overview-focus-chip:hover {
+    background: var(--ov-row-focus);
+    box-shadow: var(--ov-specular-strong), 0 0 0 1px var(--accent);
+  }
+  .minimal-dashboard .overview-focus-chip:hover b {
+    opacity: 1;
+  }
+}
+
+/* ── 2. Window Summary & 6 Studio KPI Cards ────────────────────────────────── */
+.minimal-dashboard .overview-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.minimal-dashboard .overview-summary > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 0 2px 6px;
+  margin: 0;
+  border-bottom: 1px solid var(--ov-border-subtle);
+}
+
+.minimal-dashboard .overview-summary > header h2 {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg);
+  margin: 0;
+}
+
+.minimal-dashboard .overview-summary > header output {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-well);
+  color: var(--ov-mono-meta);
+  font: 500 10.5px / 1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .minimal-kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  border: 0;
+  min-width: 0;
+}
+
+.minimal-dashboard .minimal-kpis > div {
+  --kpi-accent: var(--ov-border-strong);
+  --kpi-tint: transparent;
+  position: relative;
+  min-width: 0;
+  padding: 15px 16px 14px;
+  border: 1px solid var(--ov-border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--kpi-tint) 0%, transparent 62%), var(--ov-surface);
+  box-shadow: var(--ov-specular), var(--ov-shadow-card);
+  overflow: hidden;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+/* Distinct semantic top rail on every KPI card */
+.minimal-dashboard .minimal-kpis > div::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--kpi-accent);
+}
+
+/* Subtle architectural dot matrix on primary cards to enrich visual texture */
+.minimal-dashboard .minimal-kpis > .overview-kpi-primary {
+  background: radial-gradient(var(--ov-dot) 1px, transparent 1px) 0 0 / 12px 12px,
+    linear-gradient(180deg, var(--kpi-tint) 0%, transparent 72%), var(--ov-surface-elevated);
+}
+
+@media (hover: hover) {
+  .minimal-dashboard .minimal-kpis > div:hover {
+    border-color: var(--ov-border-strong);
+  }
+}
+
+.minimal-dashboard .minimal-kpis > div:first-child {
+  padding-left: 16px;
+}
+
+.minimal-dashboard .minimal-kpis > div:last-child {
+  border-right: 1px solid var(--ov-border);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="requests"],
+.minimal-dashboard .minimal-kpis > div:nth-child(1) {
+  --kpi-accent: var(--ov-kpi-req);
+  --kpi-tint: var(--ov-kpi-req-tint);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="success"],
+.minimal-dashboard .minimal-kpis > div:nth-child(2) {
+  --kpi-accent: var(--ov-kpi-ok);
+  --kpi-tint: var(--ov-kpi-ok-tint);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="failed"],
+.minimal-dashboard .minimal-kpis > div:nth-child(3) {
+  --kpi-accent: var(--ov-border-strong);
+  --kpi-tint: transparent;
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="failed"][data-tone="bad"],
+.minimal-dashboard .minimal-kpis > .overview-kpi-primary[data-tone="bad"] {
+  --kpi-accent: var(--ov-kpi-bad);
+  --kpi-tint: var(--ov-kpi-bad-tint);
+  border-color: rgba(var(--bad-rgb), 0.48);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="in-flight"],
+.minimal-dashboard .minimal-kpis > div:nth-child(4) {
+  --kpi-accent: var(--ov-kpi-flight);
+  --kpi-tint: var(--ov-kpi-flight-tint);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="p50"],
+.minimal-dashboard .minimal-kpis > div:nth-child(5) {
+  --kpi-accent: var(--ov-kpi-p50);
+  --kpi-tint: var(--ov-kpi-p50-tint);
+}
+
+.minimal-dashboard .minimal-kpis > div[data-kpi="p90"],
+.minimal-dashboard .minimal-kpis > div:nth-child(6) {
+  --kpi-accent: var(--ov-kpi-p90);
+  --kpi-tint: var(--ov-kpi-p90-tint);
+}
+
+.minimal-dashboard .minimal-kpis span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--ov-label);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.minimal-dashboard .minimal-kpis span::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--kpi-accent);
+  flex-shrink: 0;
+}
+
+.minimal-dashboard .minimal-kpis strong {
+  display: block;
+  color: var(--fg);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.minimal-dashboard .minimal-kpis > .overview-kpi-primary strong {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.minimal-dashboard .minimal-kpis > .overview-kpi-primary[data-tone="bad"] strong {
+  color: var(--bad);
+}
+
+.minimal-dashboard .minimal-kpis > div:not(.overview-kpi-primary) strong {
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.minimal-dashboard .minimal-kpis[data-state="loading"] {
+  opacity: 0.68;
+}
+
+/* ── 3. Request Activity Chart & Provider/Model Mix Cards ──────────────────── */
+.minimal-dashboard .overview-activity-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 0;
+  min-width: 0;
+}
+
+.minimal-dashboard .minimal-chart-section,
+.minimal-dashboard .minimal-provider-mix {
+  min-width: 0;
+  border: 1px solid var(--ov-border);
+  border-radius: 10px;
+  background: var(--ov-surface);
+  box-shadow: var(--ov-specular), var(--ov-shadow-card);
+  overflow: hidden;
+}
+
+.minimal-dashboard .minimal-chart-section > header,
+.minimal-dashboard .minimal-provider-mix > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-header);
+}
+
+.minimal-dashboard .minimal-chart-section h2,
+.minimal-dashboard .minimal-provider-mix h2 {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--fg);
+  margin: 0;
+}
+
+.minimal-dashboard .minimal-chart-section header span,
+.minimal-dashboard .minimal-provider-mix header span,
+.minimal-dashboard .overview-breakdown header .overview-token-header-meta > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-well);
+  color: var(--ov-mono-meta);
+  font: 600 10.5px / 1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .minimal-chart-section > .overview-breakdown-chart {
+  margin: 12px 14px 14px;
+  width: auto;
+}
+
+.minimal-dashboard .overview-breakdown-chart {
+  position: relative;
+  min-width: 0;
+  height: var(--chart-height, 250px);
+  padding: 12px 14px 10px;
+  border: 1px solid var(--ov-border-subtle);
+  border-radius: 8px;
+  background: linear-gradient(to right, var(--ov-grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(to bottom, var(--ov-grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(to bottom, var(--ov-grid-major) 1px, transparent 1px) 0 0 / 96px 96px,
+    var(--ov-surface-well);
+  box-shadow: var(--ov-shadow-well);
+  color: var(--ov-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .overview-breakdown-chart.overview-chart-loading {
+  border-style: dashed;
+  border-color: var(--ov-border-strong);
+  font: 500 11.5px / 1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.02em;
+}
+
+/* Provider / model / account mix card */
+.minimal-dashboard .overview-activity-group > .minimal-provider-mix {
+  padding-top: 0;
+  border-top: 1px solid var(--ov-border);
+}
+
+.minimal-dashboard .provider-mix-track {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  margin: 14px 14px 0;
+  padding: 1px;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-well);
+  box-shadow: var(--ov-shadow-well);
+}
+
+.minimal-dashboard .provider-mix-track i {
+  min-width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(0, 0, 0, 0.14) 100%);
+  transition: width 220ms ease;
+}
+
+.minimal-dashboard .provider-mix-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 8px;
+  margin: 0;
+  padding: 12px 14px 14px;
+  color: var(--ov-label);
+  font: 500 11px / 1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .provider-mix-labels span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--ov-border-subtle);
+  border-radius: 6px;
+  background: var(--ov-surface-elevated);
+  box-shadow: var(--ov-specular);
+  max-width: 100%;
+}
+
+.minimal-dashboard .provider-mix-labels .provider-mix-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.minimal-dashboard .provider-mix-labels strong {
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  font-weight: 600;
+}
+
+/* ── 4. Usage Breakdown Table Card ─────────────────────────────────────────── */
+.minimal-dashboard .overview-breakdown {
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--ov-border);
+  border-radius: 10px;
+  background: var(--ov-surface);
+  box-shadow: var(--ov-specular), var(--ov-shadow-card);
+  overflow: hidden;
+}
+
+.minimal-dashboard .overview-breakdown > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-header);
+}
+
+.minimal-dashboard .overview-breakdown h2 {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--fg);
+  margin: 0;
+}
+
+.minimal-dashboard .overview-token-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.minimal-dashboard .overview-token-partial-badge {
+  font: 700 10px / 1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--accent-fg);
+  background: var(--accent-dim);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.minimal-dashboard .overview-token-accounts {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+.minimal-dashboard .overview-token-table-wrapper {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+}
+
+.minimal-dashboard .overview-token-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .overview-token-table thead th {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ov-label);
+  background: var(--ov-surface-well);
+  border-bottom: 1px solid var(--ov-border);
+  padding: 9px 14px;
+  white-space: nowrap;
+}
+
+.minimal-dashboard .overview-token-table tbody tr {
+  position: relative;
+  border-bottom: 1px solid var(--ov-border-subtle);
+  background-image: linear-gradient(
+    to right,
+    var(--ov-share-bar) 0%,
+    var(--ov-share-bar) var(--row-share, 0%),
+    transparent var(--row-share, 0%)
+  );
+  background-repeat: no-repeat;
+  background-size: 100% 2px;
+  background-position: 0 100%;
+  transition: background-color 120ms ease;
+}
+
+.minimal-dashboard .overview-token-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.minimal-dashboard .overview-token-table tbody td {
+  padding: 10px 14px;
+  border-bottom: 0;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.minimal-dashboard .overview-token-col-account {
+  text-align: left;
+  min-width: 165px;
+}
+
+.minimal-dashboard .overview-token-col-num {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  min-width: 72px;
+  width: auto;
+}
+
+.minimal-dashboard .overview-token-total,
+.minimal-dashboard .overview-token-total strong {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.minimal-dashboard .overview-token-account-name {
+  color: var(--fg);
+  font-weight: 600;
+  max-width: 220px;
+}
+
+.minimal-dashboard .overview-breakdown-row-selectable {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .minimal-dashboard .overview-breakdown-row-selectable:hover {
+    background-color: var(--ov-row-hover);
+  }
+}
+
+.minimal-dashboard .overview-breakdown-row-selectable.is-focused {
+  background-color: var(--ov-row-focus);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.minimal-dashboard .overview-breakdown-row-other td,
+.minimal-dashboard .overview-token-row-unclassified td {
+  color: var(--ov-mono-meta);
+  font-style: italic;
+}
+
+.minimal-dashboard .overview-token-empty {
+  margin: 12px 14px 14px;
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--ov-label);
+  font: 500 11.5px / 1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px dashed var(--ov-border-strong);
+  border-radius: 8px;
+  background: radial-gradient(var(--ov-dot) 1px, transparent 1px) 0 0 / 14px 14px,
+    var(--ov-surface-well);
+}
+
+.minimal-dashboard .overview-breakdown-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-top: 1px solid var(--ov-border-subtle);
+  background: var(--ov-surface-header);
+  color: var(--ov-mono-meta);
+}
+
+.minimal-dashboard .overview-breakdown-page-status {
+  font: 500 11px / 1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-dashboard .overview-breakdown-page-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* ── 5. Responsive layout (tablet & 390px phone, zero horizontal overflow) ─── */
+@media (max-width: 960px) {
+  .minimal-dashboard .minimal-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .minimal-dashboard.overview {
+    gap: 14px;
+  }
+
+  .minimal-dashboard .overview-controls {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .minimal-dashboard .range-selector,
+  .minimal-dashboard .overview-dimension-selector,
+  .minimal-dashboard .overview-metric-selector {
+    width: 100%;
+  }
+
+  .minimal-dashboard .range-selector label,
+  .minimal-dashboard .overview-dimension-selector label,
+  .minimal-dashboard .overview-metric-selector label {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .minimal-dashboard .range-selector span,
+  .minimal-dashboard .overview-dimension-selector span,
+  .minimal-dashboard .overview-metric-selector span {
+    min-width: 0;
+    padding: 6px 4px;
+    font-size: 10.5px;
+  }
+
+  .minimal-dashboard .overview-focus-chip {
+    margin-left: 0;
+    width: 100%;
+    justify-content: center;
+  }
+
+  .minimal-dashboard .minimal-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .minimal-dashboard .minimal-kpis > div,
+  .minimal-dashboard .minimal-kpis > div:first-child,
+  .minimal-dashboard .minimal-kpis > div:nth-child(3),
+  .minimal-dashboard .minimal-kpis > div:nth-child(3n + 1),
+  .minimal-dashboard .minimal-kpis > div:nth-child(3n) {
+    padding: 12px 12px 11px;
+    border: 1px solid var(--ov-border);
+  }
+
+  .minimal-dashboard .minimal-kpis > div[data-kpi="failed"][data-tone="bad"],
+  .minimal-dashboard .minimal-kpis > .overview-kpi-primary[data-tone="bad"] {
+    border-color: rgba(var(--bad-rgb), 0.48);
+  }
+
+  .minimal-dashboard .minimal-kpis > .overview-kpi-primary strong {
+    font-size: 24px;
+  }
+
+  .minimal-dashboard .minimal-kpis > div:not(.overview-kpi-primary) strong {
+    font-size: 19px;
+  }
+
+  .minimal-dashboard .minimal-chart-section > .overview-breakdown-chart {
+    margin: 10px 10px 12px;
+  }
+
+  .minimal-dashboard .overview-breakdown-chart {
+    height: min(var(--chart-height, 250px), 210px);
+    padding: 10px 10px 8px;
+  }
+
+  .minimal-dashboard .provider-mix-track {
+    margin: 12px 10px 0;
+  }
+
+  .minimal-dashboard .provider-mix-labels {
+    padding: 10px 10px 12px;
+    gap: 6px;
+  }
+
+  .minimal-dashboard .overview-breakdown > header,
+  .minimal-dashboard .minimal-chart-section > header,
+  .minimal-dashboard .minimal-provider-mix > header {
+    padding: 9px 10px;
+  }
+
+  .minimal-dashboard .overview-breakdown-pagination {
+    padding: 9px 10px;
+    justify-content: space-between;
+  }
+
+  .minimal-dashboard .overview-token-table thead th,
+  .minimal-dashboard .overview-token-table tbody td {
+    padding: 8px 10px;
+  }
+}
+
+/* ── 6. Reduced motion accessibility ───────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .minimal-dashboard .range-selector span,
+  .minimal-dashboard .overview-dimension-selector span,
+  .minimal-dashboard .overview-metric-selector span,
+  .minimal-dashboard .overview-focus-chip,
+  .minimal-dashboard .minimal-kpis > div,
+  .minimal-dashboard .provider-mix-track i,
+  .minimal-dashboard .overview-token-table tbody tr {
+    transition: none;
+  }
+}

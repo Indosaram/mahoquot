@@ -620,6 +620,7 @@ export const AccountsSurface = ({
             <label
               className="provider-tab"
               key={item}
+              data-provider={item}
               draggable={reorderable ? true : undefined}
               data-dragging={draggingProvider === item ? "true" : undefined}
               title={reorderable ? "Drag to reorder" : undefined}

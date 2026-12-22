@@ -257,40 +257,41 @@ export const OverviewDashboard = ({
           aria-busy={isLoading}
           data-state={isLoading ? "loading" : "ready"}
         >
-          <div className="overview-kpi-primary">
+          <div className="overview-kpi-primary" data-kpi="requests">
             <span>Requests</span>
             <strong>{isLoading ? "—" : compact.format(viewAnalytics.totals.requests)}</strong>
           </div>
-          <div className="overview-kpi-primary">
+          <div className="overview-kpi-primary" data-kpi="success">
             <span>Success</span>
             <strong>{isLoading ? "—" : successRateLabel}</strong>
           </div>
           <div
             className="overview-kpi-primary"
+            data-kpi="failed"
             data-tone={!isLoading && viewAnalytics.totals.failures > 0 ? "bad" : undefined}
           >
             <span>Failed</span>
             <strong>{isLoading ? "—" : compact.format(viewAnalytics.totals.failures)}</strong>
           </div>
-          <div>
+          <div data-kpi="in-flight">
             <span>In flight</span>
             <strong>{stats.in_flight}</strong>
           </div>
-          <div>
+          <div data-kpi="p50">
             <span>p50</span>
             <strong>{latency(stats, "p50_ms")}</strong>
           </div>
-          <div>
+          <div data-kpi="p90">
             <span>p90</span>
             <strong>{latency(stats, "p90_ms")}</strong>
           </div>
         </IntrinsicGrid>
       </section>
 
-      <Stack className="overview-activity-group" style={{ gap: 12 }}>
+      <Stack className="overview-activity-group">
         <section className="minimal-chart-section">
           <header>
-            <h2 style={{ fontSize: 15, fontWeight: 600 }}>Request activity</h2>
+            <h2>Request activity</h2>
             <span>{range}</span>
           </header>
           <OverviewBreakdownChart analytics={viewAnalytics} loading={isLoading} />

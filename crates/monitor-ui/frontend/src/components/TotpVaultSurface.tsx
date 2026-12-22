@@ -22,7 +22,15 @@ export const TotpQuickAccess = ({
       <span>
         <KeyRound size={14} aria-hidden="true" /> 2FA
       </span>
-      <small>{remaining}s</small>
+      <span className="totp-countdown-meta">
+        <span className="totp-countdown-track" aria-hidden="true">
+          <i
+            data-urgent={remaining <= 5 ? "true" : undefined}
+            style={{ width: `${Math.min(100, Math.max(0, (remaining / 30) * 100))}%` }}
+          />
+        </span>
+        <small>{remaining}s</small>
+      </span>
     </div>
     <div className="totp-quick-list">
       {entries.map((entry: TotpEntry) => {
@@ -113,7 +121,22 @@ export const TotpVaultSurface = ({
             <h3>Authenticator entries</h3>
             <small>{entries.length} stored in desktop keyring — click a code to copy</small>
           </div>
-          {entries.length > 0 ? <span className="badge badge-neutral">{remaining}s</span> : null}
+          {entries.length > 0 ? (
+            <div className="totp-vault-timer">
+              <span className="totp-countdown-track totp-countdown-track-lg" aria-hidden="true">
+                <i
+                  data-urgent={remaining <= 5 ? "true" : undefined}
+                  style={{ width: `${Math.min(100, Math.max(0, (remaining / 30) * 100))}%` }}
+                />
+              </span>
+              <span
+                className="badge badge-neutral"
+                data-urgent={remaining <= 5 ? "true" : undefined}
+              >
+                {remaining}s
+              </span>
+            </div>
+          ) : null}
         </div>
         {entries.length > 0 ? (
           <div className="totp-entry-list">
