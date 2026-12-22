@@ -3128,6 +3128,32 @@ h2 {
 .reset-credits-popover li[data-urgency="unknown"] strong {
   color: var(--fg-faint);
 }
+.reset-credits-use {
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--fg);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.reset-credits-use:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.account-reset-select {
+  height: 26px;
+  max-width: 180px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-family: inherit;
+}
 .account-error,
 .restart-note {
   grid-column: 1 / -1;

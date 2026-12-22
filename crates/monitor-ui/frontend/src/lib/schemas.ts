@@ -121,6 +121,7 @@ export type QuotaWindow = z.infer<typeof QuotaWindowSchema>;
  * including the array itself - is optional.
  */
 export const ResetCreditSchema = z.object({
+  id: z.string().nullable().optional(),
   granted_at_unix: z.number().nullable().optional(),
   expires_at_unix: z.number().nullable().optional(),
   status: z.string().nullable().optional(),

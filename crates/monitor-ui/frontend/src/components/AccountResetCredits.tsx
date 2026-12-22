@@ -42,9 +42,15 @@ const formatDate = (unix: number | null): string =>
 
 export interface AccountResetCreditsProps {
   readonly account: NormalizedAccount;
+  readonly canSpend?: boolean;
+  readonly onSelectCredit?: (credit: ResetCreditView) => void;
 }
 
-export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
+export const AccountResetCredits = ({
+  account,
+  canSpend = false,
+  onSelectCredit,
+}: AccountResetCreditsProps) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -117,6 +123,7 @@ export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
   const credits: readonly ResetCreditView[] = account.resetCredits.length
     ? account.resetCredits
     : Array.from({ length: count }, () => ({
+        id: null,
         grantedAtUnix: null,
         expiresAtUnix: null,
         label: null,
@@ -155,9 +162,10 @@ export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
               <ul>
                 {credits.map((credit, index) => {
                   const days = daysUntil(credit.expiresAtUnix, nowUnix);
+                  const selectable = Boolean(canSpend && onSelectCredit && credit.id);
                   return (
                     <li
-                      key={`${credit.grantedAtUnix ?? "u"}-${credit.expiresAtUnix ?? "u"}-${index}`}
+                      key={`${credit.id ?? "u"}-${credit.grantedAtUnix ?? "u"}-${credit.expiresAtUnix ?? "u"}-${index}`}
                       data-urgency={urgencyOf(days)}
                     >
                       <i />
@@ -166,6 +174,19 @@ export const AccountResetCredits = ({ account }: AccountResetCreditsProps) => {
                         <em>Expires {formatDate(credit.expiresAtUnix)}</em>
                       </span>
                       <strong>{formatDaysLeft(days)}</strong>
+                      {selectable ? (
+                        <button
+                          type="button"
+                          className="reset-credits-use"
+                          aria-label={`Use ${credit.label ?? "Reset"} for ${account.label}`}
+                          onClick={() => {
+                            setOpen(false);
+                            onSelectCredit?.(credit);
+                          }}
+                        >
+                          Use
+                        </button>
+                      ) : null}
                     </li>
                   );
                 })}

@@ -133,9 +133,13 @@ pub struct Usage {
 /// simply omits the list.
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct ResetCredit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub granted_at_unix: Option<i64>,
     pub expires_at_unix: Option<i64>,
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

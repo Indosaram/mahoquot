@@ -260,10 +260,16 @@ pub(crate) async fn reset_quota(State(state): State<Arc<AppState>>, raw: bytes::
             })
             .cloned()
     });
+    let grant_id = body
+        .get("grant_id")
+        .or_else(|| body.get("grantId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let Some(member) = by_file.or_else(|| state.find_member(&auth_index)) else {
         return json_status(StatusCode::NOT_FOUND, json!({ "error": "auth not found" }));
     };
-    match crate::quota::consume_reset_credit(&state, &member).await {
+    match crate::quota::consume_reset_credit_with_grant(&state, &member, grant_id).await {
         Ok(()) => json_status(
             StatusCode::OK,
             json!({

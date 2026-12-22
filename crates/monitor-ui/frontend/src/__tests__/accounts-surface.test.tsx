@@ -267,6 +267,92 @@ describe("AccountsSurface component", () => {
     expect(onRunAccountAction).toHaveBeenCalledWith("reset", mockAccount);
   });
 
+  it("lets the user choose which banked reset grant to spend when multiple grants exist", () => {
+    const onRunAccountAction = vi.fn();
+    const multiCreditAccount: NormalizedAccount = {
+      ...mockAccount,
+      resetCreditsAvailable: 2,
+      resetCredits: [
+        {
+          id: "full-reset-2611",
+          grantedAtUnix: 1_790_000_000,
+          expiresAtUnix: 1_820_000_000,
+          label: "Full limit reset",
+        },
+        {
+          id: "opus-launch-2612",
+          grantedAtUnix: 1_791_000_000,
+          expiresAtUnix: 1_830_000_000,
+          label: "Opus launch reset",
+        },
+      ],
+    };
+    render(
+      <AccountsSurface
+        {...createProps({
+          accounts: [multiCreditAccount],
+          visibleAccounts: [multiCreditAccount],
+          onRunAccountAction,
+        })}
+      />,
+    );
+
+    openOverflowMenu();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Spend 1 banked reset for dev@example.com" }),
+    );
+    const select = screen.getByTestId("account-reset-grant-select");
+    fireEvent.change(select, { target: { value: "opus-launch-2612" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm spending a banked reset for dev@example.com" }),
+    );
+    expect(onRunAccountAction).toHaveBeenCalledWith("reset", multiCreditAccount, {
+      grantId: "opus-launch-2612",
+    });
+  });
+
+  it("preselects the chosen grant when clicking Use inside the banked resets popover", () => {
+    const onRunAccountAction = vi.fn();
+    const multiCreditAccount: NormalizedAccount = {
+      ...mockAccount,
+      resetCreditsAvailable: 2,
+      resetCredits: [
+        {
+          id: "full-reset-2611",
+          grantedAtUnix: 1_790_000_000,
+          expiresAtUnix: 1_820_000_000,
+          label: "Full limit reset",
+        },
+        {
+          id: "opus-launch-2612",
+          grantedAtUnix: 1_791_000_000,
+          expiresAtUnix: 1_830_000_000,
+          label: "Opus launch reset",
+        },
+      ],
+    };
+    render(
+      <AccountsSurface
+        {...createProps({
+          accounts: [multiCreditAccount],
+          visibleAccounts: [multiCreditAccount],
+          onRunAccountAction,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("account-reset-credits"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use Opus launch reset for dev@example.com" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm spending a banked reset for dev@example.com" }),
+    );
+    expect(onRunAccountAction).toHaveBeenCalledWith("reset", multiCreditAccount, {
+      grantId: "opus-launch-2612",
+    });
+  });
+
   it("asks for confirmation before spending a banked reset", () => {
     const onRunAccountAction = vi.fn();
     render(<AccountsSurface {...createProps({ onRunAccountAction })} />);

@@ -61,6 +61,10 @@ pub struct QuotaGroup {
 /// comes from the dedicated reset-credit endpoint.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResetCredit {
+    /// Provider-assigned grant identifier when the provider lets callers choose
+    /// a specific grant to redeem (e.g. Anthropic `cedar_ember` grant IDs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub granted_at_unix: Option<i64>,
     pub expires_at_unix: Option<i64>,
     pub status: Option<String>,
@@ -2199,6 +2203,7 @@ impl CedarEmberStatus {
             .filter(|grant| grant.paused != Some(true))
             .filter(|grant| grant.resets_left.unwrap_or(0) > 0)
             .map(|grant| ResetCredit {
+                id: grant.id,
                 granted_at_unix: grant
                     .starts_at
                     .as_deref()
@@ -2244,6 +2249,7 @@ impl WhamResetCreditList {
             .into_iter()
             .filter(|c| !c.status.as_deref().is_some_and(reset_credit_is_spent))
             .map(|c| ResetCredit {
+                id: None,
                 granted_at_unix: c.granted_at.as_deref().and_then(parse_offset_datetime_unix),
                 expires_at_unix: c.expires_at.as_deref().and_then(parse_offset_datetime_unix),
                 status: c.status,
@@ -4664,6 +4670,7 @@ mod tests {
             },
             reset_credits_available: Some(3),
             reset_credits: vec![ResetCredit {
+                id: None,
                 granted_at_unix: Some(1_790_000_000),
                 expires_at_unix: Some(1_792_000_000),
                 status: Some("active".to_string()),

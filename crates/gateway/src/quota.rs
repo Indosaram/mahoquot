@@ -273,6 +273,8 @@ pub enum QuotaError {
     /// The usage endpoint answered 429: a stale read, not a quota fact. The
     /// caller backs off instead of surfacing it as a poll failure.
     RateLimited,
+    /// An upstream endpoint answered 429 with additional diagnostic detail.
+    RateLimitedDetail(String),
     /// The upstream understood the spend request and refused it on its own
     /// terms (not limited yet, offer ineligible). Distinct from `Upstream`,
     /// which means the call itself was broken.
@@ -288,6 +290,7 @@ impl std::fmt::Display for QuotaError {
             QuotaError::NoCredit => write!(f, "no reset credits available"),
             QuotaError::Network(m) => write!(f, "reset network error: {m}"),
             QuotaError::RateLimited => write!(f, "usage endpoint rate limited"),
+            QuotaError::RateLimitedDetail(m) => write!(f, "{m}"),
             QuotaError::Rejected(m) => write!(f, "{m}"),
             QuotaError::Upstream(m) => write!(f, "{m}"),
         }
@@ -320,7 +323,7 @@ pub async fn refresh_account_usage(
             clear_poll_backoff(state, &member.id);
             Ok(())
         }
-        Err(QuotaError::RateLimited) => {
+        Err(QuotaError::RateLimited | QuotaError::RateLimitedDetail(_)) => {
             set_poll_backoff(
                 state,
                 &member.id,
@@ -1131,6 +1134,7 @@ async fn try_claude_usage(state: &AppState, member: &Arc<AccountMember>) -> Resu
     parsed.refreshed_at_unix = Some(now_unix());
     parsed.refresh_status = Some("ok".to_string());
     parsed.last_refresh_error = None;
+    member.set_claude_reset_offer(parse_cedar_ember_status(&body));
     member.set_usage(parsed);
     Ok(())
 }
@@ -1572,9 +1576,24 @@ pub async fn consume_reset_credit(
     state: &AppState,
     member: &Arc<AccountMember>,
 ) -> Result<(), QuotaError> {
+    consume_reset_credit_with_grant(state, member, None).await
+}
+
+/// Spend a reset credit, optionally targeting a specific provider grant id
+/// (supported by Anthropic Claude `cedar_ember` offers).
+pub async fn consume_reset_credit_with_grant(
+    state: &AppState,
+    member: &Arc<AccountMember>,
+    grant_id: Option<&str>,
+) -> Result<(), QuotaError> {
+    let normalized_grant_id = grant_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     match member.kind() {
         ProviderKind::Codex => consume_codex_reset_credit(state, member).await,
-        ProviderKind::Claude => consume_claude_reset_credit(state, member).await,
+        ProviderKind::Claude => {
+            consume_claude_reset_credit(state, member, normalized_grant_id).await
+        }
         _ => Err(QuotaError::Unsupported),
     }
 }
@@ -1635,13 +1654,16 @@ async fn consume_codex_reset_credit(
 /// Spend one of Anthropic's own reset grants ("cedar_ember") on a Claude
 /// OAuth account.
 ///
-/// The offer is read fresh instead of from the cached usage snapshot: a grant
-/// id that was already spent must never be presented again, and the snapshot
-/// carries only expiries. Both the organization uuid and the grant id come
-/// from Anthropic, so nothing is inferred from the local auth file.
+/// Uses cached organization uuid and the latest `cedar_ember` offer captured by
+/// normal usage polling so spending a credit does not hammer Anthropic's
+/// heavily throttled `/api/oauth/usage?cedar_ember=1` or `/api/oauth/profile`
+/// endpoints on every click. If an auto-selected cached grant is rejected as
+/// stale (`already_used`/`cooldown`), the cache is invalidated and one live
+/// offer fetch is attempted.
 async fn consume_claude_reset_credit(
     state: &AppState,
     member: &Arc<AccountMember>,
+    requested_grant_id: Option<&str>,
 ) -> Result<(), QuotaError> {
     // Resets are an Anthropic OAuth grant. A relay account carries a static
     // key and no token pair, so there is nothing to spend and nothing to ask.
@@ -1658,42 +1680,114 @@ async fn consume_claude_reset_credit(
             .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
     }
     let used_token = member.access_token();
-    match claim_claude_reset_grant(state, member).await {
+    let spent_grant_id = match claim_claude_reset_grant(state, member, requested_grant_id).await {
         Err(QuotaError::Unauthorized) if state.auth_refresh_enabled => {
             state
                 .refresh_member(member, Some(&used_token))
                 .await
                 .map_err(|e| QuotaError::Upstream(format!("reset token refresh failed: {e}")))?;
-            claim_claude_reset_grant(state, member).await?;
+            claim_claude_reset_grant(state, member, requested_grant_id).await?
         }
         other => other?,
-    }
+    };
+    member.record_spent_reset_credit(Some(&spent_grant_id));
     let _ = refresh_account_usage(state, member).await;
     Ok(())
 }
 
-/// One claim attempt: resolve the org, pick a spendable grant, post it.
-///
-/// A retry after a token refresh repeats this whole read, so the grant chosen
-/// is always the one Anthropic currently reports as next.
+/// One claim attempt: resolve the org (cached), pick a spendable grant (explicit
+/// or cached offer, fetching live only on cache miss), and post it.
 async fn claim_claude_reset_grant(
     state: &AppState,
     member: &Arc<AccountMember>,
-) -> Result<(), QuotaError> {
-    let organization = claude_organization_uuid(state, member).await?;
-    let offer = claude_reset_offer(state, member).await?;
-    let grant_id = select_claude_grant(&offer).ok_or(QuotaError::NoCredit)?;
+    requested_grant_id: Option<&str>,
+) -> Result<String, QuotaError> {
+    let organization = match member.claude_organization_uuid() {
+        Some(cached) => cached,
+        None => {
+            let fetched = claude_organization_uuid(state, member).await?;
+            member.set_claude_organization_uuid(Some(fetched.clone()));
+            fetched
+        }
+    };
+
+    let (grant_id, used_cached_offer) = if let Some(explicit) = requested_grant_id {
+        (explicit.to_string(), false)
+    } else if let Some(cached_offer) = member.claude_reset_offer() {
+        if let Some(id) = select_claude_grant(&cached_offer) {
+            (id, true)
+        } else {
+            let live_offer = claude_reset_offer(state, member).await?;
+            member.set_claude_reset_offer(Some(live_offer.clone()));
+            let id = select_claude_grant(&live_offer).ok_or(QuotaError::NoCredit)?;
+            (id, false)
+        }
+    } else {
+        let live_offer = claude_reset_offer(state, member).await?;
+        member.set_claude_reset_offer(Some(live_offer.clone()));
+        let id = select_claude_grant(&live_offer).ok_or(QuotaError::NoCredit)?;
+        (id, false)
+    };
+
     let request_id = uuid_v4();
     let (code, body) =
         try_claim_claude_reset(state, member, &organization, &grant_id, &request_id).await?;
     match claude_claim_outcome(code, &body) {
-        ResetAttemptPolicy::Success => Ok(()),
+        ResetAttemptPolicy::Success => {
+            member.set_claude_reset_offer(None);
+            Ok(grant_id)
+        }
         ResetAttemptPolicy::RefreshAndRetry | ResetAttemptPolicy::Unauthorized => {
             Err(QuotaError::Unauthorized)
         }
-        ResetAttemptPolicy::NoCredit => Err(QuotaError::NoCredit),
-        ResetAttemptPolicy::RateLimited => Err(QuotaError::RateLimited),
+        ResetAttemptPolicy::NoCredit => {
+            member.set_claude_reset_offer(None);
+            if used_cached_offer {
+                let fresh_offer = claude_reset_offer(state, member).await?;
+                member.set_claude_reset_offer(Some(fresh_offer.clone()));
+                if let Some(fresh_grant_id) =
+                    select_claude_grant(&fresh_offer).filter(|id| id != &grant_id)
+                {
+                    let retry_request_id = uuid_v4();
+                    let (retry_code, retry_body) = try_claim_claude_reset(
+                        state,
+                        member,
+                        &organization,
+                        &fresh_grant_id,
+                        &retry_request_id,
+                    )
+                    .await?;
+                    return match claude_claim_outcome(retry_code, &retry_body) {
+                        ResetAttemptPolicy::Success => {
+                            member.set_claude_reset_offer(None);
+                            Ok(fresh_grant_id)
+                        }
+                        ResetAttemptPolicy::RefreshAndRetry | ResetAttemptPolicy::Unauthorized => {
+                            Err(QuotaError::Unauthorized)
+                        }
+                        ResetAttemptPolicy::NoCredit => Err(QuotaError::NoCredit),
+                        ResetAttemptPolicy::RateLimited => {
+                            Err(claude_rate_limited_error("claude reset", &retry_body))
+                        }
+                        ResetAttemptPolicy::Upstream => {
+                            Err(claude_claim_rejection(retry_code, &retry_body))
+                        }
+                    };
+                }
+            }
+            Err(QuotaError::NoCredit)
+        }
+        ResetAttemptPolicy::RateLimited => Err(claude_rate_limited_error("claude reset", &body)),
         ResetAttemptPolicy::Upstream => Err(claude_claim_rejection(code, &body)),
+    }
+}
+
+fn claude_rate_limited_error(source: &str, body: &str) -> QuotaError {
+    let snippet: String = body.trim().chars().take(200).collect();
+    if snippet.is_empty() {
+        QuotaError::RateLimited
+    } else {
+        QuotaError::RateLimitedDetail(format!("{source} rate limited (429): {snippet}"))
     }
 }
 
@@ -1725,6 +1819,10 @@ async fn claude_organization_uuid(
         status if status.is_success() => {}
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
             return Err(QuotaError::Unauthorized)
+        }
+        reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(claude_rate_limited_error("claude profile", &body));
         }
         status => {
             return Err(QuotaError::Upstream(format!(
@@ -1770,6 +1868,15 @@ async fn claude_reset_offer(
         status if status.is_success() => {}
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
             return Err(QuotaError::Unauthorized)
+        }
+        reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            set_poll_backoff(
+                state,
+                &member.id,
+                now_unix() + USAGE_RATE_LIMIT_BACKOFF_SECS,
+            );
+            let body = resp.text().await.unwrap_or_default();
+            return Err(claude_rate_limited_error("claude usage", &body));
         }
         status => return Err(QuotaError::Upstream(format!("claude usage http {status}"))),
     }
@@ -1904,7 +2011,9 @@ pub fn reset_error_status(error: &QuotaError) -> reqwest::StatusCode {
         QuotaError::Unsupported => reqwest::StatusCode::UNPROCESSABLE_ENTITY,
         QuotaError::Unauthorized => reqwest::StatusCode::UNAUTHORIZED,
         QuotaError::NoCredit | QuotaError::Rejected(_) => reqwest::StatusCode::CONFLICT,
-        QuotaError::RateLimited => reqwest::StatusCode::TOO_MANY_REQUESTS,
+        QuotaError::RateLimited | QuotaError::RateLimitedDetail(_) => {
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        }
         QuotaError::Network(_) | QuotaError::Upstream(_) => reqwest::StatusCode::BAD_GATEWAY,
     }
 }

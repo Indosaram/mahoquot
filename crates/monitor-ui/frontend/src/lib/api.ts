@@ -199,7 +199,7 @@ export interface GatewayClients {
     }): Promise<AdminStats>;
     health(options?: RequestOptions): Promise<GatewayHealth>;
     warm(id: string): Promise<WarmupResult>;
-    reset(id: string): Promise<void>;
+    reset(id: string, grantId?: string): Promise<void>;
   };
   readonly management: {
     warmupSettings(): Promise<WarmupSettings>;
@@ -634,9 +634,16 @@ export const createGatewayClients = (baseUrl: string, apiKey: string): GatewayCl
           ),
         );
       },
-      reset: async (id) => {
+      reset: async (id, grantId) => {
+        const trimmedGrantId = grantId?.trim();
         await requestJson(`${base}/admin/accounts/${encodeURIComponent(id)}/reset`, authHeaders, {
           method: "POST",
+          ...(trimmedGrantId
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ grant_id: trimmedGrantId }),
+              }
+            : {}),
         });
       },
     },

@@ -26,6 +26,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   type NormalizedAccount,
+  type ResetCreditView,
   formatResetTime,
   hasQuotaRefreshError,
   isClaudeSubscriptionAccount,
@@ -187,6 +188,7 @@ export interface AccountCardProps {
   readonly onRunAccountAction: (
     action: "warm" | "reset",
     account: NormalizedAccount,
+    options?: { readonly grantId?: string },
   ) => void | Promise<void>;
   readonly onRefresh: (account?: NormalizedAccount) => void | Promise<void>;
   readonly onSetCredentialDisabled: (
@@ -411,6 +413,20 @@ export const AccountCard = memo(function AccountCard({
   // macOS WKWebView implements no confirm panel, so it answers false without
   // asking and the spend used to cancel silently.
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [selectedResetGrantId, setSelectedResetGrantId] = useState<string | null>(null);
+  const selectableResetCredits = account.resetCredits.filter(
+    (credit): credit is ResetCreditView & { readonly id: string } =>
+      typeof credit.id === "string" && credit.id.length > 0,
+  );
+  const formatResetGrantOption = (credit: ResetCreditView): string => {
+    const name = credit.label?.trim() || "Reset";
+    if (credit.expiresAtUnix === null) return name;
+    const expiry = new Date(credit.expiresAtUnix * 1000).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+    return `${name} (${expiry})`;
+  };
 
   const errorKey = account.lastError
     ? `${account.lastError.unix_ms}_${account.lastError.status}_${account.lastError.message}`
@@ -495,7 +511,12 @@ export const AccountCard = memo(function AccountCard({
       // Spending a banked reset costs a finite resource: gate it behind the
       // card's inline confirmation instead of window.confirm, which macOS
       // WKWebView auto-answers false without ever asking.
-      run: () => setConfirmingReset(true),
+      run: () => {
+        setSelectedResetGrantId(
+          selectableResetCredits.length > 1 ? (selectableResetCredits[0]?.id ?? null) : null,
+        );
+        setConfirmingReset(true);
+      },
     });
   }
   if (credits) {
@@ -641,7 +662,16 @@ export const AccountCard = memo(function AccountCard({
               <strong title={account.label}>{account.label}</strong>
               <HealthBadge account={account} />
               <WarmupBadge status={warmupStatus} health={account.health} />
-              <AccountResetCredits account={account} />
+              <AccountResetCredits
+                account={account}
+                canSpend={Boolean(
+                  account.supportsReset && account.canReset && account.runtimeId && !isPending,
+                )}
+                onSelectCredit={(credit) => {
+                  setSelectedResetGrantId(credit.id ?? null);
+                  setConfirmingReset(true);
+                }}
+              />
               <QuotaFreshnessBadge usage={account.usage} />
             </div>
             {detailRedundant ? null : <span title={detail}>{detail}</span>}
@@ -693,14 +723,39 @@ export const AccountCard = memo(function AccountCard({
             </>
           ) : confirmingReset ? (
             <>
+              {selectableResetCredits.length > 1 ? (
+                <select
+                  className="account-reset-select"
+                  aria-label={`Select banked reset for ${account.label}`}
+                  data-testid="account-reset-grant-select"
+                  value={selectedResetGrantId ?? selectableResetCredits[0]?.id ?? ""}
+                  disabled={isPending}
+                  onChange={(event) => setSelectedResetGrantId(event.target.value)}
+                >
+                  {selectableResetCredits.map((credit) => (
+                    <option key={credit.id} value={credit.id}>
+                      {formatResetGrantOption(credit)}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <Button
                 size="sm"
                 variant="danger"
                 aria-label={`Confirm spending a banked reset for ${account.label}`}
                 disabled={isPending}
                 onClick={() => {
+                  const chosenGrantId =
+                    selectableResetCredits.length > 1
+                      ? (selectedResetGrantId ?? selectableResetCredits[0]?.id ?? undefined)
+                      : (selectedResetGrantId ?? undefined);
                   setConfirmingReset(false);
-                  void onRunAccountAction("reset", account);
+                  setSelectedResetGrantId(null);
+                  if (chosenGrantId) {
+                    void onRunAccountAction("reset", account, { grantId: chosenGrantId });
+                  } else {
+                    void onRunAccountAction("reset", account);
+                  }
                 }}
               >
                 <RotateCcw size={12} /> Confirm
@@ -709,7 +764,10 @@ export const AccountCard = memo(function AccountCard({
                 size="sm"
                 variant="ghost"
                 aria-label={`Cancel spending a banked reset for ${account.label}`}
-                onClick={() => setConfirmingReset(false)}
+                onClick={() => {
+                  setConfirmingReset(false);
+                  setSelectedResetGrantId(null);
+                }}
               >
                 <X size={12} /> Cancel
               </Button>

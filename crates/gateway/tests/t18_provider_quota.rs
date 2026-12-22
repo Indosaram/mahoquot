@@ -421,6 +421,7 @@ fn partial_header_updates_preserve_reset_credits_and_poll_freshness() {
         },
         reset_credits_available: Some(2),
         reset_credits: vec![mahoquot_gateway::usage::ResetCredit {
+            id: None,
             granted_at_unix: Some(1_790_000_000),
             expires_at_unix: Some(1_792_000_000),
             status: Some("active".to_string()),
@@ -896,6 +897,169 @@ async fn claude_reset_refusal_is_reported_with_its_own_reason() {
         }
         other => panic!("expected Rejected, got {other:?}"),
     }
+    handle.abort();
+    std::fs::remove_dir_all(auth_dir).ok();
+}
+
+#[tokio::test]
+async fn claude_reset_uses_cached_org_and_offer_without_hitting_throttled_usage() {
+    let claims: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let claims_clone = Arc::clone(&claims);
+    let mock = Router::new()
+        .route(
+            "/api/oauth/profile",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, "profile throttled") }),
+        )
+        .route(
+            "/api/oauth/usage",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, "usage throttled") }),
+        )
+        .route(
+            "/api/organizations/{org}/reset_rate_limits",
+            post(
+                move |axum::extract::Path(org): axum::extract::Path<String>, body: String| {
+                    let claims_clone = Arc::clone(&claims_clone);
+                    async move {
+                        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        claims_clone.lock().unwrap().push((
+                            org,
+                            parsed["grant_id"].as_str().unwrap_or_default().to_string(),
+                            parsed["request_id"].as_str().unwrap_or_default().to_string(),
+                        ));
+                        (
+                            StatusCode::OK,
+                            r#"{"result":"reset","cleared":["five_hour"]}"#,
+                        )
+                    }
+                },
+            ),
+        );
+    let mut listener = None;
+    for port in 18840..=18899 {
+        if let Ok(bound) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            listener = Some(bound);
+            break;
+        }
+    }
+    let listener = listener.expect("reserved test port range 18840-18899 is exhausted");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let (state, auth_dir) = claude_member_at(&base, Some(2)).await;
+    let member = claude_oauth_member(&state);
+    member.set_claude_organization_uuid(Some("org-cached".to_string()));
+    member.set_claude_reset_offer(Some(mahoquot_gateway::usage::CedarEmberStatus {
+        eligible: Some(true),
+        ineligible_reason: None,
+        grants: vec![mahoquot_gateway::usage::CedarEmberGrant {
+            id: Some("cached-grant-1".to_string()),
+            label: Some("Cached full reset".to_string()),
+            resets_left: Some(1),
+            resets_total: Some(1),
+            starts_at: None,
+            ends_at: Some("2027-12-10T22:00:00+00:00".to_string()),
+            paused: Some(false),
+            usable_now: Some(true),
+        }],
+        next_grant_id: Some("cached-grant-1".to_string()),
+    }));
+
+    consume_reset_credit(&state, &member).await.unwrap();
+
+    let recorded = claims.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "org-cached");
+    assert_eq!(recorded[0].1, "cached-grant-1");
+    drop(recorded);
+    handle.abort();
+    std::fs::remove_dir_all(auth_dir).ok();
+}
+
+#[tokio::test]
+async fn claude_reset_explicit_grant_id_claims_selected_grant_without_usage_call() {
+    let claims: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let claims_clone = Arc::clone(&claims);
+    let mock = Router::new()
+        .route(
+            "/api/oauth/profile",
+            get(|| async {
+                axum::Json(serde_json::json!({"organization": {"uuid": "org-uuid-live"}}))
+            }),
+        )
+        .route(
+            "/api/oauth/usage",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, "usage throttled") }),
+        )
+        .route(
+            "/api/organizations/{org}/reset_rate_limits",
+            post(
+                move |axum::extract::Path(org): axum::extract::Path<String>, body: String| {
+                    let claims_clone = Arc::clone(&claims_clone);
+                    async move {
+                        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        claims_clone.lock().unwrap().push((
+                            org,
+                            parsed["grant_id"].as_str().unwrap_or_default().to_string(),
+                            parsed["request_id"].as_str().unwrap_or_default().to_string(),
+                        ));
+                        (
+                            StatusCode::OK,
+                            r#"{"result":"reset","cleared":["five_hour"]}"#,
+                        )
+                    }
+                },
+            ),
+        );
+    let mut listener = None;
+    for port in 18840..=18899 {
+        if let Ok(bound) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            listener = Some(bound);
+            break;
+        }
+    }
+    let listener = listener.expect("reserved test port range 18840-18899 is exhausted");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let (state, auth_dir) = claude_member_at(&base, Some(2)).await;
+    let member = claude_oauth_member(&state);
+
+    mahoquot_gateway::quota::consume_reset_credit_with_grant(
+        &state,
+        &member,
+        Some("opus-launch-2612"),
+    )
+    .await
+    .unwrap();
+
+    let recorded = claims.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "org-uuid-live");
+    assert_eq!(recorded[0].1, "opus-launch-2612");
+    drop(recorded);
+    handle.abort();
+    std::fs::remove_dir_all(auth_dir).ok();
+}
+
+#[tokio::test]
+async fn claude_reset_429_preserves_upstream_detail_and_maps_to_too_many_requests() {
+    let (base, _mock, handle) = claude_reset_mock(
+        StatusCode::TOO_MANY_REQUESTS,
+        r#"{"error":{"message":"rate limit exceeded"}}"#,
+    )
+    .await;
+    let (state, auth_dir) = claude_member_at(&base, Some(1)).await;
+    let member = claude_oauth_member(&state);
+
+    let error = consume_reset_credit(&state, &member).await.unwrap_err();
+    assert_eq!(
+        mahoquot_gateway::quota::reset_error_status(&error),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(
+        error.to_string().contains("rate limit exceeded"),
+        "expected detail in error message, got: {error}"
+    );
     handle.abort();
     std::fs::remove_dir_all(auth_dir).ok();
 }

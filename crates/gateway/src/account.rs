@@ -1474,6 +1474,10 @@ pub struct AccountMember {
     pub grant_rejected: Arc<std::sync::atomic::AtomicBool>,
     pub kiro_responses_flag: Arc<RwLock<KiroResponsesFlagState>>,
     pub claude_device_id: String,
+    /// Cached Anthropic organization UUID from `GET /api/oauth/profile`.
+    pub claude_organization_uuid: Arc<RwLock<Option<String>>>,
+    /// Cached `cedar_ember` reset-grant offer from the latest `GET /api/oauth/usage?cedar_ember=1`.
+    pub claude_reset_offer: Arc<RwLock<Option<crate::usage::CedarEmberStatus>>>,
     nekos_relay_cached: std::sync::atomic::AtomicBool,
     nekos_relay_trust_cache: bool,
 }
@@ -1620,6 +1624,8 @@ impl AccountMember {
             grant_rejected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kiro_responses_flag: Arc::new(RwLock::new(KiroResponsesFlagState::default())),
             claude_device_id,
+            claude_organization_uuid: Arc::new(RwLock::new(None)),
+            claude_reset_offer: Arc::new(RwLock::new(None)),
             nekos_relay_cached: std::sync::atomic::AtomicBool::new(false),
             nekos_relay_trust_cache: false,
         }
@@ -1826,6 +1832,52 @@ impl AccountMember {
                 }
             }
             *slot = usage;
+        }
+    }
+
+    pub fn claude_organization_uuid(&self) -> Option<String> {
+        self.claude_organization_uuid
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn set_claude_organization_uuid(&self, uuid: Option<String>) {
+        if let Ok(mut slot) = self.claude_organization_uuid.write() {
+            *slot = uuid;
+        }
+    }
+
+    pub fn claude_reset_offer(&self) -> Option<crate::usage::CedarEmberStatus> {
+        self.claude_reset_offer
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn set_claude_reset_offer(&self, offer: Option<crate::usage::CedarEmberStatus>) {
+        if let Ok(mut slot) = self.claude_reset_offer.write() {
+            *slot = offer;
+        }
+    }
+
+    /// Optimistically remove a spent reset credit from the cached usage snapshot
+    /// so that if the post-spend usage refresh is backed off or 429s, the UI
+    /// does not continue offering the already-spent grant.
+    pub fn record_spent_reset_credit(&self, grant_id: Option<&str>) {
+        if let Ok(mut slot) = self.usage.write() {
+            if let Some(id) = grant_id {
+                let before = slot.reset_credits.len();
+                slot.reset_credits
+                    .retain(|credit| credit.id.as_deref() != Some(id));
+                if slot.reset_credits.len() < before {
+                    if let Some(avail) = slot.reset_credits_available.as_mut() {
+                        *avail = (*avail - 1).max(0);
+                    }
+                }
+            } else if let Some(avail) = slot.reset_credits_available.as_mut() {
+                *avail = (*avail - 1).max(0);
+            }
         }
     }
 
@@ -2123,6 +2175,8 @@ impl AccountMember {
             grant_rejected: Arc::clone(&self.grant_rejected),
             kiro_responses_flag: Arc::clone(&self.kiro_responses_flag),
             claude_device_id: self.claude_device_id.clone(),
+            claude_organization_uuid: Arc::clone(&self.claude_organization_uuid),
+            claude_reset_offer: Arc::clone(&self.claude_reset_offer),
             nekos_relay_cached: std::sync::atomic::AtomicBool::new(self.is_nekos_relay()),
             nekos_relay_trust_cache: self.nekos_relay_trust_cache,
         }
@@ -5299,6 +5353,8 @@ pub fn load_account_members(auth_dir: &Path) -> anyhow::Result<Vec<Arc<AccountMe
             devin_discovery_seq: Arc::new(AtomicU64::new(0)),
             grant_rejected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kiro_responses_flag: Arc::new(RwLock::new(KiroResponsesFlagState::default())),
+            claude_organization_uuid: Arc::new(RwLock::new(None)),
+            claude_reset_offer: Arc::new(RwLock::new(None)),
             nekos_relay_cached: std::sync::atomic::AtomicBool::new(nekos_relay),
             nekos_relay_trust_cache: true,
         }));

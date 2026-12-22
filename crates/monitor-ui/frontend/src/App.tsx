@@ -1445,7 +1445,11 @@ export default function App() {
     return [...bySlug].map(([slug, label]) => ({ slug, label }));
   }, [clineQuotaRemoteSlugs, observedClineQuotaSlugs, clineQuotaDisplay]);
 
-  const runAccountAction = async (action: "warm" | "reset", account: NormalizedAccount) => {
+  const runAccountAction = async (
+    action: "warm" | "reset",
+    account: NormalizedAccount,
+    options?: { readonly grantId?: string },
+  ) => {
     if (!account.runtimeId) return;
     const key = pendingKey.account(action, account.id);
     setPending(key);
@@ -1462,7 +1466,7 @@ export default function App() {
         await loadWarmup();
         if (warmupClient.current !== clients) return;
       } else {
-        await clients.admin.reset(account.runtimeId);
+        await clients.admin.reset(account.runtimeId, options?.grantId);
         if (!mounted.current || latestClients.current !== clients) return;
         setNotice(`Window reset for ${account.label} — refreshed quota active.`);
       }

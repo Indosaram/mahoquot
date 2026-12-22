@@ -10,6 +10,7 @@ import {
 
 /** One banked reset credit, with the dates and grant name the gateway resolved. */
 export interface ResetCreditView {
+  readonly id?: string | null;
   readonly grantedAtUnix: number | null;
   readonly expiresAtUnix: number | null;
   readonly label: string | null;
@@ -418,6 +419,7 @@ const normalizeResetCredits = (
 ): readonly ResetCreditView[] =>
   (raw ?? [])
     .map((credit) => ({
+      id: credit.id ?? null,
       grantedAtUnix: credit.granted_at_unix ?? null,
       expiresAtUnix: credit.expires_at_unix ?? null,
       label: credit.label ?? null,

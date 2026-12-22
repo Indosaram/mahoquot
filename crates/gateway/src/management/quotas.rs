@@ -167,6 +167,12 @@ pub(crate) async fn reset_quota(
             .cloned()
     });
 
+    let grant_id = body
+        .get("grant_id")
+        .or_else(|| body.get("grantId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let Some(member) = by_file.or_else(|| state.find_member(index)) else {
         return response(
             axum::http::StatusCode::NOT_FOUND,
@@ -174,7 +180,7 @@ pub(crate) async fn reset_quota(
         );
     };
 
-    match crate::quota::consume_reset_credit(&state, &member).await {
+    match crate::quota::consume_reset_credit_with_grant(&state, &member, grant_id).await {
         Ok(()) => {
             let snapshot = member.usage_snapshot();
             let usage_val = serde_json::to_value(&snapshot).unwrap_or(Value::Null);

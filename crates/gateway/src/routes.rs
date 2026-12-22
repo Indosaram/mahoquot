@@ -573,7 +573,21 @@ async fn admin_usage_refresh_handler(State(state): State<Arc<AppState>>) -> impl
 async fn admin_reset_handler(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    raw: bytes::Bytes,
 ) -> Response {
+    let grant_id: Option<String> = if raw.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("grant_id")
+                    .or_else(|| v.get("grantId"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    };
     let member = {
         let pool = state.pool.load();
         pool.members
@@ -589,7 +603,7 @@ async fn admin_reset_handler(
         )
             .into_response();
     };
-    match crate::quota::consume_reset_credit(&state, &member).await {
+    match crate::quota::consume_reset_credit_with_grant(&state, &member, grant_id.as_deref()).await {
         Ok(()) => Json(serde_json::json!({
             "ok": true,
             "id": id,

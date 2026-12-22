@@ -473,6 +473,7 @@ export interface AccountsSurfaceProps {
   readonly onRunAccountAction: (
     action: "warm" | "reset",
     account: NormalizedAccount,
+    options?: { readonly grantId?: string },
   ) => void | Promise<void>;
   readonly onRefresh: (account?: NormalizedAccount) => void | Promise<void>;
   readonly onSetCredentialDisabled: (
