@@ -813,6 +813,38 @@
   font-variant-numeric: tabular-nums;
 }
 
+.accounts .reset-credits-trigger[data-urgency="warn"] {
+  border-color: var(--warn);
+  background: var(--warn-dim);
+  color: var(--warn);
+}
+
+.accounts .reset-credits-trigger[data-urgency="bad"] {
+  border-color: var(--bad);
+  background: var(--bad-dim);
+  color: var(--bad);
+}
+
+.accounts .reset-credits-trigger[data-urgency="warn"] strong,
+.accounts .reset-credits-trigger[data-urgency="bad"] strong {
+  color: inherit;
+}
+
+@media (hover: hover) {
+  .accounts .reset-credits-trigger:hover {
+    border-color: var(--fg-faint);
+    background: var(--panel-3);
+  }
+  .accounts .reset-credits-trigger[data-urgency="warn"]:hover {
+    border-color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+  .accounts .reset-credits-trigger[data-urgency="bad"]:hover {
+    border-color: var(--bad);
+    background: color-mix(in srgb, var(--bad) 22%, transparent);
+  }
+}
+
 /* Devin model discovery & errors */
 .accounts .account-discovery {
   display: flex;
