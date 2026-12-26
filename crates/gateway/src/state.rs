@@ -2157,6 +2157,11 @@ impl AppState {
                 .get(member.id())
                 .and_then(|url| reqwest::Url::parse(url).ok())
                 .and_then(|url| url.host_str().map(str::to_string)),
+            quota_reserve: crate::claude_quota_reserve::evaluate_member(
+                member,
+                &settings.claude_quota_reserves,
+                now_unix,
+            ),
         }
     }
 

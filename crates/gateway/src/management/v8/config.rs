@@ -2877,6 +2877,7 @@ fn local_leaf(path: &str) -> bool {
         "claude-api-key-budgets",
         "claude-suspected-accounts",
         "claude-account-egress",
+        "claude-quota-reserves",
     ]
     .iter()
     .any(|p| path == *p || path.starts_with(&format!("{p}.")))
@@ -2948,6 +2949,22 @@ fn validate_tree(value: &Value, path: &str) -> Result<(), ConfigError> {
         serde_json::from_value::<Option<crate::management::settings::OmoProfile>>(value.clone())
             .map_err(|error| ConfigError::InvalidConfig(error.to_string()))?;
         return Ok(());
+    }
+    if path == "claude-quota-reserves" {
+        let reserves = serde_json::from_value::<
+            std::collections::BTreeMap<
+                String,
+                crate::claude_quota_reserve::ClaudeQuotaReservePolicy,
+            >,
+        >(value.clone())
+        .map_err(|error| ConfigError::InvalidConfig(error.to_string()))?;
+        let settings = Settings {
+            claude_quota_reserves: reserves,
+            ..Settings::default()
+        };
+        return settings
+            .validate_claude_quota_reserves()
+            .map_err(|error| ConfigError::InvalidConfig(error.to_string()));
     }
     if local_leaf(path) {
         return Ok(());

@@ -218,14 +218,18 @@ fn eligibility(state: &AppState, m: &AccountMember, model: &str) -> Option<&'sta
     if m.active_requests.load(std::sync::atomic::Ordering::Relaxed) != 0 {
         return Some("account_active");
     }
-    if m.provider_name() == "claude"
-        && state
-            .settings
-            .current()
-            .claude_suspected_accounts
-            .contains_key(&m.id)
-    {
-        return Some("suspected");
+    if m.provider_name() == "claude" {
+        let settings = state.settings.current();
+        if settings.claude_suspected_accounts.contains_key(&m.id) {
+            return Some("suspected");
+        }
+        if crate::claude_quota_reserve::is_held_by_reserve(
+            m,
+            &settings.claude_quota_reserves,
+            now(),
+        ) {
+            return Some("quota_reserved");
+        }
     }
     if m.is_manually_disabled() {
         return Some("disabled");

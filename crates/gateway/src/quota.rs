@@ -1134,8 +1134,13 @@ async fn try_claude_usage(state: &AppState, member: &Arc<AccountMember>) -> Resu
     parsed.refreshed_at_unix = Some(now_unix());
     parsed.refresh_status = Some("ok".to_string());
     parsed.last_refresh_error = None;
+    let previous_weekly_reset = member.usage_snapshot().secondary.reset_at_unix;
+    let next_weekly_reset = parsed.secondary.reset_at_unix;
     member.set_claude_reset_offer(parse_cedar_ember_status(&body));
     member.set_usage(parsed);
+    if previous_weekly_reset != next_weekly_reset {
+        state.claude_reset_order.invalidate();
+    }
     Ok(())
 }
 

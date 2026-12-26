@@ -5467,6 +5467,18 @@ fn is_claude_oauth(member: &AccountMember) -> bool {
         && member.relay_api_key().is_none()
 }
 
+fn claude_quota_unavailable(member: &AccountMember, state: &AppState, now_unix: i64) -> bool {
+    member.kind() == crate::account::ProviderKind::Claude
+        && (member
+            .usage_snapshot()
+            .is_claude_included_quota_exhausted(now_unix)
+            || crate::claude_quota_reserve::is_held_by_reserve(
+                member,
+                &state.settings.current().claude_quota_reserves,
+                now_unix,
+            ))
+}
+
 /// A Claude bound cooldown at most this long holds the session (429) rather
 /// than moving it to an account without its prompt cache.
 const BOUND_COOLDOWN_HOLD_MS: i64 = 120_000;
@@ -5524,9 +5536,7 @@ fn bound_member_state(
     if !member_matches_api_key_binding(member, api_key_binding)
         || !crate::models_route::member_matches_scope(member, scoped_key)
         || !claude_account_permitted(member, state)
-        || member
-            .usage_snapshot()
-            .is_claude_included_quota_exhausted(now_ms / 1000)
+        || claude_quota_unavailable(member, state, now_ms / 1000)
     {
         return BoundMember::Unusable;
     }
@@ -5594,11 +5604,7 @@ fn eligible_indices(
                 // `200 OK` plus an SSE `error` frame, so the 429 path below
                 // never sees it. Eligibility is the last point at which the
                 // pool can still route around the account.
-                if member.kind() == crate::account::ProviderKind::Claude
-                    && member
-                        .usage_snapshot()
-                        .is_claude_included_quota_exhausted(now_unix)
-                {
+                if claude_quota_unavailable(member, state, now_unix) {
                     return false;
                 }
                 true
@@ -5655,11 +5661,7 @@ fn eligible_indices(
         }
         // A spent Claude subscription answers a streaming request with
         // `200 OK` plus an SSE `error` frame, so the 429 path never sees it.
-        if member.kind() == crate::account::ProviderKind::Claude
-            && member
-                .usage_snapshot()
-                .is_claude_included_quota_exhausted(now_ms / 1000)
-        {
+        if claude_quota_unavailable(member, state, now_ms / 1000) {
             continue;
         }
         match prefix {
@@ -5708,16 +5710,18 @@ fn eligible_indices(
     // Stable: equal priorities retain pool order.
     ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
     let mut ordered: Vec<usize> = ranked.into_iter().map(|(index, _)| index).collect();
-    if state.settings.current().claude_route_mode
+    let settings = state.settings.current();
+    if settings.claude_route_mode
         == crate::management::settings::ClaudeRouteMode::ApiKeyFirst
     {
         prefer_claude_api_keys(&mut ordered, &pool.members);
     }
     let ranks = state.claude_reset_order.ranks(&pool.members, now_ms / 1000);
-    crate::claude_reset_order::reorder_claude_slots(
+    crate::claude_reset_order::reorder_claude_slots_with_reserves(
         &mut ordered,
         &pool.members,
         &ranks,
+        &settings.claude_quota_reserves,
         now_ms / 1000,
     );
     ordered
@@ -5821,9 +5825,14 @@ pub(crate) fn filter_eligible_models(
             };
             let is_claude = kind == crate::account::ProviderKind::Claude;
             if is_claude
-                && member
+                && (member
                     .usage_snapshot()
                     .is_claude_included_quota_exhausted(now_unix)
+                    || crate::claude_quota_reserve::is_held_by_reserve(
+                        member,
+                        &settings.claude_quota_reserves,
+                        now_unix,
+                    ))
             {
                 return None;
             }
@@ -8478,11 +8487,7 @@ pub async fn handle_relay(
             // spent Claude account answers a streaming request with `200 OK`
             // plus an SSE error frame, which cannot be failed over, so re-check
             // it here the same way the initial selection does.
-            if member.kind() == crate::account::ProviderKind::Claude
-                && member
-                    .usage_snapshot()
-                    .is_claude_included_quota_exhausted(now_ms / 1000)
-            {
+            if claude_quota_unavailable(member, &state, now_ms / 1000) {
                 return false;
             }
             select_model.is_none_or(|model| member.group_available(model, now_ms))

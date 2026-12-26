@@ -187,4 +187,6 @@ pub struct ClaudeAccountSafety {
     /// Host of the per-account egress proxy, never the full URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub egress_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_reserve: Option<crate::claude_quota_reserve::ClaudeQuotaReserveStatus>,
 }

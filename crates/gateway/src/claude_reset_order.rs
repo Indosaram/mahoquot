@@ -31,12 +31,17 @@ fn active_weekly_reset(member: &AccountMember, now_unix: i64) -> Option<i64> {
 /// Only the 5-hour window counts: a low weekly balance is exactly what the
 /// weekly-reset order exists to drain before it lapses, so it must not push the
 /// account back.
+#[cfg(test)]
 fn is_nearly_spent(member: &AccountMember, now_unix: i64) -> bool {
+    is_nearly_spent_below(member, 100.0, now_unix)
+}
+
+fn is_nearly_spent_below(member: &AccountMember, ceiling_percent: f64, now_unix: i64) -> bool {
     let window = member.usage_snapshot().primary;
     let live = window.reset_at_unix.is_none_or(|reset| reset > now_unix);
     live && window
         .used_percent
-        .is_some_and(|used| 100.0 - used < NEW_SESSION_MIN_REMAINING_PERCENT)
+        .is_some_and(|used| ceiling_percent - used < NEW_SESSION_MIN_REMAINING_PERCENT)
 }
 
 /// Ranks Claude subscription accounts so the one whose active weekly window
@@ -64,6 +69,13 @@ pub fn rank_by_weekly_reset(
 }
 
 impl ClaudeResetOrder {
+    pub fn invalidate(&self) {
+        *self
+            .cached
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     /// Recomputes every 30 minutes, or earlier once a ranked window resets, so
     /// a freshly reset account never keeps the top slot.
     pub fn ranks(
@@ -103,6 +115,25 @@ pub fn reorder_claude_slots(
     ranks: &HashMap<String, usize>,
     now_unix: i64,
 ) {
+    reorder_claude_slots_with_reserves(
+        ordered,
+        members,
+        ranks,
+        &std::collections::BTreeMap::new(),
+        now_unix,
+    );
+}
+
+pub fn reorder_claude_slots_with_reserves(
+    ordered: &mut [usize],
+    members: &[Arc<AccountMember>],
+    ranks: &HashMap<String, usize>,
+    reserves: &std::collections::BTreeMap<
+        String,
+        crate::claude_quota_reserve::ClaudeQuotaReservePolicy,
+    >,
+    now_unix: i64,
+) {
     let slots: Vec<usize> = ordered
         .iter()
         .enumerate()
@@ -116,8 +147,11 @@ pub fn reorder_claude_slots(
     let mut claude: Vec<usize> = slots.iter().map(|slot| ordered[*slot]).collect();
     claude.sort_by_key(|index| {
         let member = &members[*index];
+        let ceiling_percent =
+            crate::claude_quota_reserve::evaluate_member(member, reserves, now_unix)
+                .map_or(100.0, |status| status.five_hour_ceiling_percent);
         (
-            is_nearly_spent(member, now_unix),
+            is_nearly_spent_below(member, ceiling_percent, now_unix),
             ranks.get(member.id.as_str()).copied().unwrap_or(usize::MAX),
         )
     });

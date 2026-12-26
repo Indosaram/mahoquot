@@ -835,6 +835,13 @@ pub struct Settings {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub claude_account_egress: std::collections::BTreeMap<String, String>,
+    #[serde(
+        rename = "claude-quota-reserves",
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub claude_quota_reserves:
+        std::collections::BTreeMap<String, crate::claude_quota_reserve::ClaudeQuotaReservePolicy>,
 
     #[serde(flatten)]
     pub extra: serde_yaml::Mapping,
@@ -909,6 +916,7 @@ impl Default for Settings {
             claude_api_key_budgets: Default::default(),
             claude_suspected_accounts: Default::default(),
             claude_account_egress: Default::default(),
+            claude_quota_reserves: Default::default(),
             extra: serde_yaml::Mapping::new(),
         }
     }
@@ -965,6 +973,8 @@ pub enum SettingsError {
     InvalidWarmupPolicy(String),
     #[error("invalid claude-account-egress entry for {account}: {message}")]
     InvalidClaudeEgress { account: String, message: String },
+    #[error("invalid claude-quota-reserves entry for {account}: {message}")]
+    InvalidClaudeQuotaReserve { account: String, message: String },
     #[error("invalid proxy url: {0}")]
     InvalidProxyUrl(String),
 }
@@ -1040,6 +1050,24 @@ impl Settings {
                     message: "proxy client could not be built".to_string(),
                 }
             })?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_claude_quota_reserves(&self) -> Result<(), SettingsError> {
+        for (account, policy) in &self.claude_quota_reserves {
+            if account.trim().is_empty() {
+                return Err(SettingsError::InvalidClaudeQuotaReserve {
+                    account: account.clone(),
+                    message: "account identifier must not be empty".to_string(),
+                });
+            }
+            policy
+                .validate()
+                .map_err(|message| SettingsError::InvalidClaudeQuotaReserve {
+                    account: account.clone(),
+                    message,
+                })?;
         }
         Ok(())
     }

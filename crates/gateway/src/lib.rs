@@ -56,4 +56,5 @@ pub mod wsrelay;
 pub mod affinity_store;
 pub mod claude_budget;
 pub mod claude_denial;
+pub mod claude_quota_reserve;
 pub mod claude_wire;
