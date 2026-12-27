@@ -1592,6 +1592,27 @@ pub async fn exchange_anthropic_code(
     code: &str,
     state_param: &str,
 ) -> Result<Value, String> {
+    exchange_anthropic_code_with_expected_email(
+        state,
+        client,
+        auth_dir,
+        session,
+        code,
+        state_param,
+        None,
+    )
+    .await
+}
+
+pub async fn exchange_anthropic_code_with_expected_email(
+    state: &AppState,
+    client: &reqwest::Client,
+    auth_dir: &std::path::Path,
+    session: &mut OAuthSession,
+    code: &str,
+    state_param: &str,
+    expected_email: Option<&str>,
+) -> Result<Value, String> {
     let mut exchange_code = code.to_string();
     let mut exchange_state = state_param.to_string();
     if let Some(hash_idx) = code.find('#') {
@@ -1647,35 +1668,73 @@ pub async fn exchange_anthropic_code(
         .and_then(Value::as_i64)
         .unwrap_or(3600)
         .max(0) as u64;
-    let expired_rfc3339 = format_rfc3339(current_timestamp_secs() + expires_in_sec);
+    let now_secs = current_timestamp_secs();
+    let expired_rfc3339 = format_rfc3339(now_secs + expires_in_sec);
+    let refreshed_rfc3339 = format_rfc3339(now_secs);
 
     let account_obj = parsed.get("account");
     let email = account_obj
         .and_then(|a| a.get("email_address"))
         .and_then(Value::as_str)
         .unwrap_or("claude-user@anthropic.com");
+    if let Some(expected) = expected_email {
+        if !email.trim().eq_ignore_ascii_case(expected.trim()) {
+            return Err(format!(
+                "OAuth token returned email `{email}` which does not match target `{expected}`"
+            ));
+        }
+    }
     let account_id = account_obj
         .and_then(|a| a.get("uuid"))
         .and_then(Value::as_str)
         .unwrap_or("");
 
-    let cred_json = json!({
-        "type": "claude",
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "email": email,
-        "expired": expired_rfc3339,
-        "account_id": account_id,
-        "identity_slug": "",
-        "disabled": false
-    });
-
     let filename = format!("claude-{}.json", sanitize_filename(email));
     let file_path = auth_dir.join(&filename);
+    let mut cred_map = if expected_email.is_some() && file_path.exists() {
+        let existing_raw = std::fs::read_to_string(&file_path)
+            .map_err(|e| format!("failed reading existing credential file: {e}"))?;
+        let existing_val: Value = serde_json::from_str(&existing_raw)
+            .map_err(|e| format!("failed parsing existing credential file: {e}"))?;
+        if existing_val.get("disabled").and_then(Value::as_bool) == Some(true) {
+            return Err("target account was disabled by operator during auto-reauth".to_string());
+        }
+        existing_val
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+    cred_map.insert("type".to_string(), json!("claude"));
+    cred_map.insert("access_token".to_string(), json!(access_token));
+    cred_map.insert("refresh_token".to_string(), json!(refresh_token));
+    cred_map.insert("email".to_string(), json!(email));
+    cred_map.insert("expired".to_string(), json!(expired_rfc3339));
+    cred_map.insert("account_id".to_string(), json!(account_id));
+    cred_map
+        .entry("identity_slug".to_string())
+        .or_insert_with(|| json!(""));
+    cred_map.insert("disabled".to_string(), json!(false));
+    cred_map.insert("last_refresh".to_string(), json!(refreshed_rfc3339));
+    let cred_json = Value::Object(cred_map);
+
     let rendered = serde_json::to_string_pretty(&cred_json)
         .map_err(|e| format!("failed to format json: {e}"))?;
-    persist_session_credential(state, session, &file_path, rendered.as_bytes())
+    if expected_email.is_some() {
+        if Instant::now().saturating_duration_since(session.created_at) >= OAUTH_SESSION_TTL {
+            return Err("OAuth auto-reauth session expired".to_string());
+        }
+        with_composition_lock(state, || {
+            let _mutation = state.settings.composition_lock();
+            super::creds::persist_credential(state, &file_path, rendered.as_bytes())
+                .map_err(|error| error.to_string())
+        })
         .map_err(|e| format!("failed writing credential file: {e}"))?;
+    } else {
+        persist_session_credential(state, session, &file_path, rendered.as_bytes())
+            .map_err(|e| format!("failed writing credential file: {e}"))?;
+    }
 
     session.saved_account_email = Some(email.to_string());
     session.status = SessionStatus::Completed;

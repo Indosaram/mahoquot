@@ -148,6 +148,13 @@ async fn refresh_expiring_with_stop(
                         // only the replay stops. Benching here removed working
                         // capacity up to two hours early.
                         member.mark_grant_rejected();
+                        if member.kind() == crate::account::ProviderKind::Claude {
+                            state.claude_auto_reauth.trigger_with_arc(
+                                &state,
+                                &member,
+                                "pre_expiry_refresh",
+                            );
+                        }
                         warn!(
                             account = %member.id,
                             provider = ?member.kind(),

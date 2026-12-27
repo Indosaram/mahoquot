@@ -611,6 +611,10 @@ async fn main() -> anyhow::Result<()> {
     // process-wide client here so Home-authoritative dispatch is reachable.
     app_state.home = mahoquot_gateway::home::get_active_home_client();
     let state = Arc::new(app_state);
+    state.attach_self();
+    state
+        .claude_auto_reauth
+        .set_local_gateway_url(&bind_addr, config.port);
     let cline_catalog = mahoquot_gateway::cline_catalog::spawn(Arc::clone(&state));
     if let Some(client) = mahoquot_gateway::home::get_active_home_client() {
         client.bind_settings(&state.settings);
@@ -798,6 +802,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let result = run_protocol_server(listener, app, async move { shutdown.notified().await }).await;
+    state.shutdown.notify_waiters();
     // Cancel the poller before the final snapshot: a refresh that is still in
     // flight must not write behind the flush, and neither task may outlive the
     // server.
@@ -809,6 +814,11 @@ async fn main() -> anyhow::Result<()> {
     catalog_refresh.shutdown().await;
     cline_catalog.shutdown().await;
     pre_expiry_refresh.shutdown().await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.claude_auto_reauth.wait_idle(),
+    )
+    .await;
     kiro_version_refresher.abort();
     claude_version_refresher.abort();
     claude_budget_refresher.abort();

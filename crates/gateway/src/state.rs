@@ -945,6 +945,7 @@ pub struct AppState {
     pub settings: Arc<SettingsStore>,
     pub scheduler: crate::scheduler::SchedulerRegistry,
     pub claude_reset_order: crate::claude_reset_order::ClaudeResetOrder,
+    pub claude_auto_reauth: Arc<crate::claude_auto_reauth::ClaudeAutoReauthCoordinator>,
     /// W0: cached monthly usage of budgeted Claude API-key accounts.
     pub claude_budgets: crate::claude_budget::BudgetTracker,
     /// W1: recent plain denials per Claude account, for promotion.
@@ -1385,6 +1386,9 @@ impl AppState {
             settings,
             scheduler,
             claude_reset_order: crate::claude_reset_order::ClaudeResetOrder::default(),
+            claude_auto_reauth: Arc::new(
+                crate::claude_auto_reauth::ClaudeAutoReauthCoordinator::from_env(),
+            ),
             claude_budgets: crate::claude_budget::BudgetTracker::default(),
             claude_denials: crate::claude_denial::DeniedTracker::default(),
             quota_poll_failures: std::sync::Mutex::default(),
@@ -1463,6 +1467,10 @@ impl AppState {
         // id the pool never had.
         state.reconcile_account_state();
         Ok(state)
+    }
+
+    pub fn attach_self(self: &Arc<Self>) {
+        self.claude_auto_reauth.attach_state(self);
     }
 
     pub fn set_routing_strategy(&self, strategy: mahoquot_types::Strategy) {
@@ -1572,6 +1580,7 @@ impl AppState {
         let _ = self.scheduler.retain_accounts(&ids);
         let _ = self.usage_poll_backoff.retain_accounts(&ids);
         let _ = self.proxy_clients.retain_members(&ids);
+        self.claude_auto_reauth.retain_accounts(&ids);
         self.lcp
             .lock()
             .unwrap_or_else(|p| p.into_inner())
