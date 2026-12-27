@@ -8654,6 +8654,11 @@ pub async fn handle_relay(
                             401,
                             &format!("refresh failed: {e}"),
                         );
+                        state.claude_auto_reauth.trigger_with_arc(
+                            &state,
+                            &member,
+                            "relay_pre_send",
+                        );
                     }
                     member.record_fail();
                     state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
@@ -9089,6 +9094,11 @@ pub async fn handle_relay(
                             member.id(),
                             status_code,
                             &format!("refresh failed: {e}"),
+                        );
+                        state.claude_auto_reauth.trigger_with_arc(
+                            &state,
+                            &member,
+                            "relay_401",
                         );
                     }
                     member.record_fail();

@@ -985,15 +985,50 @@ async fn refresh_claude_usage(
     member: &Arc<AccountMember>,
 ) -> Result<(), QuotaError> {
     if state.auth_refresh_enabled && member.is_expired(now_unix()) {
-        let _ = state.refresh_member(member, None).await;
+        if member.is_grant_rejected() {
+            state
+                .claude_auto_reauth
+                .trigger_from_ref(member, "quota_refresh_expired_grant");
+            return Err(QuotaError::Upstream(
+                "refresh grant rejected; re-authentication required".into(),
+            ));
+        }
+        match state.refresh_member(member, None).await {
+            Ok(_) => {}
+            Err(err) => {
+                if err.is_grant_rejection() {
+                    member.mark_grant_rejected();
+                    member.set_health(mahoquot_types::Health::AuthFailed);
+                    state
+                        .claude_auto_reauth
+                        .trigger_from_ref(member, "quota_refresh");
+                    return Err(QuotaError::Upstream(format!("refresh failed: {err}")));
+                }
+            }
+        }
     }
     let used = member.access_token();
     match try_claude_usage(state, member).await {
         Err(QuotaError::Unauthorized) if state.auth_refresh_enabled => {
-            state
-                .refresh_member(member, Some(&used))
-                .await
-                .map_err(|e| QuotaError::Upstream(format!("refresh failed: {e}")))?;
+            if member.is_grant_rejected() {
+                member.set_health(mahoquot_types::Health::AuthFailed);
+                state
+                    .claude_auto_reauth
+                    .trigger_from_ref(member, "quota_refresh_401_grant_rejected");
+                return Err(QuotaError::Upstream(
+                    "refresh grant rejected; re-authentication required".into(),
+                ));
+            }
+            if let Err(err) = state.refresh_member(member, Some(&used)).await {
+                if err.is_grant_rejection() {
+                    member.mark_grant_rejected();
+                    member.set_health(mahoquot_types::Health::AuthFailed);
+                    state
+                        .claude_auto_reauth
+                        .trigger_from_ref(member, "quota_refresh");
+                }
+                return Err(QuotaError::Upstream(format!("refresh failed: {err}")));
+            }
             try_claude_usage(state, member).await
         }
         other => other,
@@ -2026,6 +2061,9 @@ pub async fn refresh_all_usage(state: &Arc<AppState>) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks = Vec::new();
     for m in state.pool.load().members.clone() {
+        if mahoquot_types::PoolMember::health(m.as_ref()) == mahoquot_types::Health::Disabled {
+            continue;
+        }
         let state = Arc::clone(state);
         let semaphore = Arc::clone(&semaphore);
         tasks.push(tokio::spawn(async move {
@@ -2637,6 +2675,199 @@ mod tests {
             Some("https://api.z.ai/api/monitor/usage/quota/limit")
         );
         assert!(coding_plan_quota_url("openrouter", "https://openrouter.ai/api/v1").is_none());
+    }
+
+    #[tokio::test]
+    async fn claude_quota_grant_rejection_triggers_auto_reauth_without_duplicate_refresh() {
+        use axum::extract::State as AxumState;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use mahoquot_types::PoolMember;
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("mahoquot-quota-reauth-test-{}", uuid_v4()));
+        let auth_dir = temp_dir.join("auth");
+        std::fs::create_dir_all(&auth_dir).unwrap();
+
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let exchange_hits = Arc::new(AtomicUsize::new(0));
+        let usage_hits = Arc::new(AtomicUsize::new(0));
+        let srv_state = (
+            Arc::clone(&refresh_hits),
+            Arc::clone(&exchange_hits),
+            Arc::clone(&usage_hits),
+        );
+
+        let app = Router::new()
+            .route(
+                "/v1/oauth/token",
+                post(
+                    |AxumState((refreshes, exchanges, _)): AxumState<(
+                        Arc<AtomicUsize>,
+                        Arc<AtomicUsize>,
+                        Arc<AtomicUsize>,
+                    )>,
+                     Json(body): Json<Value>| async move {
+                        match body["grant_type"].as_str() {
+                            Some("refresh_token") => {
+                                refreshes.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({
+                                        "error": "invalid_grant",
+                                        "error_description": "Refresh token not found or invalid"
+                                    })),
+                                )
+                            }
+                            Some("authorization_code") => {
+                                exchanges.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "access_token": "sk-ant-oat01-fresh-via-quota",
+                                        "refresh_token": "sk-ant-ort01-fresh-via-quota",
+                                        "expires_in": 28800,
+                                        "account": {
+                                            "email_address": "jamie@mahobrowser.com",
+                                            "uuid": "acct-jamie"
+                                        }
+                                    })),
+                                )
+                            }
+                            other => panic!("unexpected grant_type: {other:?}"),
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/api/oauth/usage",
+                get(
+                    |axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+                     AxumState((_, _, usages)): AxumState<(
+                        Arc<AtomicUsize>,
+                        Arc<AtomicUsize>,
+                        Arc<AtomicUsize>,
+                    )>| async move {
+                        assert_eq!(
+                            uri.path(),
+                            "/api/oauth/usage",
+                            "unexpected doubled usage path"
+                        );
+                        usages.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "five_hour": { "utilization": 12.0, "resets_at": "2099-01-01T00:00:00Z" },
+                            "seven_day": { "utilization": 25.0, "resets_at": "2099-01-07T00:00:00Z" }
+                        }))
+                    },
+                ),
+            )
+            .with_state(srv_state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let active_cred = json!({
+            "type": "claude",
+            "access_token": "sk-ant-oat01-dead",
+            "refresh_token": "sk-ant-ort01-dead",
+            "email": "jamie@mahobrowser.com",
+            "expired": "2020-01-01T00:00:00Z",
+            "account_id": "acct-jamie",
+            "identity_slug": "",
+            "disabled": false,
+            "usage_override": format!("http://{addr}")
+        });
+        std::fs::write(
+            auth_dir.join("claude-jamie_mahobrowser.com.json"),
+            serde_json::to_string_pretty(&active_cred).unwrap(),
+        )
+        .unwrap();
+
+        let disabled_cred = json!({
+            "type": "claude",
+            "access_token": "sk-ant-oat01-disabled",
+            "refresh_token": "sk-ant-ort01-disabled",
+            "email": "riley@mahobrowser.com",
+            "expired": "2020-01-01T00:00:00Z",
+            "account_id": "acct-riley",
+            "identity_slug": "",
+            "disabled": true,
+            "usage_override": format!("http://{addr}")
+        });
+        std::fs::write(
+            auth_dir.join("claude-riley_mahobrowser.com.json"),
+            serde_json::to_string_pretty(&disabled_cred).unwrap(),
+        )
+        .unwrap();
+
+        let helper = temp_dir.join("reauth-helper.sh");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nprintf '{\"code\":\"quota-code\",\"state\":\"%s\"}\\n' \"$MAHOQUOT_REAUTH_STATE\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&helper).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&helper, perms).unwrap();
+        }
+
+        let config = crate::config::GatewayConfig {
+            auth_dir: auth_dir.clone(),
+            config_path: temp_dir.join("config.yaml"),
+            auth_refresh_enabled: true,
+            refresh_url: format!("http://{addr}/v1/oauth/token"),
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::new(&config).unwrap());
+        state.attach_self();
+        state.claude_auto_reauth.set_config(
+            crate::claude_auto_reauth::ClaudeAutoReauthConfig {
+                command: vec![helper.to_string_lossy().to_string()],
+                timeout: Duration::from_secs(15),
+                cooldown: Duration::from_secs(60),
+                rate_limit_cooldown: Duration::from_secs(120),
+                max_daily_attempts: 4,
+                max_concurrency: 1,
+                auth_url_override: Some(format!("http://{addr}/oauth/authorize")),
+                token_url_override: Some(format!("http://{addr}/v1/oauth/token")),
+                local_gateway_url: None,
+            },
+        );
+
+        refresh_all_usage(&state).await;
+        state.claude_auto_reauth.wait_idle().await;
+        server.abort();
+
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(exchange_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(usage_hits.load(Ordering::SeqCst), 1);
+
+        let members = state.pool.load().members.clone();
+        let jamie = members
+            .iter()
+            .find(|m| m.email().as_deref() == Some("jamie@mahobrowser.com"))
+            .unwrap();
+        assert_eq!(jamie.access_token(), "sk-ant-oat01-fresh-via-quota");
+        assert_eq!(jamie.health(), mahoquot_types::Health::Available);
+        assert!(!jamie.is_grant_rejected());
+
+        let riley = members
+            .iter()
+            .find(|m| m.email().as_deref() == Some("riley@mahobrowser.com"))
+            .unwrap();
+        assert_eq!(riley.health(), mahoquot_types::Health::Disabled);
+        assert_eq!(riley.access_token(), "sk-ant-oat01-disabled");
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

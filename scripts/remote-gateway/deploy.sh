@@ -43,13 +43,17 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
 fi
 git fetch -q origin
 git checkout -q --detach "$sha"
-cargo build --release --locked -p mahoquot-gateway
+RUSTC_WRAPPER="" cargo build --release --locked -p mahoquot-gateway
 
 previous="$(cat "$bin.commit" 2>/dev/null || echo unknown)"
 backup="$bin.bak-$(date +%Y%m%d-%H%M%S)-${previous:0:7}"
 cp -p "$bin" "$backup"
 install -m 755 target/release/mahoquot-gateway "$bin.new"
 mv -f "$bin.new" "$bin"
+if [[ -f scripts/remote-gateway/claude-oauth-reauth.mjs ]]; then
+  install -m 755 scripts/remote-gateway/claude-oauth-reauth.mjs "$HOME/.local/bin/claude-oauth-reauth.mjs.new"
+  mv -f "$HOME/.local/bin/claude-oauth-reauth.mjs.new" "$HOME/.local/bin/claude-oauth-reauth.mjs"
+fi
 echo "$sha" > "$bin.commit"
 systemctl --user restart mahoquot-gateway
 

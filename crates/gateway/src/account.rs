@@ -3248,7 +3248,7 @@ impl AccountMember {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .refresh_request();
-        let url = if self.kind() == ProviderKind::Codex {
+        let url = if self.kind() == ProviderKind::Codex || self.kind() == ProviderKind::Claude {
             refresh_url
         } else {
             spec.url.as_str()
