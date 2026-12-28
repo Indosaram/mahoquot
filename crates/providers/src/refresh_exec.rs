@@ -17,26 +17,44 @@ const GRANT_REJECTION_CODES: &[&str] = &[
     "refresh_token_invalidated",
 ];
 
-/// Whether an error body is a definite grant rejection.
-///
-/// Only structured OAuth errors count. A body that merely contains the word
-/// `invalid_grant` inside an HTML error page is not evidence of a dead grant.
-pub fn is_grant_rejection_body(body: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return false;
-    };
-    let code = value
+/// OAuth `error` codes that indicate a client/endpoint configuration mismatch
+/// rather than a dead or revoked user grant (e.g., hitting the wrong IdP token
+/// endpoint). Treating these as grant rejections would bench healthy accounts
+/// and trigger unnecessary re-authentication loops.
+const CLIENT_ERROR_CODES: &[&str] = &["invalid_client", "unauthorized_client"];
+
+fn extract_oauth_error_code(body: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(body).ok()?;
+    value
         .get("error")
         .and_then(|error| {
             error
                 .as_str()
                 .or_else(|| error.get("code").and_then(Value::as_str))
         })
-        .or_else(|| value.get("error_code").and_then(Value::as_str));
-    code.is_some_and(|code| {
+        .or_else(|| value.get("error_code").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// Whether an error body is a definite grant rejection.
+///
+/// Only structured OAuth errors count. A body that merely contains the word
+/// `invalid_grant` inside an HTML error page is not evidence of a dead grant.
+pub fn is_grant_rejection_body(body: &str) -> bool {
+    extract_oauth_error_code(body).is_some_and(|code| {
         GRANT_REJECTION_CODES
             .iter()
-            .any(|known| known.eq_ignore_ascii_case(code))
+            .any(|known| known.eq_ignore_ascii_case(&code))
+    })
+}
+
+/// Whether an error body indicates an OAuth client configuration error rather
+/// than a revoked/expired user grant.
+pub fn is_client_error_body(body: &str) -> bool {
+    extract_oauth_error_code(body).is_some_and(|code| {
+        CLIENT_ERROR_CODES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&code))
     })
 }
 
@@ -81,10 +99,12 @@ impl std::fmt::Debug for RefreshError {
 impl RefreshError {
     /// Whether this refresh failure proves the stored grant is dead and must
     /// not be replayed. Stricter than [`RefreshError::is_auth_failure`]: a 403
-    /// may be a WAF or proxy rejection for a valid grant.
+    /// may be a WAF or proxy rejection for a valid grant, and a 401 with
+    /// `invalid_client` / `unauthorized_client` is a client/endpoint mismatch
+    /// rather than a revoked user grant.
     pub fn is_grant_rejection(&self) -> bool {
         match self {
-            RefreshError::Status { code: 401, .. } => true,
+            RefreshError::Status { code: 401, body } => !is_client_error_body(body),
             RefreshError::Status { code: 400, body } => is_grant_rejection_body(body),
             _ => false,
         }
@@ -92,12 +112,14 @@ impl RefreshError {
 
     /// Whether this error represents an explicit, permanent authentication rejection by the IdP.
     ///
-    /// Only positive evidence counts: 401, or a 400 whose OAuth error code is a
-    /// grant rejection. A WAF 403, a payment 402, or a non-grant 400 says
-    /// nothing about the credential, so those stay retryable. Network errors,
-    /// timeouts, 5xx, and I/O errors are likewise transient.
+    /// Only positive evidence counts: 401 (excluding client configuration errors
+    /// like `invalid_client`), or a 400 whose OAuth error code is a grant
+    /// rejection. A WAF 403, a payment 402, or a non-grant 400 says nothing
+    /// about the credential, so those stay retryable. Network errors, timeouts,
+    /// 5xx, and I/O errors are likewise transient.
     pub fn is_auth_failure(&self) -> bool {
         match self {
+            RefreshError::Status { code: 401, body } if is_client_error_body(body) => false,
             RefreshError::Status { code, body } => {
                 is_auth_failure_status(*code, *code == 400 && is_grant_rejection_body(body))
             }
@@ -826,6 +848,38 @@ mod tests {
             body: format!(r#"{{"error_description":"{}"}}"#, "word ".repeat(100)),
         };
         assert!(long.oauth_reason().unwrap().chars().count() <= 161);
+    }
+
+    #[test]
+    fn client_config_errors_on_401_are_not_grant_rejections() {
+        let invalid_client = RefreshError::Status {
+            code: 401,
+            body: r#"{"error":"invalid_client","error_description":"Invalid client specified."}"#
+                .to_string(),
+        };
+        assert!(!invalid_client.is_grant_rejection());
+        assert!(!invalid_client.is_auth_failure());
+
+        let unauthorized_client = RefreshError::Status {
+            code: 401,
+            body: r#"{"error":"unauthorized_client"}"#.to_string(),
+        };
+        assert!(!unauthorized_client.is_grant_rejection());
+        assert!(!unauthorized_client.is_auth_failure());
+
+        let plain_401 = RefreshError::Status {
+            code: 401,
+            body: r#"{"error":"invalid_token"}"#.to_string(),
+        };
+        assert!(plain_401.is_grant_rejection());
+        assert!(plain_401.is_auth_failure());
+
+        let empty_401 = RefreshError::Status {
+            code: 401,
+            body: String::new(),
+        };
+        assert!(empty_401.is_grant_rejection());
+        assert!(empty_401.is_auth_failure());
     }
 }
 

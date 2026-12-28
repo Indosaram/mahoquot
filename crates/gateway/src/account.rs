@@ -3248,11 +3248,7 @@ impl AccountMember {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .refresh_request();
-        let url = if self.kind() == ProviderKind::Codex || self.kind() == ProviderKind::Claude {
-            refresh_url
-        } else {
-            spec.url.as_str()
-        };
+        let url = resolve_refresh_url(self.kind(), refresh_url, spec.url.as_str());
         // Capture the grant generation before issuing network requests.
         let mimo = if self.generic_adapter().as_deref() == Some("mimo-free") {
             Some(self.ensure_mimo_client_id(settings.clone()).await?)
@@ -5493,6 +5489,74 @@ pub fn load_account_members_from_store(
 }
 
 pub const CLAUDE_DEVICE_IDENTITY_STORE: &str = "claude-device-identity.json";
+
+/// Choose the token endpoint URL for a refresh request.
+///
+/// `GatewayConfig::refresh_url` defaults to the OpenAI Codex token URL
+/// (`REFRESH_TOKEN_URL`) and is overridden in tests to point at a local mock
+/// server. Claude accounts must use their own Anthropic token endpoint
+/// (`spec_url`) in production rather than inheriting the OpenAI default, while
+/// still honouring an explicit non-default `refresh_url` override in tests.
+fn resolve_refresh_url<'a>(
+    kind: ProviderKind,
+    refresh_url: &'a str,
+    spec_url: &'a str,
+) -> &'a str {
+    if kind == ProviderKind::Codex
+        || (kind == ProviderKind::Claude
+            && refresh_url != mahoquot_providers::refresh::REFRESH_TOKEN_URL)
+    {
+        refresh_url
+    } else {
+        spec_url
+    }
+}
+
+#[cfg(test)]
+mod claude_refresh_url_tests {
+    use super::*;
+
+    #[test]
+    fn claude_uses_anthropic_spec_url_when_refresh_url_is_openai_default() {
+        let resolved = resolve_refresh_url(
+            ProviderKind::Claude,
+            mahoquot_providers::refresh::REFRESH_TOKEN_URL,
+            mahoquot_providers::refresh::CLAUDE_REFRESH_TOKEN_URL,
+        );
+        assert_eq!(
+            resolved,
+            mahoquot_providers::refresh::CLAUDE_REFRESH_TOKEN_URL
+        );
+    }
+
+    #[test]
+    fn claude_honors_explicit_non_default_refresh_url_override() {
+        let mock = "mock-override-v1-oauth-token";
+        let resolved = resolve_refresh_url(
+            ProviderKind::Claude,
+            mock,
+            mahoquot_providers::refresh::CLAUDE_REFRESH_TOKEN_URL,
+        );
+        assert_eq!(resolved, mock);
+    }
+
+    #[test]
+    fn codex_always_uses_refresh_url() {
+        assert_eq!(
+            resolve_refresh_url(
+                ProviderKind::Codex,
+                mahoquot_providers::refresh::REFRESH_TOKEN_URL,
+                "unused-spec-url",
+            ),
+            mahoquot_providers::refresh::REFRESH_TOKEN_URL
+        );
+        let mock = "mock-override-codex-token";
+        assert_eq!(
+            resolve_refresh_url(ProviderKind::Codex, mock, "unused-spec-url"),
+            mock
+        );
+    }
+}
 
 pub fn is_valid_claude_device_id(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
