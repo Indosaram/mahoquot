@@ -45,6 +45,7 @@ import { actionFailed } from "./lib/action-failure";
 import { createGatewayClients, discoverProviderModels, fetchClineModelLists } from "./lib/api";
 import type { GatewayClients, HistoryStatsQuery, ProviderAuthStatus } from "./lib/api";
 import { wantsNativeMenu } from "./lib/context-menu";
+import { jsonEqual } from "./lib/json-equal";
 import {
   type CliAgentId,
   type CliAgentStatus,
@@ -470,6 +471,10 @@ export default function App() {
   }, [endpoint, relayKey]);
   const warmupClient = useRef(clients);
   warmupClient.current = clients;
+  // Polls compare against the rendered values and skip the setter when nothing
+  // changed: after any other commit React re-renders even for an equal state.
+  const polled = useRef({ warmupStatus, warmupError, gatewayFailure });
+  polled.current = { warmupStatus, warmupError, gatewayFailure };
   // Identity of the gateway the console currently talks to; async loads check
   // it before committing so an old gateway's late answer is dropped.
   latestClients.current = clients;
@@ -561,14 +566,14 @@ export default function App() {
     let active = true;
     let inFlight = false;
     const poll = () => {
-      if (!active || document.hidden || inFlight) return;
+      if (!active || inFlight) return;
       inFlight = true;
       void clients.management
         .warmupStatus()
         .then((status) => {
           if (active && warmupClient.current === clients) {
-            setWarmupStatus(status);
-            setWarmupError("");
+            if (!jsonEqual(polled.current.warmupStatus, status)) setWarmupStatus(status);
+            if (polled.current.warmupError) setWarmupError("");
           }
         })
         .catch((error: unknown) => {
@@ -581,11 +586,18 @@ export default function App() {
           inFlight = false;
         });
     };
-    const timer = window.setInterval(poll, 15000);
-    document.addEventListener("visibilitychange", poll);
+    let timer = document.hidden ? undefined : window.setInterval(poll, 15000);
+    const onVisibility = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      if (document.hidden) return;
+      poll();
+      timer = window.setInterval(poll, 15000);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
-      document.removeEventListener("visibilitychange", poll);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
     };
   }, [clients, surface]);
@@ -1149,7 +1161,9 @@ export default function App() {
       if (document.hidden) return;
       void getGatewayFailure()
         .then((failure) => {
-          if (!cancelled) setGatewayFailure(failure);
+          if (!cancelled && !jsonEqual(polled.current.gatewayFailure, failure)) {
+            setGatewayFailure(failure);
+          }
         })
         .catch(() => undefined);
     };
