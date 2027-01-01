@@ -3437,6 +3437,18 @@ fn bench_exhausted_quota_for_model(
     }
 }
 
+/// Redact a raw upstream error body for operator logs: bounded, single-line,
+/// and stripped of any bearer material a provider might echo back.
+fn loggable_upstream_body(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let snippet = text.chars().take(512).collect::<String>();
+    let snippet = snippet.replace('\n', "\\n").replace('\r', "\\r");
+    if let Some(pos) = snippet.to_lowercase().find("bearer ") {
+        return format!("{}…[redacted]", &snippet[..pos]);
+    }
+    snippet
+}
+
 /// Bench a cline cap under **both** model names it can be routed by.
 ///
 /// Routability is checked with the model the client asked for
@@ -9684,6 +9696,18 @@ pub async fn handle_relay(
                 } else {
                     header_until_unix_ms
                 };
+                if is_exhaustion {
+                    tracing::warn!(
+                        event = "kiro_quota_bench",
+                        account = %member.id(),
+                        model = ?select_model.or(plan.model.as_deref()),
+                        status = status_code,
+                        bench_kind = ?bench_kind,
+                        until_unix_ms,
+                        body = %loggable_upstream_body(&failure.body),
+                        "kiro upstream 429 benched as quota exhaustion"
+                    );
+                }
                 bench_exhausted_quota_for_model(
                     &member,
                     select_model.or(plan.model.as_deref()),
@@ -9758,6 +9782,16 @@ pub async fn handle_relay(
                             .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
                             .unwrap_or(0);
                         let until_unix_ms = kiro_quota_bench_deadline_ms(&member, bench_now_ms);
+                        tracing::warn!(
+                            event = "kiro_quota_bench",
+                            account = %member.id(),
+                            model = ?select_model.or(plan.model.as_deref()),
+                            status = status_code,
+                            bench_kind = ?kind,
+                            until_unix_ms,
+                            body = %loggable_upstream_body(&failure.body),
+                            "kiro upstream 402 benched as quota exhaustion"
+                        );
                         round_attempts = round_attempts.saturating_sub(1);
                         bench_exhausted_quota_for_model(
                             &member,
@@ -9841,7 +9875,16 @@ pub async fn handle_relay(
                 .scheduler
                 .record_non_auth_failure(member.id(), &state.pool.load().members);
             state.metrics.failed_over.fetch_add(1, Ordering::Relaxed);
-            last_failure = Some(extract_failure(resp, status_code).await);
+            let failure_5xx = extract_failure(resp, status_code).await;
+            tracing::warn!(
+                event = "upstream_5xx",
+                account = %member.id(),
+                model = ?select_model.or(plan.model.as_deref()),
+                status = status_code,
+                body = %loggable_upstream_body(&failure_5xx.body),
+                "upstream returned 5xx; failing over"
+            );
+            last_failure = Some(failure_5xx);
             failover_budget += 1;
             round_retryable = matches!(status_code, 500 | 502 | 503 | 504);
             continue;
@@ -9862,6 +9905,15 @@ pub async fn handle_relay(
                 .unwrap_or(0);
             let until_unix_ms =
                 bench_now_ms.saturating_add(CLINE_CREDIT_BACKOFF_SECS.saturating_mul(1000));
+            tracing::warn!(
+                event = "upstream_credit_bench",
+                account = %member.id(),
+                model = ?select_model.or(plan.model.as_deref()),
+                status = status_code,
+                until_unix_ms,
+                body = %loggable_upstream_body(&failure.body),
+                "upstream 400 insufficient_credits benched as out of credit"
+            );
             round_attempts = round_attempts.saturating_sub(1);
             bench_exhausted_quota_for_model(
                 &member,
@@ -10170,6 +10222,15 @@ pub async fn handle_relay(
                 .as_ref()
                 .map(|r| r.canonical_model.as_str())
                 .or(plan.model.as_deref());
+            tracing::warn!(
+                event = "pool_exhaustion_response",
+                account = ?failure_account,
+                model = ?canonical_model,
+                attempted = attempted.len(),
+                status = final_fail.status.as_u16(),
+                body = %loggable_upstream_body(&final_fail.body),
+                "all accounts benched; answering 503 pool exhaustion"
+            );
             exhaustion_failure_response(&pool, canonical_model)
         }
         Some(final_fail) => body_response(
@@ -11358,6 +11419,28 @@ mod routing_tests {
             .await
             .expect("response body");
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn loggable_upstream_body_bounds_and_flattens_the_payload() {
+        let body = format!("{{\"reason\":\"MONTHLY_REQUEST_COUNT\",\"detail\":\"{}\"}}", "x".repeat(900));
+        let out = loggable_upstream_body(body.as_bytes());
+        assert!(
+            out.chars().count() <= 512,
+            "the snippet must stay bounded, got {} chars",
+            out.chars().count()
+        );
+        assert!(out.contains("MONTHLY_REQUEST_COUNT"));
+        assert!(!out.contains('\n'), "newlines must be escaped: {out}");
+    }
+
+    #[test]
+    fn loggable_upstream_body_redacts_bearer_material() {
+        let out = loggable_upstream_body(
+            b"{\"error\":\"denied\",\"authorization\":\"Bearer sk-secret-value\"}",
+        );
+        assert!(!out.contains("sk-secret-value"), "bearer material must be redacted: {out}");
+        assert!(out.contains("[redacted]"), "the redaction marker must remain: {out}");
     }
 
     #[test]
