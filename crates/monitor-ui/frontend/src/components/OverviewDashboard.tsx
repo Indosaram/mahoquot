@@ -33,7 +33,8 @@ const providerName = (provider: string): string =>
 
 export interface OverviewDashboardProps {
   readonly stats: AdminStats;
-  readonly samples: readonly TelemetrySample[];
+  /** Used only when `analytics` is absent. */
+  readonly samples?: readonly TelemetrySample[];
   readonly accounts?: readonly NormalizedAccount[];
   readonly range?: TelemetryRange;
   readonly onRangeChange?: (range: TelemetryRange) => void;
@@ -46,9 +47,11 @@ export interface OverviewDashboardProps {
   readonly analyticsError?: string;
 }
 
+const NO_SAMPLES: readonly TelemetrySample[] = [];
+
 export const OverviewDashboard = ({
   stats,
-  samples,
+  samples = NO_SAMPLES,
   accounts = [],
   range: controlledRange,
   onRangeChange,

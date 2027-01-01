@@ -891,6 +891,35 @@ export const extractDevinSlug = (account: NormalizedAccount): string => {
   return account.id.replace(/^cred-/, "").replace(/\.json$/i, "");
 };
 
+/**
+ * How many reported reset deadlines have passed at `nowMs`. Health, expired
+ * quota rows and the Claude display order only change with time when one of
+ * these lapses, so a new count is the signal to derive them again.
+ */
+export const countLapsedDeadlines = (
+  accounts: readonly AccountStats[],
+  nowMs = Date.now(),
+): number => {
+  let lapsed = 0;
+  const check = (deadlineMs: number | null | undefined) => {
+    if (typeof deadlineMs === "number" && deadlineMs <= nowMs) lapsed += 1;
+  };
+  for (const { reset_at_unix_ms, usage } of accounts) {
+    check(reset_at_unix_ms);
+    if (!usage) continue;
+    const buckets = (usage.groups ?? []).flatMap((group) => group.buckets);
+    for (const window of [usage.primary, usage.secondary, ...buckets]) {
+      if (typeof window?.reset_at_unix === "number") check(window.reset_at_unix * 1000);
+      else if (
+        typeof window?.reset_after_seconds === "number" &&
+        typeof usage.observed_at_unix === "number"
+      )
+        check((usage.observed_at_unix + window.reset_after_seconds) * 1000);
+    }
+  }
+  return lapsed;
+};
+
 /** Remaining share below which the gateway stops opening new sessions on an account. */
 const CLAUDE_NEW_SESSION_MIN_REMAINING_PERCENT = 10;
 

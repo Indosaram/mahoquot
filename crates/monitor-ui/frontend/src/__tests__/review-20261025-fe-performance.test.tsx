@@ -10,6 +10,7 @@ import { type UseOverviewAnalyticsArgs, useOverviewAnalytics } from "../hooks/us
 import { mergeAccountsAndCredentials } from "../lib/accounts";
 import type { GatewayClients } from "../lib/api";
 import * as builders from "../lib/overview-analytics";
+import { createPollLiveStore } from "../lib/poll-live";
 import type { AccountStats, AdminStats, AuthFileItem, HistoryStatsResponse } from "../lib/schemas";
 import {
   ABSENT_ACCOUNT_BASELINE_LIMIT,
@@ -190,7 +191,7 @@ const args = (historyStats: ReturnType<typeof vi.fn>): UseOverviewAnalyticsArgs 
   dimension: "account",
   metric: "requests",
   accounts: mergeAccountsAndCredentials([account("a")], []),
-  samples: [],
+  live: createPollLiveStore(),
   enabled: false,
   nowMs: 100_000,
 });
@@ -243,7 +244,10 @@ describe("analytics pre-build guards", () => {
     props = {
       ...props,
       accounts: [...props.accounts],
-      samples: appendTelemetrySample([], stats([account("a")]), 99_000),
+      live: createPollLiveStore({
+        fetchedAt: 99_000,
+        telemetry: appendTelemetrySample([], stats([account("a")]), 99_000),
+      }),
     };
     hook.rerender(props);
     expect(fallback).toHaveBeenCalledTimes(1);

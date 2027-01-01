@@ -2,6 +2,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useOverviewAnalytics } from "../hooks/useOverviewAnalytics";
 import type { GatewayClients } from "../lib/api";
+import { createPollLiveStore } from "../lib/poll-live";
 import { HistoryStatsResponseSchema } from "../lib/schemas";
 
 afterEach(() => {
@@ -31,7 +32,7 @@ describe("overview analytics error surface", () => {
     } as unknown as GatewayClients;
 
     const accounts: never[] = [];
-    const samples: never[] = [];
+    const live = createPollLiveStore();
 
     const { result } = renderHook(() =>
       useOverviewAnalytics({
@@ -40,7 +41,7 @@ describe("overview analytics error surface", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
       }),
     );

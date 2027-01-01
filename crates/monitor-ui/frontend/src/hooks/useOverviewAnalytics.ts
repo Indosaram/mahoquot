@@ -10,9 +10,10 @@ import {
   buildOverviewQueries,
   telemetryAnalytics,
 } from "@/lib/overview-analytics";
+import { EMPTY_POLL_LIVE, type PollLiveStore } from "@/lib/poll-live";
 import type { HistoryStatsResponse } from "@/lib/schemas";
-import type { TelemetryRange, TelemetrySample } from "@/lib/telemetry";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TelemetryRange } from "@/lib/telemetry";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 /// Turns a failed analytics round into something an operator can act on.
 ///
@@ -46,7 +47,8 @@ export interface UseOverviewAnalyticsArgs {
   readonly dimension: OverviewDimension;
   readonly metric: OverviewMetric;
   readonly accounts: readonly NormalizedAccount[];
-  readonly samples: readonly TelemetrySample[];
+  /** Polled telemetry the fallback is built from while history is unavailable. */
+  readonly live: PollLiveStore;
   readonly enabled: boolean;
   readonly nowMs?: number;
 }
@@ -141,7 +143,7 @@ export function useOverviewAnalytics({
   dimension,
   metric,
   accounts,
-  samples,
+  live,
   enabled,
   nowMs,
 }: UseOverviewAnalyticsArgs): UseOverviewAnalyticsResult {
@@ -166,6 +168,12 @@ export function useOverviewAnalytics({
   const [analytics, setAnalytics] = useState<OverviewAnalytics>(emptyAnalytics);
   const [isLoading, setIsLoading] = useState<boolean>(enabled);
   const [error, setError] = useState<string>("");
+  // Samples grow on every poll, and only the telemetry fallback reads them.
+  const readsSamples = enabled && analytics.source === "telemetry";
+  const samples = useSyncExternalStore(
+    live.subscribe,
+    () => (readsSamples ? live.getSnapshot() : EMPTY_POLL_LIVE).telemetry,
+  );
 
   const emptyAnalyticsRef = useRef(emptyAnalytics);
   emptyAnalyticsRef.current = emptyAnalytics;
@@ -248,8 +256,8 @@ export function useOverviewAnalytics({
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
 
-  const samplesRef = useRef(samples);
-  samplesRef.current = samples;
+  const liveRef = useRef(live);
+  liveRef.current = live;
 
   const nowMsRef = useRef(nowMs);
   nowMsRef.current = nowMs;
@@ -342,7 +350,7 @@ export function useOverviewAnalytics({
         );
 
         const fallback = telemetryAnalytics({
-          samples: samplesRef.current,
+          samples: liveRef.current.getSnapshot().telemetry,
           dimension,
           metric: metricRef.current,
           range,
