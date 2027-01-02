@@ -1313,11 +1313,9 @@ impl ProtocolParser {
             return;
         }
         if let Some(decoder) = self.anthropic.as_mut() {
-            let mut frames = Vec::new();
-            let result = self.sse.push_raw_data(chunk, &mut frames);
-            for frame in frames {
-                decoder.decode(&frame, events);
-            }
+            let result = self
+                .sse
+                .push_frames(chunk, |frame| decoder.decode(frame, events));
             push_limit_failure(result, events);
             return;
         }
@@ -2601,6 +2599,39 @@ mod chat_parser_tests {
         .await
         .expect("a content tail is an answer");
         assert!(first.starts_with(tail.as_bytes()));
+    }
+
+    #[test]
+    fn anthropic_events_do_not_depend_on_how_reads_split_the_stream() {
+        let payloads = [
+            json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":3}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a much longer first delta 🚀"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"한"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ];
+        let mut decoder = claude::AnthropicDecoder::new();
+        let mut expected = Vec::new();
+        for payload in &payloads {
+            decoder.decode(payload.to_string().as_bytes(), &mut expected);
+        }
+        assert_eq!(expected.len(), 5, "{expected:?}");
+        for eol in ["\n", "\r\n"] {
+            let wire: String = payloads
+                .iter()
+                .map(|payload| format!("event: x{eol}data: {payload}{eol}{eol}"))
+                .collect();
+            // The largest size delivers every frame in a single read.
+            for size in [1, 7, 64, 200, wire.len()] {
+                let mut parser = ProtocolParser::new(Protocol::Anthropic);
+                let mut events = Vec::new();
+                for chunk in wire.as_bytes().chunks(size) {
+                    parser.push(chunk, &mut events);
+                }
+                parser.finish(&mut events);
+                assert_eq!(events, expected, "eol {eol:?}, {size}-byte reads");
+            }
+        }
     }
 
     #[test]
