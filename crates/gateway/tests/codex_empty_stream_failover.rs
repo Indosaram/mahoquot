@@ -173,3 +173,130 @@ async fn an_empty_codex_turn_fails_over_instead_of_reaching_the_client() {
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// An empty upstream turn is transient truncation, not an account fault, so
+/// before the walk spends a peer the relay retries it in place: the account's
+/// credential and prompt cache are unaffected by the cause. The empty account
+/// takes every in-place attempt, then the peer serves.
+#[tokio::test]
+async fn an_empty_codex_turn_retries_on_the_same_account_before_failing_over() {
+    // Given: account A answers 200 with an empty turn every time, account B
+    // serves text, and the account allows extra in-place rounds.
+    let listener_a = bind_fixture_listener().await;
+    let upstream_a = format!("http://{}", listener_a.local_addr().unwrap());
+    let calls_a = Arc::new(AtomicUsize::new(0));
+    let observed_a = Arc::clone(&calls_a);
+    let fixture_a = Router::new().route(
+        common::CODEX_PATH,
+        post(move || {
+            let observed = Arc::clone(&observed_a);
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                (
+                    [("content-type", "text/event-stream")],
+                    EMPTY_CODEX_TURN,
+                )
+            }
+        }),
+    );
+    let server_a = tokio::spawn(async move { axum::serve(listener_a, fixture_a).await.unwrap() });
+
+    let listener_b = bind_fixture_listener().await;
+    let upstream_b = format!("http://{}", listener_b.local_addr().unwrap());
+    let calls_b = Arc::new(AtomicUsize::new(0));
+    let observed_b = Arc::clone(&calls_b);
+    let fixture_b = Router::new().route(
+        common::CODEX_PATH,
+        post(move || {
+            let observed = Arc::clone(&observed_b);
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                (
+                    [("content-type", "text/event-stream")],
+                    common::codex_sse("served-by-peer"),
+                )
+            }
+        }),
+    );
+    let server_b = tokio::spawn(async move { axum::serve(listener_b, fixture_b).await.unwrap() });
+
+    let dir = common::unique_temp_dir("codex-empty-stream-in-place");
+    for (name, upstream) in [("a", &upstream_a), ("b", &upstream_b)] {
+        let mut credential: serde_json::Value = serde_json::from_str(
+            &common::create_auth_file_json(name, &format!("acc_{name}"), "fixture", Some(upstream)),
+        )
+        .unwrap();
+        credential["upstream_override"] = json!(upstream);
+        // The in-place retry walks retry rounds; without an allowance the
+        // first empty turn would fail over immediately and the pin could
+        // never be observed.
+        credential["request_retry"] = json!(4);
+        std::fs::write(
+            dir.join(format!("codex-{name}.json")),
+            credential.to_string(),
+        )
+        .unwrap();
+    }
+
+    let state = Arc::new(
+        AppState::new(&GatewayConfig {
+            auth_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            api_keys: ApiKeys::new(vec!["fixture".to_string()]),
+            auth_refresh_enabled: false,
+            strategy: Strategy::FillFirst,
+            max_failover: 3,
+            ..GatewayConfig::default()
+        })
+        .unwrap(),
+    );
+    let app = create_app(Arc::clone(&state));
+
+    // When: the client streams one chat completion.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        app.oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", "Bearer fixture")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "codex",
+                        "stream": true,
+                        "messages": [{"role": "user", "content": "hello"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("the gateway must not hold the empty turn open")
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        response.into_body().collect(),
+    )
+    .await
+    .expect("the served stream must terminate")
+    .unwrap()
+    .to_bytes();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+
+    // Then: the empty account absorbed its in-place budget (first attempt +
+    // three retries) before the peer served, and the client never saw an
+    // empty turn.
+    assert!(text.contains("served-by-peer"), "client saw: {text}");
+    assert_eq!(
+        calls_a.load(Ordering::SeqCst),
+        4,
+        "empty account retried in place before failing over"
+    );
+    assert_eq!(calls_b.load(Ordering::SeqCst), 1, "peer account served");
+
+    server_a.abort();
+    server_b.abort();
+    drop(state);
+    std::fs::remove_dir_all(dir).unwrap();
+}

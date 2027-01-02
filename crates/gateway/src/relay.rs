@@ -31,6 +31,20 @@ fn account_retry_limit(member: &AccountMember, global_retry: i64) -> usize {
 /// three attempts clears the observed rate without stalling the request.
 const GEMINI_IN_PLACE_RETRY_LIMIT: usize = 3;
 
+/// How many times an empty upstream turn is retried on the account that
+/// produced it before the walk spends a peer. An HTTP 200 stream that ends
+/// without text or tool calls is the upstream's transient truncation, not a
+/// credential fault: the observed rate clears in place, and the account's
+/// prompt cache still serves the retry.
+const EMPTY_TURN_IN_PLACE_RETRY_LIMIT: usize = 3;
+
+/// Total wall-clock the in-place empty-turn retry may spend before the walk
+/// falls back to a peer. Each retry waits out the upstream's preflight
+/// silence again, so without a bound a stall-on-empty account could hold the
+/// client for retries × preflight; a stalled peer must not cost more than a
+/// few seconds over one preflight window.
+const EMPTY_TURN_IN_PLACE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Whether a failed attempt should be retried on the same account.
 ///
 /// A degenerate generation is the model failing to emit a callable tool
@@ -41,6 +55,56 @@ const GEMINI_IN_PLACE_RETRY_LIMIT: usize = 3;
 /// failover behaviour.
 fn retries_in_place(failure: &str, retries_used: usize) -> bool {
     compat::gemini_retry_reason(failure).is_some() && retries_used < GEMINI_IN_PLACE_RETRY_LIMIT
+}
+
+/// Marks an empty upstream turn the relay should retry on the same account.
+///
+/// The marker is one prefix on the stream-open failure string so the walk can
+/// tell this transient truncation apart from every other pre-commit failure
+/// without parsing prose. `compat::open_codex_stream` emits it when an HTTP
+/// 200 stream ends without text or tool calls.
+const EMPTY_TURN_RETRY_MARKER: &str = "empty_response: ";
+
+/// Whether an empty-turn failure may still be retried in place.
+fn empty_turn_retries_in_place(
+    failure: &str,
+    retries_used: usize,
+    elapsed: std::time::Duration,
+) -> bool {
+    failure.starts_with(EMPTY_TURN_RETRY_MARKER)
+        && retries_used < EMPTY_TURN_IN_PLACE_RETRY_LIMIT
+        && elapsed < EMPTY_TURN_IN_PLACE_BUDGET
+}
+
+#[cfg(test)]
+mod empty_turn_retry_tests {
+    use super::{
+        empty_turn_retries_in_place, EMPTY_TURN_IN_PLACE_BUDGET,
+        EMPTY_TURN_IN_PLACE_RETRY_LIMIT,
+    };
+
+    #[test]
+    fn empty_turn_marker_retries_in_place_until_the_budget_is_spent() {
+        let failure =
+            "empty_response: upstream stream ended without text or tool calls".to_string();
+        let fresh = std::time::Duration::ZERO;
+        for used in 0..EMPTY_TURN_IN_PLACE_RETRY_LIMIT {
+            assert!(empty_turn_retries_in_place(&failure, used, fresh), "attempt {used}");
+        }
+        assert!(!empty_turn_retries_in_place(
+            &failure,
+            EMPTY_TURN_IN_PLACE_RETRY_LIMIT,
+            fresh
+        ));
+        // A stalled account must not hold the client past the retry budget.
+        assert!(!empty_turn_retries_in_place(&failure, 0, EMPTY_TURN_IN_PLACE_BUDGET));
+        // A different pre-commit failure keeps the normal failover behaviour.
+        assert!(!empty_turn_retries_in_place(
+            "upstream SSE ended before delivering any event",
+            0,
+            fresh
+        ));
+    }
 }
 
 fn retry_round_allows(member: &AccountMember, round: usize, global_retry: i64) -> bool {
@@ -8489,6 +8553,7 @@ pub async fn handle_relay(
     // affinity instead would spend a healthy peer and change nothing.
     let mut pinned_idx: Option<usize> = None;
     let mut gemini_in_place_retries = 0usize;
+    let mut empty_turn_in_place_retries = 0usize;
     // Set once a pre-output refusal has been resent with the refusal note, so
     // the resend's own refusal reaches the client as the answer.
     let mut refusal_nudged = false;
@@ -9619,6 +9684,28 @@ pub async fn handle_relay(
                             );
                             continue;
                         }
+                    }
+                    // An empty turn is the same class of cause as a degenerate
+                    // generation — transient upstream truncation, not an
+                    // account fault — so it retries in place on the same
+                    // budget before the walk spends a peer.
+                    if empty_turn_retries_in_place(
+                        &reason,
+                        empty_turn_in_place_retries,
+                        request_started.elapsed(),
+                    ) {
+                        empty_turn_in_place_retries += 1;
+                        round_attempts = round_attempts.saturating_sub(1);
+                        attempted.retain(|idx| *idx != chosen_idx);
+                        pinned_idx = Some(chosen_idx);
+                        tracing::warn!(
+                            account = member.id(),
+                            model = ?plan.model,
+                            attempt = empty_turn_in_place_retries,
+                            elapsed_ms = request_started.elapsed().as_millis() as u64,
+                            "empty upstream turn; retrying the same account"
+                        );
+                        continue;
                     }
                     // Any other failure — or an exhausted in-place budget —
                     // fails over normally: the pin only ever steers a retry of
