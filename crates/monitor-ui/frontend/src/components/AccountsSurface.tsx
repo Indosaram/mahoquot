@@ -1,7 +1,7 @@
 import { AlertTriangle, GripVertical, MoreHorizontal } from "lucide-react";
 import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import type { NormalizedAccount } from "../lib/accounts";
-import { extractDevinSlug } from "../lib/accounts";
+import { extractDevinSlug, formatResetTime } from "../lib/accounts";
 import { blocks } from "../lib/pending";
 import type {
   DevinAccountStatus,
@@ -306,6 +306,15 @@ export const quotaRows = (
   // group limits regardless of coincident values. Do not dedup across group identities.
   return [...flatRows, ...groupRows];
 };
+
+/** The countdowns `quotaRows` renders, for re-rendering only when one changes. */
+export const quotaCountdownText = (
+  account: NormalizedAccount,
+  clineQuotaDisplay?: readonly string[],
+): string =>
+  quotaRows(account, clineQuotaDisplay)
+    .map((row) => formatResetTime(row.resetSeconds))
+    .join("|");
 
 export type ClinePoolModelSummary = {
   readonly model: string;

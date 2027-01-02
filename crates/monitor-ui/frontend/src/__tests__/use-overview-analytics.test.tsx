@@ -4,6 +4,7 @@ import { useOverviewAnalytics } from "../hooks/useOverviewAnalytics";
 import type { NormalizedAccount } from "../lib/accounts";
 import type { GatewayClients, HistoryStatsQuery } from "../lib/api";
 import { EMPTY_ANALYTICS } from "../lib/overview-analytics";
+import { createPollLiveStore } from "../lib/poll-live";
 import type { HistoryStatsResponse, HistoryTotals } from "../lib/schemas";
 import type { TelemetrySample } from "../lib/telemetry";
 
@@ -132,6 +133,7 @@ describe("useOverviewAnalytics", () => {
     makeTelemetrySample(fixedNowMs - 60000),
     makeTelemetrySample(fixedNowMs - 30000),
   ];
+  const live = createPollLiveStore({ fetchedAt: fixedNowMs, telemetry: samples });
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -226,7 +228,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -329,7 +331,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: currentMetric,
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -404,7 +406,7 @@ describe("useOverviewAnalytics", () => {
         dimension: currentDimension,
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -466,7 +468,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -497,7 +499,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: false,
         nowMs: fixedNowMs,
       }),
@@ -527,7 +529,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -565,7 +567,7 @@ describe("useOverviewAnalytics", () => {
         dimension: "provider",
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),
@@ -629,7 +631,7 @@ describe("useOverviewAnalytics", () => {
         dimension: currentDimension,
         metric: "requests",
         accounts,
-        samples,
+        live,
         enabled: true,
         nowMs: fixedNowMs,
       }),

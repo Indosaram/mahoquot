@@ -34,12 +34,13 @@ import {
 import { computeAnchoredPosition } from "../lib/floating";
 import { blocks } from "../lib/pending";
 import { getPlanTierColor } from "../lib/plan-tier";
+import { usePollText } from "../lib/poll-live";
 import { quotaTone } from "../lib/quota-tone";
 import { relayPlanLabel } from "../lib/relay-plans";
 import type { Usage, WarmupAccountStatus } from "../lib/schemas";
 import { CLINE_QUOTA_DISPLAY_DEFAULT } from "../lib/storage";
 import { AccountResetCredits } from "./AccountResetCredits";
-import { formatQuotaPercent, quotaDisplay, quotaRows } from "./AccountsSurface";
+import { formatQuotaPercent, quotaCountdownText, quotaDisplay, quotaRows } from "./AccountsSurface";
 import { type AccountCreditsControl, CreditBalanceRow } from "./CreditsSpendControls";
 import { ProviderGlyph } from "./ProviderGlyph";
 import type { WarmupControlsState } from "./WarmupControls";
@@ -404,6 +405,11 @@ export const AccountCard = memo(function AccountCard({
   // Claude subscriptions display in the gateway's weekly reset order, so a
   // manual position would be overwritten on the next render.
   const reorderLocked = isClaudeSubscriptionAccount(account);
+  usePollText(
+    () =>
+      quotaCountdownText(account, clineQuotaDisplay) +
+      (hasQuotaRefreshError(account.usage) ? lastReportedLabel(account.usage) : ""),
+  );
   const rows = quotaRows(account, clineQuotaDisplay);
   const [refreshing, setRefreshing] = useState(false);
   const refreshTimerRef = useRef<number | undefined>(undefined);

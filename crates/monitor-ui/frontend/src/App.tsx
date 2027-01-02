@@ -37,6 +37,7 @@ import { useOverviewAnalytics } from "./hooks/useOverviewAnalytics";
 import { useTotpVault } from "./hooks/useTotpVault";
 import {
   type NormalizedAccount,
+  countLapsedDeadlines,
   extractDevinSlug,
   mergeAccountsAndCredentials,
   orderClaudeSubscriptionsForDisplay,
@@ -100,6 +101,7 @@ import {
 } from "./lib/onboarding";
 import type { OverviewDimension, OverviewMetric } from "./lib/overview-analytics";
 import { blocks, pendingKey } from "./lib/pending";
+import { PollLiveContext, usePollValue } from "./lib/poll-live";
 import { GENERIC_PROVIDER_OPTIONS, normalizeToQuotioProviderId } from "./lib/provider-catalog";
 import { RELAY_PLAN_GROUPS, buildRelayCredential, isRelayTarget } from "./lib/relay-plans";
 import type { ExcludedModels, RegistryModelEntry } from "./lib/schemas";
@@ -851,11 +853,10 @@ export default function App() {
     logs,
     logsError,
     loadState,
-    fetchedAt,
+    live,
     refreshing,
     gatewayLifecycle,
     setGatewayLifecycle,
-    telemetry,
     schemaMismatch,
     credentialsError,
     inventoryState,
@@ -1368,17 +1369,31 @@ export default function App() {
     window.sessionStorage.setItem("mahoquot.provider", provider);
   }, [provider]);
 
+  const lapsedDeadlines = usePollValue(live, () => countLapsedDeadlines(stats.accounts));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the merge reads the clock, so a lapsed deadline changes its result under an unchanged payload
   const accounts = useMemo(
     () => mergeAccountsAndCredentials(stats.accounts, credentials),
-    [stats, credentials],
+    [stats, credentials, lapsedDeadlines],
   );
+  const fetchedAgoSecs = usePollValue(live, () => {
+    const { fetchedAt } = live.getSnapshot();
+    return surface !== "tray" || fetchedAt === null
+      ? null
+      : Math.round((Date.now() - fetchedAt) / 1000);
+  });
 
   useEffect(() => {
-    if (!isRemoteOnlyShell() || fetchedAt === null) return;
-    void writeWidgetSnapshot(
-      buildWidgetSnapshot(accounts, clineQuotaDisplay, loadState === "online", fetchedAt),
-    ).catch(() => undefined);
-  }, [accounts, clineQuotaDisplay, loadState, fetchedAt]);
+    if (!isRemoteOnlyShell()) return;
+    const write = () => {
+      const { fetchedAt } = live.getSnapshot();
+      if (fetchedAt === null) return;
+      void writeWidgetSnapshot(
+        buildWidgetSnapshot(accounts, clineQuotaDisplay, loadState === "online", fetchedAt),
+      ).catch(() => undefined);
+    };
+    write();
+    return live.subscribe(write);
+  }, [accounts, clineQuotaDisplay, loadState, live]);
 
   const handleOverviewRangeChange = useCallback((nextRange: TelemetryRange) => {
     setOverviewRangeState(nextRange);
@@ -1404,7 +1419,7 @@ export default function App() {
     dimension: overviewDimension,
     metric: overviewMetric,
     accounts,
-    samples: telemetry,
+    live,
     enabled: secretResolved && surface === "overview",
   });
   // Empty saved order keeps alphabetical tabs. A saved order is display-only.
@@ -2483,16 +2498,18 @@ export default function App() {
 
   if (surface === "notch") {
     return (
-      <NotchSurface
-        accounts={accounts}
-        providerOrder={providerOrder}
-        loadState={loadState}
-        showRemaining={showRemaining}
-        clineQuotaDisplay={clineQuotaDisplay}
-        notchExpanded={notchExpanded}
-        nativeCursor={nativeCursor}
-        notchScroll={notchScroll}
-      />
+      <PollLiveContext value={live}>
+        <NotchSurface
+          accounts={accounts}
+          providerOrder={providerOrder}
+          loadState={loadState}
+          showRemaining={showRemaining}
+          clineQuotaDisplay={clineQuotaDisplay}
+          notchExpanded={notchExpanded}
+          nativeCursor={nativeCursor}
+          notchScroll={notchScroll}
+        />
+      </PollLiveContext>
     );
   }
   if (surface === "tray") {
@@ -2504,21 +2521,23 @@ export default function App() {
       }
     ).__TAURI__;
     return (
-      <TrayPanel
-        accounts={accounts}
-        proxyUrl={endpoint}
-        online={loadState === "online"}
-        gatewayLifecycle={gatewayLifecycle}
-        refreshing={refreshing}
-        showRemaining={showRemaining}
-        clineQuotaDisplay={clineQuotaDisplay}
-        fetchedAgoSecs={fetchedAt === null ? null : Math.round((Date.now() - fetchedAt) / 1000)}
-        onRefresh={() => void refreshNow()}
-        onOpenConsole={() => void api?.core?.invoke("open_console").catch(() => {})}
-        onQuit={() => void api?.core?.invoke("quit_app").catch(() => {})}
-        onStartGateway={() => void api?.core?.invoke("start_gateway").catch(() => {})}
-        onStopGateway={() => void api?.core?.invoke("stop_gateway").catch(() => {})}
-      />
+      <PollLiveContext value={live}>
+        <TrayPanel
+          accounts={accounts}
+          proxyUrl={endpoint}
+          online={loadState === "online"}
+          gatewayLifecycle={gatewayLifecycle}
+          refreshing={refreshing}
+          showRemaining={showRemaining}
+          clineQuotaDisplay={clineQuotaDisplay}
+          fetchedAgoSecs={fetchedAgoSecs}
+          onRefresh={() => void refreshNow()}
+          onOpenConsole={() => void api?.core?.invoke("open_console").catch(() => {})}
+          onQuit={() => void api?.core?.invoke("quit_app").catch(() => {})}
+          onStartGateway={() => void api?.core?.invoke("start_gateway").catch(() => {})}
+          onStopGateway={() => void api?.core?.invoke("stop_gateway").catch(() => {})}
+        />
+      </PollLiveContext>
     );
   }
 
@@ -2638,11 +2657,9 @@ export default function App() {
         {surface === "overview" ? (
           <OverviewDashboard
             stats={stats}
-            samples={telemetry}
             accounts={accounts}
             range={overviewRange}
             onRangeChange={handleOverviewRangeChange}
-            asOfMs={fetchedAt ?? undefined}
             analytics={analytics}
             dimension={overviewDimension}
             metric={overviewMetric}
@@ -2653,97 +2670,99 @@ export default function App() {
         ) : null}
 
         {surface === "accounts" ? (
-          <AccountsSurface
-            warmup={{
-              selection: warmupPopup,
-              onOpen: (type, id) => {
-                warmupReturnFocus.current =
-                  type === "account"
-                    ? (Array.from(
-                        document.querySelectorAll<HTMLElement>("[data-warm-account]"),
-                      ).find((element) => element.dataset.warmAccount === id) ?? null)
-                    : document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-                setWarmupPopup({ type, id });
-              },
-              returnFocus: warmupReturnFocus.current,
-              onClose: () => setWarmupPopup(null),
-              settings: warmupSettings
-                ? {
-                    providers: { ...warmupSettings.providers, ...warmupProviderDrafts },
-                    accounts: { ...warmupSettings.accounts, ...warmupAccountDrafts },
-                  }
-                : null,
-              status: warmupStatus,
-              error: warmupError,
-              pending: warmupPending,
-              onProviderChange: (id: string, policy: WarmupProviderPolicy) =>
-                setWarmupProviderDrafts((current) => ({ ...current, [id]: policy })),
-              onAccountChange: (id: string, policy: WarmupAccountPolicy) =>
-                setWarmupAccountDrafts((current) => ({ ...current, [id]: policy })),
-              onSaveProvider: (id) => void saveWarmup("provider", id),
-              onSaveAccount: (id) => void saveWarmup("account", id),
-              onReload: () => void loadWarmup(),
-            }}
-            accounts={accounts}
-            providers={providers}
-            selectedProvider={selectedProvider}
-            visibleAccounts={visibleAccounts}
-            showRemaining={showRemaining}
-            clineQuotaDisplay={clineQuotaDisplay}
-            pending={pending}
-            inventoryState={
-              inventoryState === "loading" && loadState !== "loading" && loadState !== "online"
-                ? "error"
-                : inventoryState
-            }
-            credentialsError={credentialsError}
-            dragging={dragging}
-            confirmRemove={confirmRemove}
-            gatewayModels={gatewayModels}
-            modelRegistryStatus={modelRegistryStatus}
-            devinStatusBySlug={devinStatusBySlug}
-            onSelectProvider={setProvider}
-            onRunAccountAction={runAccountAction}
-            onRefresh={handleAccountRefresh}
-            onSetCredentialDisabled={setCredentialDisabled}
-            onReauthenticate={reauthenticate}
-            onReimportCredential={reimportDevinCredential}
-            onRefreshDiscovery={refreshDevinDiscovery}
-            onRemoveCredential={removeCredential}
-            onSetConfirmRemove={setConfirmRemove}
-            onMoveCredential={moveCredential}
-            onDropCredential={dropCredentialOn}
-            onSetDragging={setDragging}
-            onContextMenu={(event, account) => openMenu(event, accountMenuItems(account))}
-            onMoveProvider={moveProvider}
-            onDropProvider={dropProviderOn}
-            onProviderContextMenu={(event, providerId) => {
-              const index = providers.indexOf(providerId);
-              openMenu(event, [
-                ...(index > 0
-                  ? [{ label: "Move left", run: () => moveProvider(providerId, -1) }]
-                  : []),
-                ...(index >= 0 && index < providers.length - 1
-                  ? [{ label: "Move right", run: () => moveProvider(providerId, 1) }]
-                  : []),
-                {
-                  label: "Models…",
-                  run: () => void openProviderModels(providerId),
+          <PollLiveContext value={live}>
+            <AccountsSurface
+              warmup={{
+                selection: warmupPopup,
+                onOpen: (type, id) => {
+                  warmupReturnFocus.current =
+                    type === "account"
+                      ? (Array.from(
+                          document.querySelectorAll<HTMLElement>("[data-warm-account]"),
+                        ).find((element) => element.dataset.warmAccount === id) ?? null)
+                      : document.activeElement instanceof HTMLElement
+                        ? document.activeElement
+                        : null;
+                  setWarmupPopup({ type, id });
                 },
-              ]);
-            }}
-            credits={
-              creditsReady
-                ? {
-                    flags: creditFlags,
-                    pending: pending.startsWith("credits:") ? pending : "",
-                    onToggleAccount: toggleCreditsAfterLimit,
-                  }
-                : undefined
-            }
-          />
+                returnFocus: warmupReturnFocus.current,
+                onClose: () => setWarmupPopup(null),
+                settings: warmupSettings
+                  ? {
+                      providers: { ...warmupSettings.providers, ...warmupProviderDrafts },
+                      accounts: { ...warmupSettings.accounts, ...warmupAccountDrafts },
+                    }
+                  : null,
+                status: warmupStatus,
+                error: warmupError,
+                pending: warmupPending,
+                onProviderChange: (id: string, policy: WarmupProviderPolicy) =>
+                  setWarmupProviderDrafts((current) => ({ ...current, [id]: policy })),
+                onAccountChange: (id: string, policy: WarmupAccountPolicy) =>
+                  setWarmupAccountDrafts((current) => ({ ...current, [id]: policy })),
+                onSaveProvider: (id) => void saveWarmup("provider", id),
+                onSaveAccount: (id) => void saveWarmup("account", id),
+                onReload: () => void loadWarmup(),
+              }}
+              accounts={accounts}
+              providers={providers}
+              selectedProvider={selectedProvider}
+              visibleAccounts={visibleAccounts}
+              showRemaining={showRemaining}
+              clineQuotaDisplay={clineQuotaDisplay}
+              pending={pending}
+              inventoryState={
+                inventoryState === "loading" && loadState !== "loading" && loadState !== "online"
+                  ? "error"
+                  : inventoryState
+              }
+              credentialsError={credentialsError}
+              dragging={dragging}
+              confirmRemove={confirmRemove}
+              gatewayModels={gatewayModels}
+              modelRegistryStatus={modelRegistryStatus}
+              devinStatusBySlug={devinStatusBySlug}
+              onSelectProvider={setProvider}
+              onRunAccountAction={runAccountAction}
+              onRefresh={handleAccountRefresh}
+              onSetCredentialDisabled={setCredentialDisabled}
+              onReauthenticate={reauthenticate}
+              onReimportCredential={reimportDevinCredential}
+              onRefreshDiscovery={refreshDevinDiscovery}
+              onRemoveCredential={removeCredential}
+              onSetConfirmRemove={setConfirmRemove}
+              onMoveCredential={moveCredential}
+              onDropCredential={dropCredentialOn}
+              onSetDragging={setDragging}
+              onContextMenu={(event, account) => openMenu(event, accountMenuItems(account))}
+              onMoveProvider={moveProvider}
+              onDropProvider={dropProviderOn}
+              onProviderContextMenu={(event, providerId) => {
+                const index = providers.indexOf(providerId);
+                openMenu(event, [
+                  ...(index > 0
+                    ? [{ label: "Move left", run: () => moveProvider(providerId, -1) }]
+                    : []),
+                  ...(index >= 0 && index < providers.length - 1
+                    ? [{ label: "Move right", run: () => moveProvider(providerId, 1) }]
+                    : []),
+                  {
+                    label: "Models…",
+                    run: () => void openProviderModels(providerId),
+                  },
+                ]);
+              }}
+              credits={
+                creditsReady
+                  ? {
+                      flags: creditFlags,
+                      pending: pending.startsWith("credits:") ? pending : "",
+                      onToggleAccount: toggleCreditsAfterLimit,
+                    }
+                  : undefined
+              }
+            />
+          </PollLiveContext>
         ) : null}
 
         {surface === "logs" ? (

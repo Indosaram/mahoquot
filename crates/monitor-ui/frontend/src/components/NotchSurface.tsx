@@ -1,4 +1,9 @@
-import { formatQuotaPercent, quotaDisplay, quotaRows } from "@/components/AccountsSurface";
+import {
+  formatQuotaPercent,
+  quotaCountdownText,
+  quotaDisplay,
+  quotaRows,
+} from "@/components/AccountsSurface";
 import { MONOCHROME_LOGOS, ProviderGlyph, providerLogos } from "@/components/ProviderGlyph";
 import type { LoadState } from "@/hooks/useGatewayPolling";
 import { type NormalizedAccount, formatResetTime } from "@/lib/accounts";
@@ -12,6 +17,7 @@ import {
   groupNotchProviders,
   providerAtPoint,
 } from "@/lib/notch";
+import { usePollText } from "@/lib/poll-live";
 import { quotaTone } from "@/lib/quota-tone";
 import { LoaderCircle, Lock, Plug, PowerOff, TerminalSquare } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -122,6 +128,12 @@ const servingLaneCount = (group: NotchProviderGroup): number =>
     const worst = worstUsedPercent(account.rows);
     return worst === null || worst < 100;
   }).length;
+
+/** Seconds of cooldown left now; `cooldownRemainingSecs` dates from the last merge. */
+const cooldownSecondsLeft = (account: NormalizedAccount): number | null =>
+  account.cooldownUntilUnixMs === null
+    ? account.cooldownRemainingSecs
+    : Math.max(0, Math.floor((account.cooldownUntilUnixMs - Date.now()) / 1000));
 
 interface NotchAccountStatus {
   readonly text: string;
@@ -303,6 +315,15 @@ export function NotchSurface({
     else scheduleNotchTooltipClose();
   }, [nativeCursor, notchExpanded, openNotchTooltip, scheduleNotchTooltipClose]);
 
+  const countdowns = usePollText(() =>
+    accounts
+      .map(
+        (account) =>
+          `${formatResetTime(cooldownSecondsLeft(account))}|${quotaCountdownText(account, clineQuotaDisplay)}`,
+      )
+      .join("|"),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the groups carry seconds left, so a changed countdown has to rebuild them
   const notchGroups = useMemo(
     () =>
       loadState === "online" && accounts.length
@@ -312,7 +333,7 @@ export function NotchSurface({
               label: account.label || account.email || account.id,
               id: account.id,
               health: account.health,
-              cooldownSeconds: account.cooldownRemainingSecs,
+              cooldownSeconds: cooldownSecondsLeft(account),
               errorStatus: account.lastError?.status ?? null,
               bankedResets: account.resetCreditsAvailable,
               rows: quotaRows(account, clineQuotaDisplay).map((row) => ({
@@ -327,7 +348,7 @@ export function NotchSurface({
             providerOrder,
           )
         : [],
-    [accounts, clineQuotaDisplay, loadState, providerOrder],
+    [accounts, clineQuotaDisplay, countdowns, loadState, providerOrder],
   );
   // The island shows a fixed-size window onto the provider list: six dials is
   // the most the silhouette holds, and the column slides one provider per

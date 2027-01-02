@@ -149,8 +149,8 @@ describe("useGatewayPolling generation guard", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.telemetry).toHaveLength(1);
-      expect(result.current.telemetry[0].inputTokens).toBe(120);
+      expect(result.current.live.getSnapshot().telemetry).toHaveLength(1);
+      expect(result.current.live.getSnapshot().telemetry[0].inputTokens).toBe(120);
     });
 
     // Switch to client B
@@ -160,7 +160,7 @@ describe("useGatewayPolling generation guard", () => {
 
     await waitFor(() => {
       expect(result.current.stats.uptime_secs).toBe(200);
-      expect(result.current.telemetry).toHaveLength(0);
+      expect(result.current.live.getSnapshot().telemetry).toHaveLength(0);
     });
   });
 
@@ -216,7 +216,7 @@ describe("useGatewayPolling generation guard", () => {
 
     await waitFor(() => {
       expect(result.current.stats.served).toBe(42);
-      expect(result.current.telemetry).toHaveLength(1);
+      expect(result.current.live.getSnapshot().telemetry).toHaveLength(1);
     });
 
     act(() => {
@@ -227,8 +227,8 @@ describe("useGatewayPolling generation guard", () => {
     // so the switch itself clears the surface instead of waiting for a response.
     expect(result.current.stats.served).toBe(0);
     expect(result.current.stats.uptime_secs).toBe(0);
-    expect(result.current.telemetry).toHaveLength(0);
-    expect(result.current.fetchedAt).toBeNull();
+    expect(result.current.live.getSnapshot().telemetry).toHaveLength(0);
+    expect(result.current.live.getSnapshot().fetchedAt).toBeNull();
     expect(result.current.loadState).toBe("loading");
 
     releaseSecondStats(new Response(JSON.stringify({ ...baseStats, uptime_secs: 200 })));
