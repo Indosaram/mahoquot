@@ -11,9 +11,9 @@ import { useMemo, useState } from "react";
 import { type NormalizedAccount, formatResetTime } from "../lib/accounts";
 import type { GatewayLifecycleStatus } from "../lib/native";
 import { getPlanTierColor } from "../lib/plan-tier";
+import { quotaDisplay, quotaRows } from "../lib/quota-rows";
 import { quotaTone } from "../lib/quota-tone";
 import { CLINE_QUOTA_DISPLAY_DEFAULT } from "../lib/storage";
-import { quotaDisplay, quotaRows } from "./AccountsSurface";
 import { ProviderGlyph } from "./ProviderGlyph";
 
 interface TrayTile {

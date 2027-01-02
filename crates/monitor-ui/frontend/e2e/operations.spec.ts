@@ -87,7 +87,7 @@ const installMocks = async (
     localStorage.setItem("mahoquot.mgmt", "management-test-key");
     window.open = () => null;
   });
-  await page.route("**/admin/stats", (route) =>
+  await page.route(/\/admin\/stats(?:\?.*)?$/, (route) =>
     options?.offline ? route.abort("connectionrefused") : route.fulfill({ json: stats }),
   );
   await page.route("**/admin/accounts/**", (route) => route.fulfill({ json: { ok: true } }));
@@ -628,18 +628,25 @@ test("mobile responsive state without management controls", async ({ page }) => 
 test("tray dropdown panel surfaces proxy, provider chips, and quota cards", async ({ page }) => {
   await page.setViewportSize({ width: 340, height: 640 });
   await installMocks(page);
-  await page.goto("/management.html?surface=tray");
+  await page.goto("/surface.html?surface=tray");
 
   // A blank browser connection resolves to the document origin.
   await expect(page.getByText(new URL(page.url()).origin, { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Codex", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Codex", exact: true })).toBeVisible();
   await expect(page.getByText("56% left")).toBeVisible();
   await expect(page.getByText("Gemini Pro")).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator("img.provider-logo")
+        .evaluateAll((logos) => logos.every((logo) => (logo as HTMLImageElement).naturalWidth > 0)),
+    )
+    .toBe(true);
   await expect(page.getByText("Open mahoquot")).toBeVisible();
   await expect(page.getByText("Quit mahoquot")).toBeVisible();
 
-  await page.getByRole("button", { name: "Codex", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Codex", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "Codex", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Codex", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText(/runtime-identifier-for-layout@example.com/)).toBeVisible();
   await expect(page.getByText("cooling@example.com")).toHaveCount(0);
   await page.screenshot({ path: `${evidenceDir}/tray-panel.png`, fullPage: true });

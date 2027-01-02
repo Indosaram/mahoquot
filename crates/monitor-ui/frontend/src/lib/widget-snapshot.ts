@@ -1,6 +1,6 @@
-import { quotaRows } from "@/components/AccountsSurface";
 import { providerLabel } from "@/components/ProviderGlyph";
 import type { NormalizedAccount } from "./accounts";
+import { quotaRows } from "./quota-rows";
 
 export interface WidgetAccount {
   readonly provider: string;

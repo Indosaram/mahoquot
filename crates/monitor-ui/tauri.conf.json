@@ -30,7 +30,7 @@
       {
         "label": "notch",
         "title": "Mahoquot",
-        "url": "index.html?surface=notch&v=2",
+        "url": "surface.html?surface=notch&v=2",
         "width": 8,
         "height": 180,
         "resizable": false,
@@ -45,7 +45,7 @@
       {
         "label": "traypanel",
         "title": "mahoquot",
-        "url": "index.html?surface=tray&v=2",
+        "url": "surface.html?surface=tray&v=2",
         "width": 340,
         "height": 640,
         "resizable": false,

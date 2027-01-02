@@ -13,27 +13,23 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CompactApp, getCompactSurface } from "./CompactApp";
 import { AccountsSurface, accountMenuItems } from "./components/AccountsSurface";
 import { AgentsSurface } from "./components/AgentsSurface";
 import { ContextMenu, useContextMenu } from "./components/ContextMenu";
 import { DurableLogs } from "./components/DurableLogs";
-import {
-  type NotchLocalPoint,
-  type NotchScrollDelta,
-  NotchSurface,
-} from "./components/NotchSurface";
 import { OverviewDashboard } from "./components/OverviewDashboard";
 import { ProviderGlyph, providerLabel } from "./components/ProviderGlyph";
 import { ProviderModelsPanel, withModelDisabled } from "./components/ProviderModelsPanel";
 import { SettingsSurface } from "./components/SettingsSurface";
 import { ToastStack, useToasts } from "./components/Toasts";
 import { TotpVaultSurface } from "./components/TotpVaultSurface";
-import { TrayPanel } from "./components/TrayPanel";
 import { defaultWarmupPolicy } from "./components/WarmupControls";
 import { AppShell, ModalLayer } from "./components/layout";
 import { Button } from "./components/ui";
 import { useGatewayPolling } from "./hooks/useGatewayPolling";
 import { useOverviewAnalytics } from "./hooks/useOverviewAnalytics";
+import { useContextMenuGuard, useTauriEvent } from "./hooks/useShellEvents";
 import { useTotpVault } from "./hooks/useTotpVault";
 import {
   type NormalizedAccount,
@@ -44,7 +40,6 @@ import {
 import { actionFailed } from "./lib/action-failure";
 import { createGatewayClients, discoverProviderModels, fetchClineModelLists } from "./lib/api";
 import type { GatewayClients, HistoryStatsQuery, ProviderAuthStatus } from "./lib/api";
-import { wantsNativeMenu } from "./lib/context-menu";
 import {
   type CliAgentId,
   type CliAgentStatus,
@@ -70,7 +65,6 @@ import {
   migrateLegacyDesktopSecret,
   openExternalUrl,
   previewCliAgent,
-  readDesktopSecret,
   readLocalGatewayConfig,
   requestNativeNotificationPermission,
   restartManagedGateway,
@@ -148,12 +142,10 @@ import {
 import { type TelemetryRange, rangeHistoryMinutes } from "./lib/telemetry";
 import { buildWidgetSnapshot } from "./lib/widget-snapshot";
 
-type Surface = "overview" | "accounts" | "logs" | "settings" | "notch" | "tray";
+type Surface = "overview" | "accounts" | "logs" | "settings";
 const getInitialSurface = (): Surface => {
   if (typeof window !== "undefined") {
     const param = new URLSearchParams(window.location.search).get("surface");
-    if (param === "notch") return "notch";
-    if (param === "tray") return "tray";
     // Agents is a Settings-owned section (SettingsSurface.agentsSlot), not a
     // top-level page: land the deep link on the page that renders it instead
     // of an "Agents" title with no page body.
@@ -173,23 +165,15 @@ type AuthorizationSession = {
 };
 
 export default function App() {
+  const [compactSurface] = useState(getCompactSurface);
+  return compactSurface ? <CompactApp surface={compactSurface} /> : <ConsoleApp />;
+}
+
+function ConsoleApp() {
   const [surface, setSurface] = useState<Surface>(getInitialSurface);
-  const isCompactSurface = surface === "notch" || surface === "tray";
-  const [notchExpanded, setNotchExpanded] = useState(false);
   const { menu, openMenu, closeMenu } = useContextMenu();
 
-  useEffect(() => {
-    const onContextMenu = (event: MouseEvent) => {
-      if (wantsNativeMenu(event.target)) {
-        return;
-      }
-      event.preventDefault();
-    };
-    document.addEventListener("contextmenu", onContextMenu);
-    return () => {
-      document.removeEventListener("contextmenu", onContextMenu);
-    };
-  }, []);
+  useContextMenuGuard();
 
   const [theme, setTheme] = useState(getTheme);
   const [baseUrl, setBaseUrlState] = useState(getGatewayBaseUrl);
@@ -348,11 +332,7 @@ export default function App() {
   const [nativeSettingsBusy, setNativeSettingsBusy] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
-  const totp = useTotpVault(
-    endpoint,
-    surface !== "notch" && surface !== "tray",
-    surface === "settings",
-  );
+  const totp = useTotpVault(endpoint, true, surface === "settings");
 
   const reloadCliAgents = useCallback(async () => {
     const agents = await listCliAgents();
@@ -855,51 +835,15 @@ export default function App() {
     refreshNow,
     setCredentials,
     setLoadState,
-  } = useGatewayPolling(
-    clients,
-    isCompactSurface ? 0 : rangeHistoryMinutes(overviewRange),
-    surface === "logs",
-    {
-      includeTelemetry: !isCompactSurface,
-      includeModels: surface === "accounts" || surface === "settings",
-      paused: !secretResolved || (surface === "notch" && !notchExpanded),
-      allowInitialWhenPaused: secretResolved && surface === "notch" && !notchExpanded,
-    },
-  );
+  } = useGatewayPolling(clients, rangeHistoryMinutes(overviewRange), surface === "logs", {
+    includeModels: surface === "accounts" || surface === "settings",
+    paused: !secretResolved,
+  });
 
   // The tray's Refresh Usage asks the console to refresh instead of reloading
   // the webview: a reload re-parses the whole bundle and repeats every window's
   // opening reads, while this path keeps state and costs one quota pass.
-  useEffect(() => {
-    const bridge = (
-      window as {
-        __TAURI__?: {
-          event?: {
-            listen: (
-              event: string,
-              handler: (message: { payload: unknown }) => void,
-            ) => Promise<() => void>;
-          };
-        };
-      }
-    ).__TAURI__?.event;
-    if (!bridge) return;
-    let cancelled = false;
-    const releases: Array<() => void> = [];
-    void bridge
-      .listen("mahoquot://refresh-usage", () => {
-        void refreshNow();
-      })
-      .then((release) => {
-        if (cancelled) release();
-        else releases.push(release);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      for (const release of releases) release();
-    };
-  }, [refreshNow]);
+  useTauriEvent("mahoquot://refresh-usage", () => void refreshNow());
 
   const agentRequest = useCallback(
     (agentId: CliAgentId) => ({
@@ -1073,7 +1017,7 @@ export default function App() {
     clients,
     loadState,
     surface,
-    enabled: secretResolved && !isCompactSurface,
+    enabled: secretResolved,
     setNotice,
     setPending,
   });
@@ -1138,7 +1082,7 @@ export default function App() {
   // so this keeps re-reading while degraded and stops once the gateway answers.
   useEffect(() => {
     // A phone shell supervises no gateway, so there is no failure record to read.
-    if (isCompactSurface || isRemoteOnlyShell()) return;
+    if (isRemoteOnlyShell()) return;
     if (loadState === "online") {
       setGatewayFailure(null);
       return;
@@ -1175,7 +1119,7 @@ export default function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [isCompactSurface, loadState]);
+  }, [loadState]);
 
   useEffect(() => {
     if (surface !== "settings") return;
@@ -1185,35 +1129,9 @@ export default function App() {
     ]).catch((error: unknown) => setNotice(actionFailed(error)));
   }, [setNotice, surface]);
 
+  // Console navigation must not re-run the one-time migration: only a
+  // committed gateway change or an explicit retry may.
   useEffect(() => {
-    // The notch and tray are secondary webviews that never own onboarding, so
-    // they read the stored management key instead of running the console's
-    // one-time legacy migration. Without it every gateway call 401s and the
-    // notch renders its empty ring even though accounts exist.
-    if (surface !== "notch" && surface !== "tray") return;
-    let active = true;
-    void readDesktopSecret(endpoint, "default", "management_key")
-      .then((value) => {
-        if (active) {
-          setRelayKeyState(value ?? "");
-          setSecretResolved(true);
-        }
-      })
-      .catch(() => {
-        // These surfaces have no settings UI to recover in; the console owns
-        // surfacing secret-store failures.
-        if (active) setSecretResolved(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [endpoint, surface]);
-
-  // Console navigation must not re-run the one-time migration: only a change
-  // of window kind, committed gateway, or an explicit retry may.
-  const secondaryWindow = surface === "notch" || surface === "tray";
-  useEffect(() => {
-    if (secondaryWindow) return;
     void secretRetry;
     let active = true;
     const legacyValue = getLegacyRelayKey();
@@ -1238,117 +1156,13 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [endpoint, secretRetry, secondaryWindow, setNotice]);
+  }, [endpoint, secretRetry, setNotice]);
+
+  useTauriEvent("mahoquot-quota-mode", (payload) => setShowRemainingState(Boolean(payload)));
 
   useEffect(() => {
-    // the quota display mode is flipped in the console settings; the tray and
-    // notch windows live in separate webviews and only hear about it via events
-    const api = (
-      window as {
-        __TAURI__?: {
-          event?: {
-            listen: (
-              event: string,
-              handler: (message: { payload: unknown }) => void,
-            ) => Promise<() => void>;
-          };
-        };
-      }
-    ).__TAURI__;
-    let dispose: (() => void) | undefined;
-    let cancelled = false;
-    void api?.event
-      ?.listen("mahoquot-quota-mode", (message: { payload: unknown }) => {
-        setShowRemainingState(Boolean(message.payload));
-      })
-      .then((unlisten) => {
-        if (cancelled) unlisten();
-        else dispose = unlisten;
-      })
-      .catch(() => {
-        // Without the bridge this window keeps its own stored preference.
-      });
-    return () => {
-      cancelled = true;
-      dispose?.();
-    };
-  }, []);
-
-  // Native hover is the sole notch-expansion owner (AGENTS). The shell
-  // delivers it either through the synchronous DOM bridge or Tauri events;
-  // App owns both subscriptions and NotchSurface only renders the result.
-  const [nativeCursor, setNativeCursor] = useState<NotchLocalPoint | null>(null);
-  const [notchScroll, setNotchScroll] = useState<NotchScrollDelta | null>(null);
-  useEffect(() => {
-    if (surface !== "notch") return;
-    const hover = (event: Event) => {
-      setNotchExpanded(Boolean((event as CustomEvent<unknown>).detail));
-    };
-    const cursor = (event: Event) => {
-      setNativeCursor(((event as CustomEvent<unknown>).detail as NotchLocalPoint | null) ?? null);
-    };
-    const scroll = (event: Event) => {
-      setNotchScroll(((event as CustomEvent<unknown>).detail as NotchScrollDelta | null) ?? null);
-    };
-    window.addEventListener("mahoquot:notch-hover", hover);
-    window.addEventListener("mahoquot:notch-cursor", cursor);
-    window.addEventListener("mahoquot:notch-scroll", scroll);
-    const api = (
-      window as {
-        __TAURI__?: {
-          event?: {
-            listen: (
-              event: string,
-              handler: (message: { payload: unknown }) => void,
-            ) => Promise<() => void>;
-          };
-        };
-      }
-    ).__TAURI__;
-    const disposers: (() => void)[] = [];
-    let cancelled = false;
-    const subscribe = (event: string, handler: (payload: unknown) => void) => {
-      void api?.event
-        ?.listen(event, (message: { payload: unknown }) => handler(message.payload))
-        .then((unlisten) => {
-          if (cancelled) unlisten();
-          else disposers.push(unlisten);
-        })
-        .catch(() => {
-          // The DOM bridge above still delivers hover when the bridge is absent.
-        });
-    };
-    subscribe("notch-hover", (payload) => setNotchExpanded(Boolean(payload)));
-    subscribe("notch-cursor", (payload) =>
-      setNativeCursor((payload as NotchLocalPoint | null) ?? null),
-    );
-    subscribe("notch-scroll", (payload) =>
-      setNotchScroll((payload as NotchScrollDelta | null) ?? null),
-    );
-    return () => {
-      cancelled = true;
-      window.removeEventListener("mahoquot:notch-hover", hover);
-      window.removeEventListener("mahoquot:notch-cursor", cursor);
-      window.removeEventListener("mahoquot:notch-scroll", scroll);
-      for (const dispose of disposers) dispose();
-    };
-  }, [surface]);
-
-  useEffect(() => {
-    // The notch window is a dark-only island: its tooltip keeps hard-coded
-    // dark-card colours that a light theme turns unreadable, so the user's
-    // theme must not reach this window.
-    document.documentElement.dataset.theme = surface === "notch" ? "dark" : theme;
-  }, [surface, theme]);
-
-  useEffect(() => {
-    if (surface === "notch" || surface === "tray") {
-      document.documentElement.dataset.surface = surface;
-      return () => {
-        delete document.documentElement.dataset.surface;
-      };
-    }
-  }, [surface]);
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   useEffect(() => {
     window.sessionStorage.setItem("mahoquot.provider", provider);
@@ -2466,47 +2280,6 @@ export default function App() {
       }
     }
   };
-
-  if (surface === "notch") {
-    return (
-      <NotchSurface
-        accounts={accounts}
-        providerOrder={providerOrder}
-        loadState={loadState}
-        showRemaining={showRemaining}
-        clineQuotaDisplay={clineQuotaDisplay}
-        notchExpanded={notchExpanded}
-        nativeCursor={nativeCursor}
-        notchScroll={notchScroll}
-      />
-    );
-  }
-  if (surface === "tray") {
-    const api = (
-      window as {
-        __TAURI__?: {
-          core?: { invoke: (command: string) => Promise<unknown> };
-        };
-      }
-    ).__TAURI__;
-    return (
-      <TrayPanel
-        accounts={accounts}
-        proxyUrl={endpoint}
-        online={loadState === "online"}
-        gatewayLifecycle={gatewayLifecycle}
-        refreshing={refreshing}
-        showRemaining={showRemaining}
-        clineQuotaDisplay={clineQuotaDisplay}
-        fetchedAgoSecs={fetchedAt === null ? null : Math.round((Date.now() - fetchedAt) / 1000)}
-        onRefresh={() => void refreshNow()}
-        onOpenConsole={() => void api?.core?.invoke("open_console").catch(() => {})}
-        onQuit={() => void api?.core?.invoke("quit_app").catch(() => {})}
-        onStartGateway={() => void api?.core?.invoke("start_gateway").catch(() => {})}
-        onStopGateway={() => void api?.core?.invoke("stop_gateway").catch(() => {})}
-      />
-    );
-  }
 
   return (
     <AppShell className="app" data-mahoquot-app="operations-console">
