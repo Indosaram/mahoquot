@@ -134,7 +134,11 @@ async fn get_config_yaml(State(state): State<Arc<AppState>>) -> Response {
             let served = if !secret.is_empty() && redacted.contains(&secret) {
                 let mut blanked = settings;
                 blanked.remote_management.secret_key.clear();
-                serde_yaml::to_string(&blanked).unwrap_or_else(|_| "remote-management: {}\n".into())
+                serde_yaml::to_string(&blanked)
+                    .map(|yaml| blank_block_secret(&yaml))
+                    .unwrap_or_else(|_| {
+                        format!("remote-management:\n  secret-key: \"\" {REDACTED_SECRET_MARKER}\n")
+                    })
             } else {
                 redacted
             };
@@ -407,5 +411,14 @@ mod tests {
                 "{name} produced invalid YAML: {served:?}"
             );
         }
+    }
+
+    #[test]
+    fn fallback_blanked_settings_still_carry_redaction_marker() {
+        let mut blanked = Settings::default();
+        blanked.remote_management.allow_remote = true;
+        blanked.remote_management.secret_key.clear();
+        let rendered = blank_block_secret(&serde_yaml::to_string(&blanked).expect("yaml"));
+        assert!(rendered.contains(REDACTED_SECRET_MARKER), "{rendered}");
     }
 }

@@ -32,11 +32,15 @@ import { useOverviewAnalytics } from "./hooks/useOverviewAnalytics";
 import { useContextMenuGuard, useTauriEvent } from "./hooks/useShellEvents";
 import { useTotpVault } from "./hooks/useTotpVault";
 import {
+  DEFAULT_QUOTA_RESERVE_POLICY,
   type NormalizedAccount,
   countLapsedDeadlines,
   extractDevinSlug,
   mergeAccountsAndCredentials,
   orderClaudeSubscriptionsForDisplay,
+  parseQuotaReserves,
+  reserveKeyForAccount,
+  upsertQuotaReserveEntry,
 } from "./lib/accounts";
 import { actionFailed } from "./lib/action-failure";
 import { createGatewayClients, discoverProviderModels, fetchClineModelLists } from "./lib/api";
@@ -1354,6 +1358,51 @@ function ConsoleApp() {
     }
   };
 
+  const toggleQuotaReserve = async (account: NormalizedAccount, active: boolean) => {
+    setPending(pendingKey.reserve(account.id));
+    setNotice("");
+    try {
+      // Only the live gateway's management write is authoritative here: a
+      // remote shell without the management secret must not edit the Mac's
+      // local config file and report success for a change that never applies.
+      const yaml = await clients.management.configYaml();
+      const configured = parseQuotaReserves(yaml);
+      const key = reserveKeyForAccount(account, configured);
+      const existing = configured[key];
+      const nextYaml = active
+        ? upsertQuotaReserveEntry(yaml, key, {
+            ...(existing ?? DEFAULT_QUOTA_RESERVE_POLICY),
+            suspendedUntil: null,
+          })
+        : existing
+          ? upsertQuotaReserveEntry(yaml, key, {
+              ...existing,
+              // Release as a bounded suspension, never a deletion: the policy
+              // (and any custom percentages) survives and re-arms on its own.
+              suspendedUntil: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+            })
+          : yaml;
+      if (nextYaml !== yaml) {
+        await clients.management.saveConfigYaml(nextYaml);
+      }
+      if (!mounted.current || latestClients.current !== clients) return;
+      setNotice(
+        active
+          ? `Quota reserve on for ${account.label} — holds ${existing?.reserveFiveHourPercent ?? 30}% of 5h and ${existing?.reserveWeeklyPercent ?? 30}% of weekly windows.`
+          : existing
+            ? `Quota reserve suspended for ${account.label} — ceilings lifted for 24h, then re-arms automatically.`
+            : `No quota reserve configured for ${account.label}.`,
+      );
+    } catch (error) {
+      if (!mounted.current || latestClients.current !== clients) return;
+      setNotice(actionFailed(error));
+    } finally {
+      if (mounted.current && latestClients.current === clients) {
+        releasePending(pendingKey.reserve(account.id));
+      }
+    }
+  };
+
   const removeCredential = async (account: NormalizedAccount) => {
     const credName =
       account.credentialName ||
@@ -2524,6 +2573,7 @@ function ConsoleApp() {
                     }
                   : undefined
               }
+              onToggleReserve={toggleQuotaReserve}
             />
           </PollLiveContext>
         ) : null}

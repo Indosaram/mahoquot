@@ -2,6 +2,7 @@ import { normalizeToQuotioProviderId } from "./provider-catalog";
 import {
   type AccountStats,
   type AuthFileItem,
+  type ClaudeAccountSafety,
   type LastError,
   type ResetCredit,
   type Usage,
@@ -62,6 +63,8 @@ export interface NormalizedAccount {
    */
   readonly supportsReset: boolean;
   readonly resetCredits: readonly ResetCreditView[];
+  /** Live quota-reserve status from the gateway's Claude safety block. */
+  readonly quotaReserve?: ClaudeAccountSafety["quota_reserve"];
   readonly identitySlug?: string | null;
   readonly models?: readonly string[] | undefined;
   readonly credentialMeta?:
@@ -80,6 +83,8 @@ const KNOWN_PROVIDER_PREFIXES = [
   "antigravity-",
   "claude-",
   "codex-",
+  "kiro-",
+  "cursor-",
   "generic-",
 ];
 
@@ -127,6 +132,11 @@ const GROUPED_QUOTA_PROVIDERS: ReadonlySet<string> = new Set([
   "antigravity",
   "cline-pass",
   "ai-studio",
+  "kiro",
+  "cursor",
+  "xai",
+  "zai",
+  "zhipu",
 ]);
 
 export const getQuotaCapability = (
@@ -580,6 +590,22 @@ function cleanAccountLabel(raw: string, provider: string): string {
   if (provider === "antigravity" && label.startsWith("antigravity-")) {
     label = label.slice("antigravity-".length);
   }
+  if (provider === "kiro" || provider === "cursor") {
+    const prefix = `${provider}-`;
+    if (label.toLowerCase().startsWith(prefix)) {
+      label = label.slice(prefix.length);
+    }
+    if (label.endsWith(".json")) {
+      label = label.slice(0, -5);
+    }
+    if (!label.includes("@")) {
+      const match = label.match(/^([a-zA-Z0-9._%+-]+)_([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/);
+      if (match?.[1] && match[2]) {
+        label = `${match[1]}@${match[2]}`;
+      }
+    }
+    return label || raw;
+  }
   if (provider === "cline") {
     if (label.startsWith("cline-")) {
       return label.slice("cline-".length);
@@ -803,6 +829,7 @@ export const mergeAccountsAndCredentials = (
       resetCreditsAvailable: resetCredits,
       supportsReset: r.usage?.reset_credits_available != null,
       resetCredits: normalizeResetCredits(r.usage?.reset_credits),
+      quotaReserve: r.claude?.quota_reserve ?? null,
       credentialMeta: cred
         ? {
             size: cred.size,
@@ -858,6 +885,7 @@ export const mergeAccountsAndCredentials = (
       resetCreditsAvailable: 0,
       supportsReset: false,
       resetCredits: [],
+      quotaReserve: null,
       credentialMeta: {
         size: c.size,
         path: c.path,
@@ -922,6 +950,234 @@ export const countLapsedDeadlines = (
 
 /** Remaining share below which the gateway stops opening new sessions on an account. */
 const CLAUDE_NEW_SESSION_MIN_REMAINING_PERCENT = 10;
+
+/**
+ * Key the gateway's `claude-quota-reserves` map uses for one account: the
+ * exact policy key when already configured, else the account email.
+ */
+export const reserveKeyForAccount = (
+  account: NormalizedAccount,
+  configured: Readonly<Record<string, unknown>>,
+): string => {
+  const runtimeId = account.runtimeId;
+  if (runtimeId && Object.hasOwn(configured, runtimeId)) return runtimeId;
+  if (account.email && Object.hasOwn(configured, account.email)) return account.email;
+  return account.email || runtimeId || account.id;
+};
+
+/** Gateway quota-reserve policy for one Claude account, parsed from config.yaml. */
+export interface QuotaReservePolicy {
+  readonly reserveFiveHourPercent: number;
+  readonly reserveWeeklyPercent: number;
+  readonly weeklyDrainLeadHours: number;
+  readonly finalFullDrainLeadHours: number;
+  /** Unix timestamp until which the reserve is temporarily released, if set. */
+  readonly suspendedUntil: number | null;
+}
+
+export const DEFAULT_QUOTA_RESERVE_POLICY: QuotaReservePolicy = {
+  reserveFiveHourPercent: 30,
+  reserveWeeklyPercent: 30,
+  weeklyDrainLeadHours: 30,
+  finalFullDrainLeadHours: 3,
+  suspendedUntil: null,
+};
+
+const asNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** Parse the `claude-quota-reserves` block out of raw gateway config.yaml text. */
+export const parseQuotaReserves = (raw: string): Record<string, QuotaReservePolicy> => {
+  const lines = raw.split(/\r?\n/);
+  const policies: Record<string, QuotaReservePolicy> = {};
+  let inReserves = false;
+  let reservesIndent = 0;
+  let currentKey: string | null = null;
+  let currentIndent = 0;
+
+  for (const line of lines) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+
+    if (!inReserves) {
+      const m = trimmed.match(/^claude-quota-reserves\s*:(.*)$/);
+      if (m) {
+        inReserves = true;
+        reservesIndent = indent;
+        if (m[1].trim().startsWith("{")) inReserves = false; // inline empty map
+      }
+      continue;
+    }
+    if (indent <= reservesIndent) break; // block ended
+
+    if (currentKey === null) {
+      const m = trimmed.match(/^["']?([^"':\s][^"':]*)["']?\s*:\s*$/);
+      if (m) {
+        currentKey = m[1].trim();
+        currentIndent = indent;
+        policies[currentKey] = { ...DEFAULT_QUOTA_RESERVE_POLICY };
+      }
+      continue;
+    }
+    if (indent <= currentIndent) {
+      const m = trimmed.match(/^["']?([^"':\s][^"':]*)["']?\s*:\s*$/);
+      if (m) {
+        currentKey = m[1].trim();
+        currentIndent = indent;
+        policies[currentKey] = { ...DEFAULT_QUOTA_RESERVE_POLICY };
+        continue;
+      }
+    }
+    const entry = policies[currentKey];
+    const fm = trimmed.match(/^reserve-five-hour-percent\s*:\s*([0-9.]+)/);
+    if (fm && entry) {
+      const n = asNumber(Number(fm[1]));
+      if (n !== null) policies[currentKey] = { ...entry, reserveFiveHourPercent: n };
+      continue;
+    }
+    const wm = trimmed.match(/^reserve-weekly-percent\s*:\s*([0-9.]+)/);
+    if (wm && entry) {
+      const n = asNumber(Number(wm[1]));
+      if (n !== null) policies[currentKey] = { ...entry, reserveWeeklyPercent: n };
+      continue;
+    }
+    const lm = trimmed.match(/^weekly-drain-lead-hours\s*:\s*([0-9.]+)/);
+    if (lm && entry) {
+      const n = asNumber(Number(lm[1]));
+      if (n !== null) policies[currentKey] = { ...entry, weeklyDrainLeadHours: n };
+      continue;
+    }
+    const fdm = trimmed.match(/^final-full-drain-lead-hours\s*:\s*([0-9.]+)/);
+    if (fdm && entry) {
+      const n = asNumber(Number(fdm[1]));
+      if (n !== null) policies[currentKey] = { ...entry, finalFullDrainLeadHours: n };
+      continue;
+    }
+    const sm = trimmed.match(/^suspended-until\s*:\s*([0-9]+)/);
+    if (sm && entry) {
+      const n = asNumber(Number(sm[1]));
+      if (n !== null) policies[currentKey] = { ...entry, suspendedUntil: n };
+    }
+  }
+  return policies;
+};
+
+export const removeQuotaReserveEntry = (raw: string, accountKey: string): string => {
+  const lines = raw.split("\n");
+  const out: string[] = [];
+  let inReserves = false;
+  let reservesIndent = 0;
+  let skipAccount = false;
+  let skipIndent = 0;
+  let blockRemovedAll = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+
+    if (!inReserves) {
+      if (/^claude-quota-reserves\s*:/.test(trimmed)) {
+        inReserves = true;
+        reservesIndent = indent;
+        out.push(line);
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    if (trimmed && indent <= reservesIndent) {
+      inReserves = false;
+      skipAccount = false;
+      out.push(line);
+      continue;
+    }
+    if (skipAccount) {
+      if (!trimmed || indent > skipIndent) continue; // inside removed account
+      skipAccount = false;
+    }
+    const accountMatch = trimmed.match(/^["']?([^"':\s][^"':]*)["']?\s*:\s*$/);
+    if (accountMatch) {
+      if (accountMatch[1].trim() === accountKey) {
+        skipAccount = true;
+        skipIndent = indent;
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+
+  // If the block now has no account entries left, remove the block header too.
+  const joined = out.join("\n");
+  const m = joined.match(/^claude-quota-reserves\s*:\s*$/m);
+  if (m && m.index !== undefined) {
+    const after = joined.slice(m.index + m[0].length);
+    const headerIndent = m[0].length - m[0].trimStart().length;
+    const remaining = after.split("\n").filter((l) => {
+      if (!l.trim()) return false;
+      const ind = l.length - l.trimStart().length;
+      return ind > headerIndent;
+    });
+    if (remaining.length === 0) {
+      blockRemovedAll = true;
+    }
+  }
+  if (blockRemovedAll) {
+    return joined.replace(/^claude-quota-reserves\s*:\s*\n?/m, "");
+  }
+  return joined;
+};
+
+const renderPolicyLines = (policy: QuotaReservePolicy, indent: string): string[] => {
+  const lines = [
+    `${indent}reserve-five-hour-percent: ${policy.reserveFiveHourPercent}`,
+    `${indent}reserve-weekly-percent: ${policy.reserveWeeklyPercent}`,
+    `${indent}weekly-drain-lead-hours: ${policy.weeklyDrainLeadHours}`,
+    `${indent}final-full-drain-lead-hours: ${policy.finalFullDrainLeadHours}`,
+  ];
+  if (policy.suspendedUntil !== null) {
+    lines.push(`${indent}suspended-until: ${policy.suspendedUntil}`);
+  }
+  return lines;
+};
+
+export const upsertQuotaReserveEntry = (
+  raw: string,
+  accountKey: string,
+  policy: QuotaReservePolicy,
+): string => {
+  const cleaned = removeQuotaReserveEntry(raw, accountKey);
+  const lines = cleaned.split("\n");
+  const headerIndex = lines.findIndex((l) => /^\s*claude-quota-reserves\s*:/.test(l));
+  if (headerIndex >= 0) {
+    const headerIndent = lines[headerIndex].length - lines[headerIndex].trimStart().length;
+    const base = " ".repeat(headerIndent);
+    const block = [`${base}  ${accountKey}:`, ...renderPolicyLines(policy, `${base}    `)];
+    // Insert after the header, before the next top-level key.
+    let insertAt = lines.length;
+    for (let i = headerIndex + 1; i < lines.length; i += 1) {
+      const t = lines[i].trim();
+      if (!t) continue;
+      const ind = lines[i].length - lines[i].trimStart().length;
+      if (ind <= headerIndent) {
+        insertAt = i;
+        break;
+      }
+    }
+    lines.splice(insertAt, 0, ...block);
+    return lines.join("\n");
+  }
+  // No block yet: append a fresh one at the end.
+  const block = [
+    "claude-quota-reserves:",
+    `  ${accountKey}:`,
+    ...renderPolicyLines(policy, "    "),
+  ];
+  return `${cleaned.replace(/\s*$/, "")}\n${block.join("\n")}\n`;
+};
 
 /** Only OAuth subscriptions use the reset-order router; relay accounts carry a plan label. */
 export const isClaudeSubscriptionAccount = (account: NormalizedAccount): boolean =>

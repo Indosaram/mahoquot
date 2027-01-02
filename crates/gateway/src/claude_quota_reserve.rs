@@ -53,6 +53,16 @@ pub struct ClaudeQuotaReservePolicy {
         default = "default_final_full_drain_lead_hours"
     )]
     pub final_full_drain_lead_hours: f64,
+    /// Unix timestamp until which the reserve is temporarily released. The
+    /// policy stays in the config (so custom values survive a release) but
+    /// holds nothing while `now < suspended_until`; once the deadline passes
+    /// the ceilings apply again with no further write.
+    #[serde(
+        rename = "suspended-until",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub suspended_until: Option<i64>,
 }
 
 impl Default for ClaudeQuotaReservePolicy {
@@ -62,6 +72,7 @@ impl Default for ClaudeQuotaReservePolicy {
             reserve_weekly_percent: DEFAULT_RESERVE_WEEKLY_PERCENT,
             weekly_drain_lead_hours: DEFAULT_WEEKLY_DRAIN_LEAD_HOURS,
             final_full_drain_lead_hours: DEFAULT_FINAL_FULL_DRAIN_LEAD_HOURS,
+            suspended_until: None,
         }
     }
 }
@@ -88,7 +99,16 @@ impl ClaudeQuotaReservePolicy {
         {
             return Err("final-full-drain-lead-hours must be between 0 and 168".to_string());
         }
+        if self.suspended_until.is_some_and(|until| until < 0) {
+            return Err("suspended-until must be a unix timestamp at or after 0".to_string());
+        }
         Ok(())
+    }
+
+    /// Whether the policy is temporarily released at `now_unix`. A suspended
+    /// policy keeps its numbers but holds nothing until the deadline passes.
+    pub fn is_suspended(&self, now_unix: i64) -> bool {
+        self.suspended_until.is_some_and(|until| until > now_unix)
     }
 }
 
@@ -98,6 +118,7 @@ pub enum ClaudeQuotaReservePhase {
     Normal,
     WeeklyDrain,
     FinalFullDrain,
+    Suspended,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -106,6 +127,7 @@ pub struct ClaudeQuotaReserveStatus {
     pub held: bool,
     pub five_hour_ceiling_percent: f64,
     pub weekly_ceiling_percent: f64,
+    pub suspended_until: Option<i64>,
 }
 
 fn live_window_used_percent(window: &QuotaWindow, now_unix: i64) -> Option<f64> {
@@ -173,6 +195,15 @@ pub fn evaluate_policy(
     usage: &AccountUsage,
     now_unix: i64,
 ) -> ClaudeQuotaReserveStatus {
+    if policy.is_suspended(now_unix) {
+        return ClaudeQuotaReserveStatus {
+            phase: ClaudeQuotaReservePhase::Suspended,
+            held: false,
+            five_hour_ceiling_percent: 100.0,
+            weekly_ceiling_percent: 100.0,
+            suspended_until: policy.suspended_until,
+        };
+    }
     let five_hour_used = live_window_used_percent(&usage.primary, now_unix);
     let weekly_used = live_window_used_percent(&usage.secondary, now_unix);
     let active_weekly_reset = usage
@@ -233,6 +264,7 @@ pub fn evaluate_policy(
         held: five_hour_held || weekly_held,
         five_hour_ceiling_percent,
         weekly_ceiling_percent,
+        suspended_until: None,
     }
 }
 

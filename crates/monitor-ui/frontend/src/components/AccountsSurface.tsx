@@ -55,6 +55,7 @@ export const accountMenuItems = (account: NormalizedAccount): ContextMenuItem[] 
 export interface AccountsSurfaceProps {
   readonly credits?: CreditSpendProps | undefined;
   readonly warmup?: WarmupControlsState | undefined;
+  readonly onToggleReserve?: (account: NormalizedAccount, active: boolean) => void | Promise<void>;
   readonly accounts: readonly NormalizedAccount[];
   /** Initial inventory readiness; retain existing rows during refresh. */
   readonly inventoryState?: "loading" | "ready" | "error";
@@ -114,6 +115,7 @@ export const clampProviderStrip = (
 export const AccountsSurface = ({
   credits,
   warmup,
+  onToggleReserve,
   accounts,
   inventoryState = "ready",
   providers,
@@ -498,6 +500,7 @@ export const AccountsSurface = ({
                     devinModels={devinModels}
                     discoveryState={discoveryState}
                     onRunAccountAction={onRunAccountAction}
+                    onToggleReserve={onToggleReserve}
                     onRefresh={onRefresh}
                     onSetCredentialDisabled={onSetCredentialDisabled}
                     onReauthenticate={onReauthenticate}

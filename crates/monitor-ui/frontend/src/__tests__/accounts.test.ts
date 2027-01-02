@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type NormalizedAccount,
   deriveAccountHealth,
+  extractEmail,
   formatResetTime,
   getClineGeminiQuotaDeadline,
   getQuotaCapability,
@@ -206,6 +207,40 @@ describe("Account Normalization and Quota Capability", () => {
     expect(getQuotaCapability("claude", null)).toBe("supported");
     expect(getQuotaCapability("anthropic", null)).toBe("supported");
     expect(getQuotaCapability("kiro", null)).toBe("unsupported");
+    expect(
+      getQuotaCapability("kiro", {
+        groups: [{ display_name: "Kiro", buckets: [] }],
+      }),
+    ).toBe("supported");
+    expect(extractEmail("kiro-admin_mahobrowser.com")).toBe("admin@mahobrowser.com");
+    const kiroMerged = mergeAccountsAndCredentials(
+      [
+        {
+          id: "kiro-admin_mahobrowser.com",
+          provider: "kiro",
+          health: "available",
+          ok: 4,
+          fails: 0,
+          usage: {
+            plan_type: "KIRO PRO+",
+            credits_balance: 2000,
+            has_credits: true,
+            groups: [
+              {
+                display_name: "Kiro",
+                buckets: [
+                  { display_name: "Credit", used_percent: 91.3, reset_after_seconds: 3600 },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      [],
+    );
+    expect(kiroMerged[0]?.label).toBe("admin@mahobrowser.com");
+    expect(kiroMerged[0]?.email).toBe("admin@mahobrowser.com");
+    expect(kiroMerged[0]?.quotaCapability).toBe("supported");
     // ClinePass reports grouped windows from usage-limits: buckets present
     // means supported, empty means unknown (never a fake 0%).
     expect(

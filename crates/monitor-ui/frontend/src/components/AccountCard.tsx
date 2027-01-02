@@ -6,6 +6,7 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Shield,
   Sparkles,
   Square,
   SquareCheck,
@@ -32,7 +33,7 @@ import {
   isClaudeSubscriptionAccount,
 } from "../lib/accounts";
 import { computeAnchoredPosition } from "../lib/floating";
-import { blocks } from "../lib/pending";
+import { blocks, pendingKey } from "../lib/pending";
 import { getPlanTierColor } from "../lib/plan-tier";
 import { usePollText } from "../lib/poll-live";
 import { formatQuotaPercent, quotaCountdownText, quotaDisplay, quotaRows } from "../lib/quota-rows";
@@ -191,6 +192,7 @@ export interface AccountCardProps {
     account: NormalizedAccount,
     options?: { readonly grantId?: string },
   ) => void | Promise<void>;
+  readonly onToggleReserve?: (account: NormalizedAccount, active: boolean) => void | Promise<void>;
   readonly onRefresh: (account?: NormalizedAccount) => void | Promise<void>;
   readonly onSetCredentialDisabled: (
     account: NormalizedAccount,
@@ -387,6 +389,7 @@ export const AccountCard = memo(function AccountCard({
   devinModels,
   discoveryState,
   onRunAccountAction,
+  onToggleReserve,
   onRefresh,
   onSetCredentialDisabled,
   onReauthenticate,
@@ -499,6 +502,36 @@ export const AccountCard = memo(function AccountCard({
       disabled: false,
       run: () => warmup.onOpen("account", account.id),
     });
+  if (onToggleReserve && account.provider === "claude") {
+    const reserve = account.quotaReserve;
+    const reservePending = pending === pendingKey.reserve(account.id);
+    const suspended = reserve?.phase === "suspended";
+    const suspendedUntil = reserve?.suspended_until;
+    const active = reserve != null && !suspended;
+    const held = active && reserve?.held === true;
+    const suspendHours =
+      typeof suspendedUntil === "number"
+        ? Math.max(1, Math.round((suspendedUntil * 1000 - Date.now()) / 3_600_000))
+        : null;
+    overflowActions.push({
+      key: "reserve",
+      label: reservePending ? "Saving…" : held ? "Quota reserve (held)" : "Quota reserve",
+      ariaLabel: `${active ? "Suspend" : "Enable"} quota reserve for ${account.label}`,
+      icon: <Shield size={13} />,
+      title: active
+        ? held
+          ? `Held at ceilings (5h ${reserve?.five_hour_ceiling_percent}%, weekly ${reserve?.weekly_ceiling_percent}%). Turn off to suspend for 24h.`
+          : `Active (5h ceiling ${reserve?.five_hour_ceiling_percent}%, weekly ceiling ${reserve?.weekly_ceiling_percent}%). Turn off to suspend for 24h.`
+        : suspended
+          ? `Suspended${suspendHours !== null ? ` — re-arms in ~${suspendHours}h` : ""}. Turn on to re-arm now.`
+          : "No quota reserve configured. Enable to add one (5h/weekly 30% reserve).",
+      disabled: isPending || reservePending,
+      busy: reservePending,
+      checked: active,
+      testId: "account-reserve-toggle",
+      run: () => void onToggleReserve(account, !active),
+    });
+  }
   if (account.supportsReset) {
     // The label names the price, not just the outcome: "Reset window" left it
     // ambiguous whether the item reported banked credits or spent one.

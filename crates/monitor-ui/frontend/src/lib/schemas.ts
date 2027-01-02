@@ -180,8 +180,24 @@ export type Usage = z.infer<typeof UsageSchema>;
 
 const AuthKindSchema = z.enum(["subscription", "api_key"]).optional();
 
+/** Live per-account quota-reserve status reported by the gateway's Claude safety block. */
+const QuotaReserveStatusSchema = z.object({
+  phase: z.enum(["normal", "weekly_drain", "final_full_drain", "suspended"]),
+  held: z.boolean(),
+  five_hour_ceiling_percent: z.number(),
+  weekly_ceiling_percent: z.number(),
+  suspended_until: z.number().nullable().optional(),
+});
+
+const ClaudeAccountSafetySchema = z.object({
+  quota_reserve: QuotaReserveStatusSchema.nullable().optional(),
+});
+
+export type ClaudeAccountSafety = z.infer<typeof ClaudeAccountSafetySchema>;
+
 export const AccountStatsSchema = z.object({
   id: z.string(),
+  claude: ClaudeAccountSafetySchema.nullable().optional(),
   auth_kind: AuthKindSchema,
   provider: z.string().default("unknown"),
   plan: z.string().nullable().optional(),

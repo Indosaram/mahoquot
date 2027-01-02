@@ -531,6 +531,37 @@ impl SettingsStore {
                 error.to_string(),
             ))
         })?;
+        {
+            let old_reserves = &current.claude_quota_reserves;
+            let new_reserves = &next.claude_quota_reserves;
+            if old_reserves != new_reserves {
+                for key in old_reserves.keys().chain(new_reserves.keys()) {
+                    let old = old_reserves.get(key);
+                    let new = new_reserves.get(key);
+                    if old != new {
+                        match (old, new) {
+                            (Some(o), Some(n)) => tracing::info!(
+                                account = %key,
+                                old = ?o,
+                                new = ?n,
+                                "claude quota reserve policy changed"
+                            ),
+                            (Some(o), None) => tracing::info!(
+                                account = %key,
+                                old = ?o,
+                                "claude quota reserve policy removed"
+                            ),
+                            (None, Some(n)) => tracing::info!(
+                                account = %key,
+                                new = ?n,
+                                "claude quota reserve policy added"
+                            ),
+                            (None, None) => {}
+                        }
+                    }
+                }
+            }
+        }
         let document = SettingsDocument::new(next, &self.auth_dir_fallback);
         let candidate_registry = document
             .effective

@@ -348,6 +348,121 @@ claude-quota-reserves:
 }
 
 #[tokio::test]
+async fn suspended_reserve_releases_routing_until_deadline_and_keeps_policy() {
+    let mut fx = Fixture::new("claude-quota-reserve-suspend-e2e");
+    let (url, upstream) = fx.upstream().await;
+    fx.write_oauth_file(
+        "claude-alex_mahobrowser.com.json",
+        "alex@mahobrowser.com",
+        "token-alex",
+        &url,
+    );
+    fx.write_oauth_file(
+        "claude-riley_noveling.dev.json",
+        "riley@noveling.dev",
+        "token-riley",
+        &url,
+    );
+    let now = now_unix();
+    let state = fx.state_with_config(&format!(
+        r#"
+logging-to-file: false
+claude-quota-reserves:
+  alex@mahobrowser.com:
+    reserve-five-hour-percent: 30
+    reserve-weekly-percent: 30
+    weekly-drain-lead-hours: 30
+    final-full-drain-lead-hours: 3
+    suspended-until: {}
+"#,
+        now + HOUR
+    ));
+
+    // Both accounts hold normal windows; alex would lead on reset order but the
+    // policy is suspended, so suspended alex is still selectable and leads.
+    set_account_windows(
+        &state,
+        "alex@mahobrowser.com",
+        (50.0, now + 3 * HOUR),
+        (95.0, now + 96 * HOUR),
+        now,
+    );
+    set_account_windows(
+        &state,
+        "riley@noveling.dev",
+        (10.0, now + 4 * HOUR),
+        (20.0, now + 140 * HOUR),
+        now,
+    );
+    state.claude_reset_order.invalidate();
+    assert_eq!(send_with_session(&state, "suspended").await, StatusCode::OK);
+    assert_eq!(
+        upstream.take_tokens(),
+        vec!["Bearer token-alex"],
+        "a suspended policy releases the account even past its weekly ceiling"
+    );
+
+    let stats = serde_json::to_value(state.get_stats()).unwrap();
+    let alex_stats = stats["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "claude-alex_mahobrowser.com")
+        .expect("alex stats");
+    assert_eq!(
+        alex_stats["claude"]["quota_reserve"]["phase"],
+        "suspended"
+    );
+    assert_eq!(alex_stats["claude"]["quota_reserve"]["held"], false);
+
+    // A past deadline expires the release without any further write: the
+    // policy is still present and holds again.
+    let expired = fx.state_with_config(&format!(
+        r#"
+logging-to-file: false
+claude-quota-reserves:
+  alex@mahobrowser.com:
+    reserve-five-hour-percent: 30
+    reserve-weekly-percent: 30
+    weekly-drain-lead-hours: 30
+    final-full-drain-lead-hours: 3
+    suspended-until: {}
+"#,
+        now - 60
+    ));
+    set_account_windows(
+        &expired,
+        "alex@mahobrowser.com",
+        (50.0, now + 3 * HOUR),
+        (95.0, now + 96 * HOUR),
+        now,
+    );
+    let policy = Settings::load(&fx.dir.join("config.yaml"))
+        .expect("reload")
+        .claude_quota_reserves
+        .get("alex@mahobrowser.com")
+        .cloned()
+        .expect("policy still present after deadline");
+    assert_eq!(policy.reserve_weekly_percent, 30.0);
+    let member = {
+        let pool = expired.pool.load();
+        pool.members
+            .iter()
+            .find(|m| m.email().as_deref() == Some("alex@mahobrowser.com"))
+            .expect("alex member")
+            .clone()
+    };
+    assert!(
+        mahoquot_gateway::claude_quota_reserve::is_held_by_reserve(
+            &member,
+            &expired.settings.current().claude_quota_reserves,
+            now,
+        ),
+        "an expired suspension holds again at the weekly ceiling"
+    );
+}
+
+#[tokio::test]
 async fn v8_settings_round_trip_preserves_and_validates_claude_quota_reserves() {
     let fx = Fixture::new("claude-quota-reserve-v8");
     let state = fx.state_with_config(
