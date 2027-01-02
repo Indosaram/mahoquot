@@ -68,6 +68,9 @@ pub const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// single event, before its terminating blank line arrives.
 pub const MAX_SSE_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
+/// Frame buffer capacity a parser keeps between frames.
+const RETAINED_FRAME_CAPACITY: usize = 64 * 1024;
+
 /// Which accumulation limit a parser breached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseLimitError {
@@ -190,14 +193,24 @@ impl SseParser {
         });
     }
 
-    /// Feeds raw bytes and reports the first accumulation breach so raw-data
-    /// callers (`ProtocolParser`) can surface it. Once breached the parser
-    /// stops accumulating, and later calls report `Ok(())` so a single failure
-    /// is emitted exactly once instead of on every remaining chunk.
+    /// [`Self::push_frames`] for callers that keep the frames.
     pub fn push_raw_data(
         &mut self,
-        mut chunk: &[u8],
+        chunk: &[u8],
         out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), SseLimitError> {
+        self.push_frames(chunk, |frame| out.push(frame.to_vec()))
+    }
+
+    /// Feeds raw bytes, lends each completed frame to `on_frame`, and reports
+    /// the first accumulation breach so raw-data callers (`ProtocolParser`) can
+    /// surface it. Once breached the parser stops accumulating, and later calls
+    /// report `Ok(())` so a single failure is emitted exactly once instead of
+    /// on every remaining chunk.
+    pub fn push_frames(
+        &mut self,
+        mut chunk: &[u8],
+        mut on_frame: impl FnMut(&[u8]),
     ) -> Result<(), SseLimitError> {
         if self.failure.is_some() {
             return Ok(());
@@ -219,10 +232,10 @@ impl SseParser {
                     return Err(self.record_failure(SseLimitError::Line));
                 }
                 let result = if self.buf.is_empty() {
-                    Self::consume_line_data(&mut self.data, segment, out)
+                    Self::consume_line_data(&mut self.data, segment, &mut on_frame)
                 } else {
                     self.buf.extend_from_slice(segment);
-                    let res = Self::consume_line_data(&mut self.data, &self.buf, out);
+                    let res = Self::consume_line_data(&mut self.data, &self.buf, &mut on_frame);
                     self.buf.clear();
                     res
                 };
@@ -272,18 +285,20 @@ impl SseParser {
     }
 
     fn consume_line(&mut self, line: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), SseLimitError> {
-        Self::consume_line_data(&mut self.data, line, out)
+        Self::consume_line_data(&mut self.data, line, &mut |frame| out.push(frame.to_vec()))
     }
 
     fn consume_line_data(
         data: &mut Vec<u8>,
         line: &[u8],
-        out: &mut Vec<Vec<u8>>,
+        on_frame: &mut impl FnMut(&[u8]),
     ) -> Result<(), SseLimitError> {
         if line.is_empty() {
-            if !data.is_empty() {
-                data.pop();
-                out.push(std::mem::take(data));
+            if let Some((_, frame)) = data.split_last() {
+                on_frame(frame);
+                data.clear();
+                // One huge frame must not pin its buffer for the whole stream.
+                data.shrink_to(RETAINED_FRAME_CAPACITY);
             }
         } else if let Some(payload) = line.strip_prefix(b"data:") {
             data.extend_from_slice(payload.strip_prefix(b" ").unwrap_or(payload));
@@ -569,7 +584,10 @@ mod kani_proofs {
         };
         let msg = err.message();
         assert!(!msg.is_empty());
-        assert_ne!(SseLimitError::Line.message(), SseLimitError::Frame.message());
+        assert_ne!(
+            SseLimitError::Line.message(),
+            SseLimitError::Frame.message()
+        );
         assert!(MAX_SSE_LINE_BYTES > 0);
         assert!(MAX_SSE_FRAME_BYTES >= MAX_SSE_LINE_BYTES);
     }
@@ -578,7 +596,7 @@ mod kani_proofs {
     #[kani::unwind(10)]
     fn kani_sse_consume_line_data_invariants() {
         let mut data = Vec::new();
-        let mut out = Vec::new();
+        let mut out: Vec<Vec<u8>> = Vec::new();
         let choice: u8 = kani::any();
         kani::assume(choice < 4);
         let line: &[u8] = match choice {
@@ -587,11 +605,17 @@ mod kani_proofs {
             2 => b"event: ping",
             _ => b"",
         };
-        assert_eq!(SseParser::consume_line_data(&mut data, line, &mut out), Ok(()));
+        assert_eq!(
+            SseParser::consume_line_data(&mut data, line, &mut |f| out.push(f.to_vec())),
+            Ok(())
+        );
         if choice == 0 || choice == 1 {
             assert_eq!(data.as_slice(), b"hi\n");
             assert!(out.is_empty());
-            assert_eq!(SseParser::consume_line_data(&mut data, b"", &mut out), Ok(()));
+            assert_eq!(
+                SseParser::consume_line_data(&mut data, b"", &mut |f| out.push(f.to_vec())),
+                Ok(())
+            );
             assert!(data.is_empty());
             assert_eq!(out.len(), 1);
             assert_eq!(out[0].as_slice(), b"hi");

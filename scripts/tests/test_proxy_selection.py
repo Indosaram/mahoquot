@@ -109,13 +109,14 @@ class ProxySelectionTests(unittest.TestCase):
             manifest.mkdir(parents=True)
             source = (ROOT / 'crates/monitor-ui/build.rs').read_text()
             harness = base / 'harness.rs'
-            harness.write_text('use std::path::{Path, PathBuf};\nuse std::process::Command;\n' +
+            harness.write_text('use std::path::{Path, PathBuf};\nuse std::process::Command;\n'
+                               'const GATEWAY_SIDECAR: &str = "mahoquot-gateway";\n' +
                                source[source.index('fn resolve_proxy_dir'):] + '\nfn main() {\n'
                                'let root = PathBuf::from(std::env::args().nth(1).unwrap());\n'
                                'let selected = resolve_proxy_dir(&root).unwrap();\n'
                                'println!("SELECTED={}", selected.display());\n'
                                'stage_bundle_sidecar(Some(&selected));\n'
-                               'sync_dev_gateway(Some(&selected));\n}\n')
+                               'sync_dev_gateway();\n}\n')
             run_fixture(['rustc', '--edition=2021', str(harness), '-o', str(base / 'harness')], check=True)
             if sys.platform == 'darwin':
                 run_fixture(['codesign', '--force', '--sign', '-', str(base / 'harness')], check=True)

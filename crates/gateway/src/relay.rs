@@ -147,6 +147,59 @@ pub(crate) async fn send_interactions(
     }
 }
 
+/// Token usage reported by an Interactions JSON body, read from its
+/// `interaction` wrapper when present and from the top level otherwise.
+pub fn parse_interactions_usage(json: &[u8]) -> Option<crate::usage::ResponseTokenUsage> {
+    let value = serde_json::from_slice::<serde_json::Value>(json).ok()?;
+    let interaction = value.get("interaction").unwrap_or(&value);
+    let usage = interaction.get("usage")?;
+    let cached = usage
+        .get("cached_tokens")
+        .or_else(|| usage.get("total_cached_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    Some(crate::usage::ResponseTokenUsage {
+        input_tokens: usage
+            .get("input_tokens")
+            .or_else(|| usage.get("total_input_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        output_tokens: usage
+            .get("output_tokens")
+            .or_else(|| usage.get("total_output_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        cached_input_tokens: cached.unwrap_or(0),
+        cached_input_tokens_known: cached.is_some(),
+        reasoning_tokens: usage
+            .get("reasoning_tokens")
+            .or_else(|| usage.get("total_thought_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        ..Default::default()
+    })
+}
+
+/// Token usage reported by one Interactions SSE frame. Nearly every frame is a
+/// delta without usage, so only frames that can hold the key are parsed.
+pub fn interactions_frame_usage(frame: &[u8]) -> Option<crate::usage::ResponseTokenUsage> {
+    if may_contain_usage_key(frame) {
+        parse_interactions_usage(frame)
+    } else {
+        None
+    }
+}
+
+/// Whether raw JSON can hold a `usage` key. The key is either written literally
+/// or has a letter escaped, and ASCII lowercase escapes all start with `\u006`
+/// or `\u007`. False positives only cost a parse.
+fn may_contain_usage_key(json: &[u8]) -> bool {
+    json.iter().enumerate().any(|(at, byte)| match byte {
+        b'"' => json[at..].starts_with(b"\"usage\""),
+        b'\\' => json[at..].starts_with(b"\\u006") || json[at..].starts_with(b"\\u007"),
+        _ => false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)] // Keep the stable relay call contract unchanged.
 pub(crate) fn count_interactions_response(
     state: Arc<AppState>,
@@ -176,42 +229,15 @@ pub(crate) fn count_interactions_response(
         ),
         move |(mut source, mut parser, mut json_body)| {
             let capture = Arc::clone(&usage_capture);
-            let record_usage = move |frame: &[u8]| {
-                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(frame) {
-                    let interaction = value.get("interaction").unwrap_or(&value);
-                    if let Some(usage) = interaction.get("usage") {
-                        let cached = usage
-                            .get("cached_tokens")
-                            .or_else(|| usage.get("total_cached_tokens"))
-                            .and_then(serde_json::Value::as_u64);
-                        *capture.lock().unwrap_or_else(|p| p.into_inner()) =
-                            Some(crate::usage::ResponseTokenUsage {
-                                input_tokens: usage
-                                    .get("input_tokens")
-                                    .or_else(|| usage.get("total_input_tokens"))
-                                    .and_then(serde_json::Value::as_u64)
-                                    .unwrap_or(0),
-                                output_tokens: usage
-                                    .get("output_tokens")
-                                    .or_else(|| usage.get("total_output_tokens"))
-                                    .and_then(serde_json::Value::as_u64)
-                                    .unwrap_or(0),
-                                cached_input_tokens: cached.unwrap_or(0),
-                                cached_input_tokens_known: cached.is_some(),
-                                reasoning_tokens: usage
-                                    .get("reasoning_tokens")
-                                    .or_else(|| usage.get("total_thought_tokens"))
-                                    .and_then(serde_json::Value::as_u64)
-                                    .unwrap_or(0),
-                                ..Default::default()
-                            });
-                    }
+            let record_usage = move |usage: Option<crate::usage::ResponseTokenUsage>| {
+                if usage.is_some() {
+                    *capture.lock().unwrap_or_else(|p| p.into_inner()) = usage;
                 }
             };
             async move {
                 let Some(next) = source.next().await else {
                     if !is_sse && !json_body.is_empty() {
-                        record_usage(&json_body);
+                        record_usage(parse_interactions_usage(&json_body));
                     }
                     return None;
                 };
@@ -225,7 +251,7 @@ pub(crate) fn count_interactions_response(
                             ));
                         }
                         for frame in frames {
-                            record_usage(&frame);
+                            record_usage(interactions_frame_usage(&frame));
                         }
                     } else {
                         if json_body.len().saturating_add(bytes.len()) > 32 * 1024 * 1024 {
@@ -6265,6 +6291,47 @@ mod usage_capture_tests {
         assert_eq!(usage_header_prefix(ProviderKind::Codex), Some("x-codex-"));
         assert_eq!(usage_header_prefix(ProviderKind::Antigravity), None);
     }
+
+    #[test]
+    fn gated_frame_usage_matches_a_full_parse() {
+        use super::{interactions_frame_usage, parse_interactions_usage};
+        // (frame, expected input tokens; None when the frame reports no usage)
+        let cases: [(&[u8], Option<u64>); 14] = [
+            (
+                br#"{"interaction":{"usage":{"input_tokens":7,"output_tokens":3}}}"#,
+                Some(7),
+            ),
+            (br#"{"usage" : {"total_input_tokens":8}}"#, Some(8)),
+            (br#"{"usage":null}"#, Some(0)),
+            // The wrapper wins even when only the top level has usage.
+            (br#"{"interaction":{},"usage":{"input_tokens":9}}"#, None),
+            // JSON may escape any letter of the key, in either hex case.
+            (br#"{"\u0075sage":{"input_tokens":11}}"#, Some(11)),
+            (br#"{"usa\u0067e":{"input_tokens":12}}"#, Some(12)),
+            (
+                br#"{"\u0069nteraction":{"u\u0073\u0061g\u0065":{"input_tokens":13}}}"#,
+                Some(13),
+            ),
+            // "usage" as generated text, not as a key.
+            (br#"{"delta":{"type":"text","text":"usage"}}"#, None),
+            (
+                br#"{"delta":{"type":"text","text":"{\"usage\":{\"input_tokens\":5}}"}}"#,
+                None,
+            ),
+            (br#"{"delta":{"usage":{"input_tokens":5}}}"#, None),
+            (br#"{"delta":{"type":"text","text":"hi"}}"#, None),
+            // Malformed frames are skipped.
+            (br#"{"interaction":{"usage":{"input_tokens":7}"#, None),
+            (br#"{"usage"#, None),
+            (b"[DONE]", None),
+        ];
+        for (frame, expected) in cases {
+            let name = String::from_utf8_lossy(frame);
+            let gated = interactions_frame_usage(frame);
+            assert_eq!(gated, parse_interactions_usage(frame), "{name}");
+            assert_eq!(gated.map(|usage| usage.input_tokens), expected, "{name}");
+        }
+    }
 }
 
 async fn collect_antigravity_once(
@@ -10642,6 +10709,104 @@ mod routing_tests {
             );
             assert_eq!(state.monitor.in_flight(), 0);
         }
+    }
+
+    /// Relays `chunks` through the Interactions usage hook and returns whether
+    /// the body completed, with the recorded totals.
+    async fn count_interactions(
+        content_type: &'static str,
+        chunks: Vec<Bytes>,
+    ) -> (bool, crate::request_history::HistoryTotals) {
+        use http_body_util::BodyExt;
+        let root = ReviewRoot(
+            std::env::temp_dir().join(format!("relay-interactions-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&root.0).unwrap();
+        std::fs::write(root.0.join("codex.json"), credential("codex")).unwrap();
+        let state = Arc::new(
+            AppState::new(&GatewayConfig {
+                auth_dir: root.0.clone(),
+                config_path: root.0.join("config.yaml"),
+                auth_refresh_enabled: false,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let member = state.pool.load().members[0].clone();
+        let mut finalized = subscribe_finalizer(&state, member.id());
+        let source = futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
+        let response = count_interactions_response(
+            state.clone(),
+            member.clone(),
+            &crate::inbound::ResolvedAuth {
+                identity: crate::inbound::AuthIdentity::Master,
+                key_identifier: None,
+            },
+            &HeaderMap::new(),
+            "test".into(),
+            2,
+            std::time::Instant::now(),
+            member.begin_activity(),
+            (
+                [(header::CONTENT_TYPE, content_type)],
+                Body::from_stream(source),
+            )
+                .into_response(),
+        );
+        let completed = response.into_body().collect().await.is_ok();
+        tokio::time::timeout(std::time::Duration::from_secs(5), finalized.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let totals = tokio::task::spawn_blocking(move || {
+            state.history.flush().unwrap();
+            let store = state.history.store().unwrap();
+            store.query(&Default::default()).unwrap().totals
+        })
+        .await
+        .unwrap();
+        (completed, totals)
+    }
+
+    #[tokio::test]
+    async fn interactions_sse_usage_survives_text_and_malformed_frames() {
+        let (completed, totals) = count_interactions(
+            "text/event-stream",
+            vec![
+                Bytes::from_static(
+                    b"data: {\"delta\":{\"text\":\"usage\"}}\n\ndata: {\"interaction\":{\"us",
+                ),
+                Bytes::from_static(
+                    b"age\":{\"input_tokens\":7,\"output_tokens\":3}}}\n\ndata: {\"usage\":{\n\n",
+                ),
+            ],
+        )
+        .await;
+        assert!(completed);
+        assert_eq!((totals.input_tokens, totals.output_tokens), (7, 3));
+    }
+
+    #[tokio::test]
+    async fn interactions_json_usage_is_read_up_to_the_body_limit() {
+        const LIMIT: usize = 32 * 1024 * 1024;
+        // Usage sits mid-body, out of reach of the head/tail fallback.
+        let mut json = br#"{"a":""#.to_vec();
+        json.resize(LIMIT / 2, b'x');
+        json.extend_from_slice(br#"","usage":{"total_input_tokens":7,"output_tokens":3},"b":""#);
+        json.resize(LIMIT - 2, b'x');
+        json.extend_from_slice(br#""}"#);
+        let body = Bytes::from(json);
+        let chunks = vec![body.slice(..LIMIT / 2 + 5), body.slice(LIMIT / 2 + 5..)];
+
+        let (completed, totals) = count_interactions("application/json", chunks.clone()).await;
+        assert!(completed);
+        assert_eq!((totals.input_tokens, totals.output_tokens), (7, 3));
+
+        let oversized = [chunks, vec![Bytes::from_static(b" ")]].concat();
+        let (completed, totals) = count_interactions("application/json", oversized).await;
+        assert!(!completed);
+        assert_eq!(totals.failed_requests, 1);
+        assert_eq!(totals.total_tokens, 0);
     }
 
     #[test]

@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+
 use bytes::Bytes;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::events::{CodexEvent, Usage};
@@ -9,6 +12,40 @@ use super::events::{CodexEvent, Usage};
 fn strip_custom_prefix(name: &str) -> &str {
     name.strip_prefix("custom_").unwrap_or(name)
 }
+
+/// A `content_block_delta` frame borrowed from the wire. Those are nearly all
+/// of a stream, so they skip the `Value` tree. The type is deliberately strict:
+/// a frame it does not model exactly (another event, an unknown or repeated
+/// key, a mistyped value) fails to parse and takes the `Value` path instead.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockDeltaFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    index: Option<u64>,
+    #[serde(borrow)]
+    delta: BlockDelta<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockDelta<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(borrow)]
+    text: Option<WireStr<'a>>,
+    #[serde(borrow)]
+    thinking: Option<WireStr<'a>>,
+    #[serde(borrow)]
+    signature: Option<WireStr<'a>>,
+    #[serde(borrow)]
+    partial_json: Option<WireStr<'a>>,
+}
+
+/// A JSON string that is copied only when it holds escapes. Serde borrows a
+/// bare `Cow` field but not an `Option<Cow>`, hence the newtype.
+#[derive(Deserialize)]
+struct WireStr<'a>(#[serde(borrow)] Cow<'a, str>);
 
 #[derive(Default)]
 pub struct AnthropicDecoder {
@@ -61,6 +98,68 @@ impl AnthropicDecoder {
     }
 
     pub fn decode(&mut self, frame: &[u8], out: &mut Vec<CodexEvent>) {
+        match serde_json::from_slice::<BlockDeltaFrame>(frame) {
+            Ok(frame) if frame.kind == "content_block_delta" => {
+                if !self.terminated {
+                    self.decode_block_delta(frame.index, frame.delta, out);
+                }
+            }
+            _ => self.decode_value(frame, out),
+        }
+    }
+
+    fn decode_block_delta(
+        &mut self,
+        index: Option<u64>,
+        delta: BlockDelta<'_>,
+        out: &mut Vec<CodexEvent>,
+    ) {
+        match delta.kind {
+            "text_delta" => {
+                if let Some(WireStr(text)) = delta.text {
+                    if !text.trim().is_empty() {
+                        self.diagnostics.text_deltas += 1;
+                    }
+                    out.push(CodexEvent::TextDelta(text.into_owned()));
+                }
+            }
+            "thinking_delta" | "reasoning_delta" => {
+                if let Some(WireStr(text)) = delta.thinking.or(delta.text) {
+                    self.diagnostics.thinking_deltas += 1;
+                    out.push(CodexEvent::ReasoningDelta(text.into_owned()));
+                }
+            }
+            "signature_delta" => {
+                if let Some(WireStr(signature)) = delta.signature {
+                    out.push(CodexEvent::ReasoningSignature(signature.into_owned()));
+                }
+            }
+            "input_json_delta" => {
+                let Some(WireStr(delta)) = delta.partial_json else {
+                    return;
+                };
+                if let Some((_, input)) = index.and_then(|i| self.server_blocks.get_mut(&i)) {
+                    input.push_str(&delta);
+                    return;
+                }
+                // Arguments belong only to a client tool_use whose start was
+                // seen; an orphan delta would surface as a nameless tool call.
+                let output_index = match index {
+                    Some(i) => self.tool_blocks.get(&i).copied(),
+                    None => self.next_tool_index.checked_sub(1),
+                };
+                if let Some(output_index) = output_index {
+                    out.push(CodexEvent::ToolArgsDelta {
+                        output_index,
+                        delta: delta.into_owned(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn decode_value(&mut self, frame: &[u8], out: &mut Vec<CodexEvent>) {
         let Ok(value) = serde_json::from_slice::<Value>(frame) else {
             return;
         };
@@ -133,53 +232,20 @@ impl AnthropicDecoder {
                 });
                 self.next_tool_index += 1;
             }
-            Some("content_block_delta") => match value["delta"]["type"].as_str() {
-                Some("text_delta") => {
-                    if let Some(text) = value["delta"]["text"].as_str() {
-                        if !text.trim().is_empty() {
-                            self.diagnostics.text_deltas += 1;
-                        }
-                        out.push(CodexEvent::TextDelta(text.to_string()));
-                    }
-                }
-                Some("thinking_delta") | Some("reasoning_delta") => {
-                    if let Some(text) = value["delta"]["thinking"]
-                        .as_str()
-                        .or_else(|| value["delta"]["text"].as_str())
-                    {
-                        self.diagnostics.thinking_deltas += 1;
-                        out.push(CodexEvent::ReasoningDelta(text.to_string()));
-                    }
-                }
-                Some("signature_delta") => {
-                    if let Some(signature) = value["delta"]["signature"].as_str() {
-                        out.push(CodexEvent::ReasoningSignature(signature.to_string()));
-                    }
-                }
-                Some("input_json_delta") => {
-                    let Some(delta) = value["delta"]["partial_json"].as_str() else {
-                        return;
+            Some("content_block_delta") => {
+                let delta = &value["delta"];
+                let field = |name: &str| delta[name].as_str().map(|s| WireStr(Cow::Borrowed(s)));
+                if let Some(kind) = delta["type"].as_str() {
+                    let delta = BlockDelta {
+                        kind,
+                        text: field("text"),
+                        thinking: field("thinking"),
+                        signature: field("signature"),
+                        partial_json: field("partial_json"),
                     };
-                    let index = value["index"].as_u64();
-                    if let Some((_, input)) = index.and_then(|i| self.server_blocks.get_mut(&i)) {
-                        input.push_str(delta);
-                        return;
-                    }
-                    // Arguments belong only to a client tool_use whose start was
-                    // seen; an orphan delta would surface as a nameless tool call.
-                    let output_index = match index {
-                        Some(i) => self.tool_blocks.get(&i).copied(),
-                        None => self.next_tool_index.checked_sub(1),
-                    };
-                    if let Some(output_index) = output_index {
-                        out.push(CodexEvent::ToolArgsDelta {
-                            output_index,
-                            delta: delta.to_string(),
-                        });
-                    }
+                    self.decode_block_delta(value["index"].as_u64(), delta, out);
                 }
-                _ => {}
-            },
+            }
             Some("message_delta") => {
                 if value.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens")
                 {
@@ -3382,6 +3448,114 @@ mod contract_tests {
             .join("");
         assert!(openai.contains(r#""finish_reason":"length""#), "{openai}");
         assert!(!openai.contains(r#""finish_reason":"stop""#), "{openai}");
+    }
+
+    /// Decodes `frames` twice, through `decode` and through the `Value` path
+    /// alone, and returns the events once both agree on events and state.
+    fn decode_both_ways(frames: &[&str]) -> Vec<CodexEvent> {
+        let (mut fast, mut slow) = (ClaudeDecoder::new(), ClaudeDecoder::new());
+        let (mut events, mut expected) = (Vec::new(), Vec::new());
+        for frame in frames {
+            fast.decode(frame.as_bytes(), &mut events);
+            slow.decode_value(frame.as_bytes(), &mut expected);
+            assert_eq!(events, expected, "{frame}");
+            assert_eq!(fast.diagnostics(), slow.diagnostics(), "{frame}");
+            assert_eq!(fast.terminated, slow.terminated, "{frame}");
+            assert_eq!(fast.server_blocks, slow.server_blocks, "{frame}");
+        }
+        events
+    }
+
+    #[test]
+    fn borrowed_deltas_match_the_value_path() {
+        let events = decode_both_ways(&[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv","name":"web_search"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"f"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"q\"}"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"1}"}}"#,
+            r#"{"type":"content_block_delta","index":9,"delta":{"type":"input_json_delta","partial_json":"orphan"}}"#,
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv","content":[]}}"#,
+            r#"{"type":"content_block_delta","index":3,"delta":{"type":"thinking_delta","thinking":"hm"}}"#,
+            r#"{"type":"content_block_delta","index":3,"delta":{"type":"reasoning_delta","text":"alt"}}"#,
+            r#"{"type":"content_block_delta","index":3,"delta":{"type":"signature_delta","signature":"SIG+/="}}"#,
+            r#"{"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"한국어 🚀"}}"#,
+            r#"{"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"\ud83d\ude80\n\"x\""}}"#,
+        ]);
+        let args = |delta: &str| CodexEvent::ToolArgsDelta {
+            output_index: 0,
+            delta: delta.into(),
+        };
+        assert_eq!(
+            events,
+            vec![
+                CodexEvent::ToolCallBegin {
+                    output_index: 0,
+                    call_id: "t".into(),
+                    name: "f".into(),
+                },
+                args("{\"a\":"),
+                args("1}"),
+                CodexEvent::TextDelta("\n[web_search: q]\n\n".into()),
+                CodexEvent::ReasoningDelta("hm".into()),
+                CodexEvent::ReasoningDelta("alt".into()),
+                CodexEvent::ReasoningSignature("SIG+/=".into()),
+                CodexEvent::TextDelta("한국어 🚀".into()),
+                CodexEvent::TextDelta("🚀\n\"x\"".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn irregular_and_malformed_deltas_match_the_value_path() {
+        let events = decode_both_ways(&[
+            // Still meaningful: extra, repeated, mistyped and absent keys.
+            r#"{"type":"content_block_delta","index":0,"x":[1],"delta":{"type":"text_delta","text":"a","y":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"b","text":"c"}}"#,
+            r#"{"type":"content_block_delta","index":"0","delta":{"type":"text_delta","text":"d"}}"#,
+            r#"{"\u0074ype":"content\u005fblock_delta","delta":{"text":"e","type":"text_delta"}}"#,
+            // Nothing to emit.
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":null}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":7}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"text":"no kind"}}"#,
+            r#"{"type":"content_block_delta","index":0}"#,
+            // Not JSON, so the whole frame is skipped.
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"cut"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\ud83d"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"z"}} x"#,
+            r#"{"type":"content_block_delta","index":0,"x":1e999,"delta":{"type":"text_delta","text":"z"}}"#,
+            "",
+        ]);
+        let text = |text: &str| CodexEvent::TextDelta(text.into());
+        assert_eq!(events, vec![text("a"), text("c"), text("d"), text("e")]);
+    }
+
+    #[test]
+    fn a_terminated_decoder_ignores_deltas_until_the_next_message_start() {
+        let delta =
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}"#;
+        for end in [
+            r#"{"type":"message_stop"}"#,
+            r#"{"type":"error","error":{"message":"boom"}}"#,
+        ] {
+            let events = decode_both_ways(&[
+                end,
+                delta,
+                r#"{"type":"message_start","message":{"id":"again"}}"#,
+                delta,
+            ]);
+            assert_eq!(events.len(), 3, "{events:?}");
+            assert_eq!(
+                events[1..],
+                [
+                    CodexEvent::Created {
+                        response_id: "again".into()
+                    },
+                    CodexEvent::TextDelta("x".into()),
+                ]
+            );
+        }
     }
 
     #[test]

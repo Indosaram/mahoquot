@@ -79,9 +79,12 @@ fn runtime_maintenance_prunes_expired_records_at_exact_clock_trigger() {
             })
             .unwrap();
     }
+    // Reads bypass the write worker, so a write-side call lets it see the clock.
     clock.store(now + 59_999, Ordering::SeqCst);
+    store.schema_version().unwrap();
     assert_eq!(store.totals().unwrap().requests, 150, "not due yet");
     clock.store(now + 60_000, Ordering::SeqCst);
+    store.schema_version().unwrap();
     assert_eq!(
         store.totals().unwrap().requests,
         50,
@@ -142,6 +145,7 @@ fn runtime_maintenance_enforces_configured_size_cap_without_retention() {
     }
     assert_eq!(store.totals().unwrap().requests, 10);
     clock.fetch_add(60_000, Ordering::SeqCst);
+    store.schema_version().unwrap();
     let remaining = store.totals().unwrap().requests;
     assert!(
         remaining < 10,
