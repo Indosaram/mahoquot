@@ -12,4 +12,18 @@ describe("single-file operations artifact", () => {
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
   });
+
+  it("ships the notch and tray without console surfaces or external runtime assets", async () => {
+    const html = await readFile(resolve(process.cwd(), "../ui/surface.html"), "utf8");
+    expect(html).toContain('data-mahoquot-app="compact-surface"');
+    // The stylesheet is shared with the console, so only the script is checked.
+    const script = html.slice(html.indexOf("<script"), html.indexOf("</script>"));
+    expect(script).toContain("notch-trigger-strip");
+    expect(script).toContain("tray-empty");
+    for (const consoleMarker of ["operations-console", "schema-banner", "gateway-failure-banner"]) {
+      expect(script).not.toContain(consoleMarker);
+    }
+    expect(html).not.toMatch(/<script[^>]+src=/i);
+    expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
+  });
 });

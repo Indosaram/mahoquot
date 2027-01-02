@@ -123,7 +123,7 @@ test("keeps an empty thin right-edge strip until hovered with complete isolation
   // bleeds off the physical screen edge), so the browser emulation matches it.
   await page.setViewportSize({ width: 580, height: 560 });
   await installMocks(page);
-  await page.goto("/management.html?surface=notch");
+  await page.goto("/surface.html?surface=notch");
 
   const surface = page.locator('[data-mahoquot-surface="notch"]');
   await expect(surface).toBeVisible();
@@ -294,7 +294,7 @@ test("suppresses transitions under prefers-reduced-motion while preserving inter
   await page.route(/\/v0\/management\/logs(?:\?.*)?$/, (route) =>
     route.fulfill({ json: { lines: [] } }),
   );
-  await page.goto("/management.html?surface=notch", { waitUntil: "networkidle" });
+  await page.goto("/surface.html?surface=notch", { waitUntil: "networkidle" });
 
   const surface = page.locator('[data-mahoquot-surface="notch"]');
   const notchSurface = surface.locator(".notch-surface");

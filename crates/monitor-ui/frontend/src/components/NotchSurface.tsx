@@ -1,9 +1,3 @@
-import {
-  formatQuotaPercent,
-  quotaCountdownText,
-  quotaDisplay,
-  quotaRows,
-} from "@/components/AccountsSurface";
 import { MONOCHROME_LOGOS, ProviderGlyph, providerLogos } from "@/components/ProviderGlyph";
 import type { LoadState } from "@/hooks/useGatewayPolling";
 import { type NormalizedAccount, formatResetTime } from "@/lib/accounts";
@@ -18,6 +12,7 @@ import {
   providerAtPoint,
 } from "@/lib/notch";
 import { usePollText } from "@/lib/poll-live";
+import { formatQuotaPercent, quotaCountdownText, quotaDisplay, quotaRows } from "@/lib/quota-rows";
 import { quotaTone } from "@/lib/quota-tone";
 import { LoaderCircle, Lock, Plug, PowerOff, TerminalSquare } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";

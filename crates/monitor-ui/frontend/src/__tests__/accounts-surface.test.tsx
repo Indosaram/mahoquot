@@ -5,14 +5,16 @@ import {
   AccountsSurface,
   type AccountsSurfaceProps,
   clampProviderStrip,
+} from "../components/AccountsSurface";
+import type { WarmupControlsState } from "../components/WarmupControls";
+import { type NormalizedAccount, mergeAccountsAndCredentials } from "../lib/accounts";
+import {
   clinePoolQuotaSummary,
   formatQuotaDuration,
   formatQuotaWindowName,
   isClineInferredQuotaExpired,
   quotaRows,
-} from "../components/AccountsSurface";
-import type { WarmupControlsState } from "../components/WarmupControls";
-import { type NormalizedAccount, mergeAccountsAndCredentials } from "../lib/accounts";
+} from "../lib/quota-rows";
 import { AccountStatsSchema, AuthFileItemSchema } from "../lib/schemas";
 
 afterEach(() => {
