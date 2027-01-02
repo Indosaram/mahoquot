@@ -1,7 +1,9 @@
 //! Request-level SQLite history for the gateway.
 //!
-//! All SQLite work runs on one dedicated blocking worker thread. Callers never
-//! execute database work on a Tokio executor. The schema stores only a stable
+//! Writes and maintenance run on one dedicated blocking worker thread. Reads run
+//! on a small pool of threads with read-only connections; WAL mode gives each
+//! read a committed snapshot, so it never waits for a write to finish. Callers
+//! never execute database work on a Tokio executor. The schema stores only a stable
 //! key identifier (normally produced by [`stable_key_identifier`]); there is no
 //! column or API for retaining a raw inbound API key. Legacy aggregate buckets
 //! are intentionally not importable as request events.
@@ -12,7 +14,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 
 const SCHEMA_VERSION: i64 = 5;
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -20,6 +22,7 @@ const DEFAULT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEFAULT_MAX_SIZE_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_PRUNE_CHUNK_SIZE: usize = 500;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
+const READER_THREADS: usize = 4;
 
 /// Hard ceiling on the number of groups a single history query may materialize.
 ///
@@ -400,10 +403,42 @@ pub enum HistoryState {
 struct WorkerHandle {
     sender: Mutex<Option<mpsc::Sender<Command>>>,
     join: Mutex<Option<JoinHandle<()>>>,
+    read_sender: Option<mpsc::Sender<ReadCommand>>,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl WorkerHandle {
+    /// Requires the writer to have opened the database: it creates the file,
+    /// enables WAL and applies migrations, none of which a reader can do.
+    fn start_readers(&mut self, path: &Path, config: &HistoryConfig) -> Result<(), HistoryError> {
+        let (sender, receiver) = mpsc::channel();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for index in 0..READER_THREADS {
+            let connection = open_read_connection(path, config)?;
+            let receiver = Arc::clone(&receiver);
+            let reader = std::thread::Builder::new()
+                .name(format!("mahoquot-history-read-{index}"))
+                .spawn(move || reader_loop(&connection, &receiver))
+                .map_err(|error| {
+                    HistoryError::Database(format!(
+                        "failed to start request history reader: {error}"
+                    ))
+                })?;
+            self.readers.push(reader);
+        }
+        self.read_sender = Some(sender);
+        Ok(())
+    }
 }
 
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
+        // Readers go first: only the writer can checkpoint and remove the WAL,
+        // and SQLite does that when the last connection closes.
+        drop(self.read_sender.take());
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
         if let Some(sender) = self
             .sender
             .lock()
@@ -428,26 +463,29 @@ type Reply<T> = mpsc::SyncSender<Result<T, HistoryError>>;
 enum Command {
     Insert(UsageEvent, Reply<bool>),
     InsertBatch(Vec<UsageEvent>, Reply<usize>),
+    Clear(HistoryQuery, Reply<u64>),
+    ClearReturningTelemetryGroups(HistoryQuery, Reply<(u64, Vec<TelemetryRemovalGroup>)>),
+    SetPrice(ModelPrice, Reply<()>),
+    DeletePrice(String, Option<String>, Reply<u64>),
+    RecomputeCosts(Reply<u64>),
+    Prune(i64, PrunePolicy, Reply<PruneResult>),
+    SetMetadata(String, String, Reply<()>),
+    RecordImport(ImportRecord, Reply<bool>),
+    SchemaVersion(Reply<i64>),
+    RecordClineCap(ClineCapEvent, Reply<bool>),
+    Shutdown,
+}
+
+enum ReadCommand {
     Query(HistoryQuery, Reply<HistoryQueryResult>),
     Count(HistoryQuery, Reply<u64>),
     Page(HistoryQuery, Option<i64>, usize, Reply<HistoryEventPage>),
     Detail(String, Reply<Option<HistoryEventRow>>),
     Export(HistoryQuery, Reply<Vec<HistoryEventRow>>),
-    Clear(HistoryQuery, Reply<u64>),
-    ClearReturningTelemetryGroups(HistoryQuery, Reply<(u64, Vec<TelemetryRemovalGroup>)>),
-    SetPrice(ModelPrice, Reply<()>),
     ListPrices(Reply<Vec<ModelPrice>>),
-    DeletePrice(String, Option<String>, Reply<u64>),
-    RecomputeCosts(Reply<u64>),
-    Prune(i64, PrunePolicy, Reply<PruneResult>),
-    SetMetadata(String, String, Reply<()>),
     GetMetadata(String, Reply<Option<String>>),
-    RecordImport(ImportRecord, Reply<bool>),
-    SchemaVersion(Reply<i64>),
     Explain(HistoryQuery, Reply<Vec<String>>),
-    RecordClineCap(ClineCapEvent, Reply<bool>),
     ListClineCaps(Vec<String>, Reply<Vec<ClineCapEvent>>),
-    Shutdown,
 }
 
 impl HistoryService {
@@ -771,13 +809,23 @@ impl RequestHistory {
         };
 
         match init_receiver.recv() {
-            Ok(Ok(())) => HistoryState::Ready(Self {
-                worker: Arc::new(WorkerHandle {
+            Ok(Ok(())) => {
+                let mut worker = WorkerHandle {
                     sender: Mutex::new(Some(sender)),
                     join: Mutex::new(Some(join)),
-                }),
-                config,
-            }),
+                    read_sender: None,
+                    readers: Vec::with_capacity(READER_THREADS),
+                };
+                match worker.start_readers(&path, &config) {
+                    Ok(()) => HistoryState::Ready(Self {
+                        worker: Arc::new(worker),
+                        config,
+                    }),
+                    Err(error) => HistoryState::Degraded {
+                        error: error.to_string(),
+                    },
+                }
+            }
             Ok(Err(error)) => {
                 let _ = join.join();
                 HistoryState::Degraded {
@@ -846,12 +894,12 @@ impl RequestHistory {
                 "page limit must be between 1 and 10000".to_string(),
             ));
         }
-        self.request(|reply| Command::Page(query.clone(), cursor, limit, reply))
+        self.read(|reply| ReadCommand::Page(query.clone(), cursor, limit, reply))
     }
 
     pub fn count(&self, query: &HistoryQuery) -> Result<u64, HistoryError> {
         query.validate()?;
-        self.request(|reply| Command::Count(query.clone(), reply))
+        self.read(|reply| ReadCommand::Count(query.clone(), reply))
     }
 
     pub fn detail(&self, event_id: &str) -> Result<Option<HistoryEventRow>, HistoryError> {
@@ -860,12 +908,12 @@ impl RequestHistory {
                 "event id must not be empty".to_string(),
             ));
         }
-        self.request(|reply| Command::Detail(event_id.to_string(), reply))
+        self.read(|reply| ReadCommand::Detail(event_id.to_string(), reply))
     }
 
     pub fn export(&self, query: &HistoryQuery) -> Result<Vec<HistoryEventRow>, HistoryError> {
         query.validate()?;
-        self.request(|reply| Command::Export(query.clone(), reply))
+        self.read(|reply| ReadCommand::Export(query.clone(), reply))
     }
 
     pub fn clear(&self, query: &HistoryQuery) -> Result<u64, HistoryError> {
@@ -887,7 +935,7 @@ impl RequestHistory {
 
     pub fn query(&self, query: &HistoryQuery) -> Result<HistoryQueryResult, HistoryError> {
         query.validate()?;
-        self.request(|reply| Command::Query(query.clone(), reply))
+        self.read(|reply| ReadCommand::Query(query.clone(), reply))
     }
 
     pub fn set_model_price(&self, price: &ModelPrice) -> Result<(), HistoryError> {
@@ -896,7 +944,7 @@ impl RequestHistory {
     }
 
     pub fn model_prices(&self) -> Result<Vec<ModelPrice>, HistoryError> {
-        self.request(Command::ListPrices)
+        self.read(ReadCommand::ListPrices)
     }
 
     pub fn delete_model_price(
@@ -935,7 +983,7 @@ impl RequestHistory {
     }
 
     pub fn metadata(&self, key: &str) -> Result<Option<String>, HistoryError> {
-        self.request(|reply| Command::GetMetadata(key.to_string(), reply))
+        self.read(|reply| ReadCommand::GetMetadata(key.to_string(), reply))
     }
 
     pub fn record_import(&self, record: &ImportRecord) -> Result<bool, HistoryError> {
@@ -947,7 +995,7 @@ impl RequestHistory {
     }
 
     pub fn cline_caps(&self, accounts: &[String]) -> Result<Vec<ClineCapEvent>, HistoryError> {
-        self.request(|reply| Command::ListClineCaps(accounts.to_vec(), reply))
+        self.read(|reply| ReadCommand::ListClineCaps(accounts.to_vec(), reply))
     }
 
     pub fn schema_version(&self) -> Result<i64, HistoryError> {
@@ -956,11 +1004,10 @@ impl RequestHistory {
 
     pub fn explain_query_plan(&self, query: &HistoryQuery) -> Result<Vec<String>, HistoryError> {
         query.validate()?;
-        self.request(|reply| Command::Explain(query.clone(), reply))
+        self.read(|reply| ReadCommand::Explain(query.clone(), reply))
     }
 
     fn request<T>(&self, build: impl FnOnce(Reply<T>) -> Command) -> Result<T, HistoryError> {
-        let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
         let sender = self
             .worker
             .sender
@@ -969,13 +1016,30 @@ impl RequestHistory {
             .as_ref()
             .cloned()
             .ok_or(HistoryError::WorkerUnavailable)?;
-        sender
-            .send(build(reply_sender))
-            .map_err(|_| HistoryError::WorkerUnavailable)?;
-        reply_receiver
-            .recv()
-            .map_err(|_| HistoryError::WorkerUnavailable)?
+        dispatch(&sender, build)
     }
+
+    fn read<T>(&self, build: impl FnOnce(Reply<T>) -> ReadCommand) -> Result<T, HistoryError> {
+        let sender = self
+            .worker
+            .read_sender
+            .as_ref()
+            .ok_or(HistoryError::WorkerUnavailable)?;
+        dispatch(sender, build)
+    }
+}
+
+fn dispatch<C, T>(
+    sender: &mpsc::Sender<C>,
+    build: impl FnOnce(Reply<T>) -> C,
+) -> Result<T, HistoryError> {
+    let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
+    sender
+        .send(build(reply_sender))
+        .map_err(|_| HistoryError::WorkerUnavailable)?;
+    reply_receiver
+        .recv()
+        .map_err(|_| HistoryError::WorkerUnavailable)?
 }
 
 fn validate_event(event: &UsageEvent) -> Result<(), HistoryError> {
@@ -1045,6 +1109,17 @@ fn open_connection(path: &Path, config: &HistoryConfig) -> Result<Connection, Hi
             "SQLite quick_check failed: {check}"
         )));
     }
+    Ok(connection)
+}
+
+fn open_read_connection(path: &Path, config: &HistoryConfig) -> Result<Connection, HistoryError> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(config.busy_timeout)?;
     Ok(connection)
 }
 
@@ -1283,21 +1358,6 @@ fn worker_loop(
             Command::InsertBatch(events, reply) => {
                 let _ = reply.send(insert_events(&mut connection, &events));
             }
-            Command::Query(query, reply) => {
-                let _ = reply.send(query_history(&connection, &query));
-            }
-            Command::Count(query, reply) => {
-                let _ = reply.send(count_events(&connection, &query));
-            }
-            Command::Page(query, cursor, limit, reply) => {
-                let _ = reply.send(page_events(&connection, &query, cursor, limit));
-            }
-            Command::Detail(event_id, reply) => {
-                let _ = reply.send(detail_event(&connection, &event_id));
-            }
-            Command::Export(query, reply) => {
-                let _ = reply.send(export_events(&connection, &query));
-            }
             Command::Clear(query, reply) => {
                 let _ = reply.send(clear_events(&mut connection, &query));
             }
@@ -1306,9 +1366,6 @@ fn worker_loop(
             }
             Command::SetPrice(price, reply) => {
                 let _ = reply.send(set_price(&connection, &price));
-            }
-            Command::ListPrices(reply) => {
-                let _ = reply.send(list_prices(&connection));
             }
             Command::DeletePrice(model, version, reply) => {
                 let _ = reply.send(delete_price(&connection, &model, version.as_deref()));
@@ -1336,39 +1393,6 @@ fn worker_loop(
                     .map_err(HistoryError::from);
                 let _ = reply.send(result);
             }
-            Command::ListClineCaps(accounts, reply) => {
-                let result = (|| -> Result<Vec<ClineCapEvent>, HistoryError> {
-                    // Latest cap per (account, model): a newer 429 always
-                    // supersedes an older reset for the same lane. SQLite
-                    // reads the bare credit_driven from the row that supplied
-                    // MAX(reset_at_unix), so the flag belongs to the reset we
-                    // are actually restoring.
-                    let mut statement = connection.prepare(
-                        "SELECT account_identifier, model, cap_at_ms, MAX(reset_at_unix), credit_driven \
-                         FROM cline_cap_events WHERE reset_at_unix > ?1 GROUP BY account_identifier, model",
-                    )?;
-                    let rows = statement
-                        .query_map(params![unix_time_ms() / 1000], |row| {
-                            Ok(ClineCapEvent {
-                                account_identifier: row.get(0)?,
-                                model: row.get(1)?,
-                                cap_at_ms: row.get(2)?,
-                                reset_at_unix: row.get(3)?,
-                                credit_driven: row.get(4)?,
-                            })
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let filtered: Vec<ClineCapEvent> = rows
-                        .into_iter()
-                        .filter(|event| {
-                            accounts.is_empty()
-                                || accounts.iter().any(|a| a == &event.account_identifier)
-                        })
-                        .collect();
-                    Ok(filtered)
-                })();
-                let _ = reply.send(result);
-            }
             Command::SetMetadata(key, value, reply) => {
                 let result = connection
                     .execute(
@@ -1377,17 +1401,6 @@ fn worker_loop(
                         params![key, value, unix_time_ms()],
                     )
                     .map(|_| ())
-                    .map_err(HistoryError::from);
-                let _ = reply.send(result);
-            }
-            Command::GetMetadata(key, reply) => {
-                let result = connection
-                    .query_row(
-                        "SELECT value FROM history_metadata WHERE key=?1",
-                        [key],
-                        |row| row.get(0),
-                    )
-                    .optional()
                     .map_err(HistoryError::from);
                 let _ = reply.send(result);
             }
@@ -1412,12 +1425,92 @@ fn worker_loop(
                     .map_err(HistoryError::from);
                 let _ = reply.send(result);
             }
-            Command::Explain(query, reply) => {
-                let _ = reply.send(explain_query(&connection, &query));
-            }
             Command::Shutdown => break,
         }
     }
+}
+
+fn reader_loop(connection: &Connection, receiver: &Mutex<mpsc::Receiver<ReadCommand>>) {
+    loop {
+        // The guard is a temporary, so the lock covers the wait and not the query.
+        let received = receiver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recv();
+        let Ok(command) = received else { break };
+        match command {
+            ReadCommand::Query(query, reply) => {
+                let _ = reply.send(query_history(connection, &query));
+            }
+            ReadCommand::Count(query, reply) => {
+                let _ = reply.send(count_events(connection, &query));
+            }
+            ReadCommand::Page(query, cursor, limit, reply) => {
+                let _ = reply.send(page_events(connection, &query, cursor, limit));
+            }
+            ReadCommand::Detail(event_id, reply) => {
+                let _ = reply.send(detail_event(connection, &event_id));
+            }
+            ReadCommand::Export(query, reply) => {
+                let _ = reply.send(export_events(connection, &query));
+            }
+            ReadCommand::ListPrices(reply) => {
+                let _ = reply.send(list_prices(connection));
+            }
+            ReadCommand::GetMetadata(key, reply) => {
+                let _ = reply.send(read_metadata(connection, &key));
+            }
+            ReadCommand::Explain(query, reply) => {
+                let _ = reply.send(explain_query(connection, &query));
+            }
+            ReadCommand::ListClineCaps(accounts, reply) => {
+                let _ = reply.send(list_cline_caps(connection, &accounts));
+            }
+        }
+    }
+}
+
+fn read_metadata(connection: &Connection, key: &str) -> Result<Option<String>, HistoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT value FROM history_metadata WHERE key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn list_cline_caps(
+    connection: &Connection,
+    accounts: &[String],
+) -> Result<Vec<ClineCapEvent>, HistoryError> {
+    // Latest cap per (account, model): a newer 429 always
+    // supersedes an older reset for the same lane. SQLite
+    // reads the bare credit_driven from the row that supplied
+    // MAX(reset_at_unix), so the flag belongs to the reset we
+    // are actually restoring.
+    let mut statement = connection.prepare_cached(
+        "SELECT account_identifier, model, cap_at_ms, MAX(reset_at_unix), credit_driven \
+         FROM cline_cap_events WHERE reset_at_unix > ?1 GROUP BY account_identifier, model",
+    )?;
+    let rows = statement
+        .query_map(params![unix_time_ms() / 1000], |row| {
+            Ok(ClineCapEvent {
+                account_identifier: row.get(0)?,
+                model: row.get(1)?,
+                cap_at_ms: row.get(2)?,
+                reset_at_unix: row.get(3)?,
+                credit_driven: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let filtered: Vec<ClineCapEvent> = rows
+        .into_iter()
+        .filter(|event| {
+            accounts.is_empty() || accounts.iter().any(|a| a == &event.account_identifier)
+        })
+        .collect();
+    Ok(filtered)
 }
 
 fn insert_events(
@@ -1482,11 +1575,8 @@ fn to_sql_i64(value: u64, name: &'static str) -> Result<i64, HistoryError> {
 fn count_events(connection: &Connection, query: &HistoryQuery) -> Result<u64, HistoryError> {
     let (where_sql, values) = build_where(query);
     let sql = format!("SELECT COUNT(*) FROM usage_events e{where_sql}");
-    Ok(
-        connection.query_row(&sql, params_from_iter(values.iter()), |row| {
-            row.get::<_, i64>(0)
-        })? as u64,
-    )
+    let mut statement = connection.prepare_cached(&sql)?;
+    Ok(statement.query_row(params_from_iter(values.iter()), |row| row.get::<_, i64>(0))? as u64)
 }
 
 const EVENT_SELECT: &str =
@@ -1530,13 +1620,9 @@ fn detail_event(
     connection: &Connection,
     event_id: &str,
 ) -> Result<Option<HistoryEventRow>, HistoryError> {
-    Ok(connection
-        .query_row(
-            &format!("{EVENT_SELECT} WHERE e.event_id=?1"),
-            [event_id],
-            read_event_row,
-        )
-        .optional()?)
+    let mut statement =
+        connection.prepare_cached(&format!("{EVENT_SELECT} WHERE e.event_id=?1"))?;
+    Ok(statement.query_row([event_id], read_event_row).optional()?)
 }
 
 /// Export materialises rows into a Vec and the handler then builds a second
@@ -1551,7 +1637,7 @@ fn export_events(
     let (where_sql, values) = build_where(query);
     let sql =
         format!("{EVENT_SELECT}{where_sql} ORDER BY e.id DESC LIMIT {HISTORY_EXPORT_MAX_ROWS}");
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = connection.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(values.iter()), read_event_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
@@ -1632,7 +1718,7 @@ fn page_events(
     }
     values.push(Value::Integer((limit + 1) as i64));
     let sql = format!("{EVENT_SELECT}{where_sql}{cursor_clause} ORDER BY e.id DESC LIMIT ?");
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = connection.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(values.iter()), read_event_row)?;
     let mut events = rows.collect::<Result<Vec<_>, _>>()?;
     let next_cursor = if events.len() > limit {
@@ -1919,11 +2005,9 @@ fn query_history(
                 COALESCE(SUM(cache_write_tokens_known), 0)
              FROM usage_events e{where_sql}"
         );
-        let totals = connection.query_row(
-            &totals_sql,
-            params_from_iter(query_params.iter()),
-            read_totals,
-        )?;
+        let totals = connection
+            .prepare_cached(&totals_sql)?
+            .query_row(params_from_iter(query_params.iter()), read_totals)?;
         Ok(HistoryQueryResult {
             totals,
             groups: Vec::new(),
@@ -2018,7 +2102,7 @@ fn query_groups(
          ORDER BY {group_sql}
          LIMIT {limit}"
     );
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = connection.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(query_params.iter()), |row| {
         let mut key = GroupKey::default();
         for (index, (_, alias)) in selectors.iter().enumerate() {
@@ -2777,7 +2861,6 @@ mod extended_tests {
         assert_cost, event, price, ready, ready_with_config, EventFixture, TestPath,
     };
     use super::*;
-    use std::sync::{Arc, Barrier};
     use std::time::Instant;
 
     #[test]
@@ -3068,13 +3151,10 @@ mod extended_tests {
         locker.execute_batch("ROLLBACK").unwrap();
     }
 
-    #[test]
-    fn concurrent_prune_and_read_complete_on_the_worker() {
-        let path = TestPath::new("concurrent");
-        let history = ready(&path.0);
-        for index in 0..100 {
-            history
-                .insert(&event(EventFixture {
+    fn seed_events(history: &RequestHistory, count: i64) {
+        let events: Vec<_> = (0..count)
+            .map(|index| {
+                event(EventFixture {
                     event_id: &format!("event-{index}"),
                     occurred_at_ms: index,
                     account: "a",
@@ -3082,38 +3162,130 @@ mod extended_tests {
                     model: "m",
                     key: "k",
                     status_code: 200,
-                    input_tokens: 1,
-                    output_tokens: 1,
+                    input_tokens: 1_000_000,
+                    output_tokens: 0,
                     cached_input_tokens: 0,
-                }))
-                .unwrap();
-        }
-        let barrier = Arc::new(Barrier::new(3));
-        let prune_history = history.clone();
-        let prune_barrier = Arc::clone(&barrier);
-        let prune = std::thread::spawn(move || {
-            prune_barrier.wait();
-            prune_history.prune_with_policy(
-                1_000,
-                PrunePolicy {
-                    retention: Some(Duration::from_millis(950)),
-                    max_size_bytes: None,
-                    chunk_size: 7,
-                },
-            )
-        });
-        let read_history = history.clone();
-        let read_barrier = Arc::clone(&barrier);
-        let read = std::thread::spawn(move || {
-            read_barrier.wait();
-            read_history.totals()
-        });
-        barrier.wait();
-        let pruned = prune.join().expect("prune thread").expect("prune result");
-        let totals = read.join().expect("read thread").expect("read result");
-        assert_eq!(pruned.deleted_events, 50);
-        assert!(totals.requests == 100 || totals.requests == 50);
+                })
+            })
+            .collect();
+        assert_eq!(history.insert_batch(&events).unwrap(), count as usize);
+    }
+
+    fn send_to_writer<T>(
+        history: &RequestHistory,
+        build: impl FnOnce(Reply<T>) -> Command,
+    ) -> mpsc::Receiver<Result<T, HistoryError>> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        let sender = history.worker.sender.lock().unwrap();
+        sender.as_ref().unwrap().send(build(reply)).unwrap();
+        receiver
+    }
+
+    #[test]
+    fn reads_are_served_while_a_prune_blocks_the_writer() {
+        let path = TestPath::new("read-during-prune");
+        let history = ready_with_config(
+            &path.0,
+            HistoryConfig {
+                // Longer than the whole test, so the prune stays blocked until
+                // the lock below is released.
+                busy_timeout: Duration::from_secs(60),
+                retention: None,
+                max_size_bytes: None,
+                ..HistoryConfig::default()
+            },
+        );
+        seed_events(&history, 100);
+        let locker = Connection::open(&path.0).unwrap();
+        locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let policy = PrunePolicy {
+            retention: Some(Duration::from_millis(950)),
+            max_size_bytes: None,
+            chunk_size: 7,
+        };
+        let prune = send_to_writer(&history, |reply| Command::Prune(1_000, policy, reply));
+
+        let started = Instant::now();
+        let all = HistoryQuery::default();
+        assert_eq!(history.totals().unwrap().requests, 100);
+        assert_eq!(history.count(&all).unwrap(), 100);
+        assert_eq!(history.export(&all).unwrap().len(), 100);
+        assert_eq!(history.page(&all, None, 10).unwrap().events.len(), 10);
+        assert!(history.detail("event-0").unwrap().is_some());
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "reads took {elapsed:?}");
+        assert!(matches!(prune.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        locker.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(prune.recv().unwrap().unwrap().deleted_events, 50);
         assert_eq!(history.totals().unwrap().requests, 50);
+    }
+
+    #[test]
+    fn reads_during_a_prune_see_whole_committed_chunks() {
+        let path = TestPath::new("concurrent");
+        let history = ready(&path.0);
+        seed_events(&history, 5_000);
+        let policy = PrunePolicy {
+            retention: Some(Duration::from_millis(1)),
+            max_size_bytes: None,
+            chunk_size: 10,
+        };
+        let prune = send_to_writer(&history, |reply| Command::Prune(5_001, policy, reply));
+        let pruned = loop {
+            let requests = history.totals().unwrap().requests;
+            assert_eq!(requests % 10, 0, "read a partly deleted chunk");
+            match prune.try_recv() {
+                Ok(result) => break result.unwrap(),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(error) => panic!("prune worker failed: {error}"),
+            }
+        };
+        assert_eq!(pruned.deleted_events, 5_000);
+        assert_eq!(history.totals().unwrap().requests, 0);
+    }
+
+    #[test]
+    fn reads_during_a_price_backfill_never_see_a_partial_recompute() {
+        let path = TestPath::new("read-during-backfill");
+        let history = ready(&path.0);
+        seed_events(&history, 5_000);
+        history
+            .set_model_price(&price("m", "v1", 2.0, 0.0, 0.0, 0))
+            .unwrap();
+        let backfill = send_to_writer(&history, Command::RecomputeCosts);
+        let updated = loop {
+            let cost = history.totals().unwrap().estimated_cost_usd;
+            assert!(cost == 0.0 || cost == 10_000.0, "partial cost {cost}");
+            match backfill.try_recv() {
+                Ok(result) => break result.unwrap(),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(error) => panic!("backfill worker failed: {error}"),
+            }
+        };
+        assert_eq!(updated, 5_000);
+        assert_cost(history.totals().unwrap().estimated_cost_usd, 10_000.0);
+    }
+
+    #[test]
+    fn hot_wal_left_by_a_crash_is_recovered_on_open() {
+        let wal = |path: &TestPath| path.0.with_extension("sqlite-wal");
+        let live = TestPath::new("crash-live");
+        let history = ready(&live.0);
+        seed_events(&history, 100);
+
+        // The files as a killed process leaves them: committed rows still in
+        // the WAL and no checkpoint on close.
+        let crashed = TestPath::new("crash-image");
+        std::fs::copy(&live.0, &crashed.0).unwrap();
+        assert!(std::fs::copy(wal(&live), wal(&crashed)).unwrap() > 0);
+        drop(history);
+
+        let recovered = ready(&crashed.0);
+        assert_eq!(recovered.totals().unwrap().requests, 100);
+        assert!(recovered.detail("event-99").unwrap().is_some());
+        drop(recovered);
+        assert!(!wal(&crashed).exists(), "clean close must remove the WAL");
     }
 
     #[test]
