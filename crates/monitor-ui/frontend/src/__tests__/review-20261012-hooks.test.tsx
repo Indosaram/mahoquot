@@ -6,6 +6,7 @@ import { useOverviewAnalytics } from "../hooks/useOverviewAnalytics";
 import { useTotpVault } from "../hooks/useTotpVault";
 import { type GatewayClients, GatewayError } from "../lib/api";
 import * as native from "../lib/native";
+import { createPollLiveStore } from "../lib/poll-live";
 import type { AdminStats, HistoryStatsResponse } from "../lib/schemas";
 import { type TotpSecretStore, TotpVault } from "../lib/totp-vault";
 
@@ -192,7 +193,7 @@ const history = (requests: number): HistoryStatsResponse => ({
 const analyticsHook = (historyStats: () => Promise<HistoryStatsResponse>) => {
   const clients = { management: { historyStats } } as unknown as GatewayClients;
   const accounts: never[] = [];
-  const samples: never[] = [];
+  const live = createPollLiveStore();
   return renderHook(() =>
     useOverviewAnalytics({
       clients,
@@ -200,7 +201,7 @@ const analyticsHook = (historyStats: () => Promise<HistoryStatsResponse>) => {
       dimension: "provider",
       metric: "requests",
       accounts,
-      samples,
+      live,
       enabled: true,
       nowMs: 1_700_000_000_000,
     }),

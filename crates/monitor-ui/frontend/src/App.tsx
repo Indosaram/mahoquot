@@ -33,6 +33,7 @@ import { useContextMenuGuard, useTauriEvent } from "./hooks/useShellEvents";
 import { useTotpVault } from "./hooks/useTotpVault";
 import {
   type NormalizedAccount,
+  countLapsedDeadlines,
   extractDevinSlug,
   mergeAccountsAndCredentials,
   orderClaudeSubscriptionsForDisplay,
@@ -40,6 +41,7 @@ import {
 import { actionFailed } from "./lib/action-failure";
 import { createGatewayClients, discoverProviderModels, fetchClineModelLists } from "./lib/api";
 import type { GatewayClients, HistoryStatsQuery, ProviderAuthStatus } from "./lib/api";
+import { jsonEqual } from "./lib/json-equal";
 import {
   type CliAgentId,
   type CliAgentStatus,
@@ -93,6 +95,7 @@ import {
 } from "./lib/onboarding";
 import type { OverviewDimension, OverviewMetric } from "./lib/overview-analytics";
 import { blocks, pendingKey } from "./lib/pending";
+import { PollLiveContext, usePollValue } from "./lib/poll-live";
 import { GENERIC_PROVIDER_OPTIONS, normalizeToQuotioProviderId } from "./lib/provider-catalog";
 import { RELAY_PLAN_GROUPS, buildRelayCredential, isRelayTarget } from "./lib/relay-plans";
 import type { ExcludedModels, RegistryModelEntry } from "./lib/schemas";
@@ -450,6 +453,10 @@ function ConsoleApp() {
   }, [endpoint, relayKey]);
   const warmupClient = useRef(clients);
   warmupClient.current = clients;
+  // Polls compare against the rendered values and skip the setter when nothing
+  // changed: after any other commit React re-renders even for an equal state.
+  const polled = useRef({ warmupStatus, warmupError, gatewayFailure });
+  polled.current = { warmupStatus, warmupError, gatewayFailure };
   // Identity of the gateway the console currently talks to; async loads check
   // it before committing so an old gateway's late answer is dropped.
   latestClients.current = clients;
@@ -541,14 +548,14 @@ function ConsoleApp() {
     let active = true;
     let inFlight = false;
     const poll = () => {
-      if (!active || document.hidden || inFlight) return;
+      if (!active || inFlight) return;
       inFlight = true;
       void clients.management
         .warmupStatus()
         .then((status) => {
           if (active && warmupClient.current === clients) {
-            setWarmupStatus(status);
-            setWarmupError("");
+            if (!jsonEqual(polled.current.warmupStatus, status)) setWarmupStatus(status);
+            if (polled.current.warmupError) setWarmupError("");
           }
         })
         .catch((error: unknown) => {
@@ -561,11 +568,18 @@ function ConsoleApp() {
           inFlight = false;
         });
     };
-    const timer = window.setInterval(poll, 15000);
-    document.addEventListener("visibilitychange", poll);
+    let timer = document.hidden ? undefined : window.setInterval(poll, 15000);
+    const onVisibility = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      if (document.hidden) return;
+      poll();
+      timer = window.setInterval(poll, 15000);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
-      document.removeEventListener("visibilitychange", poll);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
     };
   }, [clients, surface]);
@@ -819,11 +833,10 @@ function ConsoleApp() {
     logs,
     logsError,
     loadState,
-    fetchedAt,
+    live,
     refreshing,
     gatewayLifecycle,
     setGatewayLifecycle,
-    telemetry,
     schemaMismatch,
     credentialsError,
     inventoryState,
@@ -1093,7 +1106,9 @@ function ConsoleApp() {
       if (document.hidden) return;
       void getGatewayFailure()
         .then((failure) => {
-          if (!cancelled) setGatewayFailure(failure);
+          if (!cancelled && !jsonEqual(polled.current.gatewayFailure, failure)) {
+            setGatewayFailure(failure);
+          }
         })
         .catch(() => undefined);
     };
@@ -1168,17 +1183,25 @@ function ConsoleApp() {
     window.sessionStorage.setItem("mahoquot.provider", provider);
   }, [provider]);
 
+  const lapsedDeadlines = usePollValue(live, () => countLapsedDeadlines(stats.accounts));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the merge reads the clock, so a lapsed deadline changes its result under an unchanged payload
   const accounts = useMemo(
     () => mergeAccountsAndCredentials(stats.accounts, credentials),
-    [stats, credentials],
+    [stats, credentials, lapsedDeadlines],
   );
 
   useEffect(() => {
-    if (!isRemoteOnlyShell() || fetchedAt === null) return;
-    void writeWidgetSnapshot(
-      buildWidgetSnapshot(accounts, clineQuotaDisplay, loadState === "online", fetchedAt),
-    ).catch(() => undefined);
-  }, [accounts, clineQuotaDisplay, loadState, fetchedAt]);
+    if (!isRemoteOnlyShell()) return;
+    const write = () => {
+      const { fetchedAt } = live.getSnapshot();
+      if (fetchedAt === null) return;
+      void writeWidgetSnapshot(
+        buildWidgetSnapshot(accounts, clineQuotaDisplay, loadState === "online", fetchedAt),
+      ).catch(() => undefined);
+    };
+    write();
+    return live.subscribe(write);
+  }, [accounts, clineQuotaDisplay, loadState, live]);
 
   const handleOverviewRangeChange = useCallback((nextRange: TelemetryRange) => {
     setOverviewRangeState(nextRange);
@@ -1204,7 +1227,7 @@ function ConsoleApp() {
     dimension: overviewDimension,
     metric: overviewMetric,
     accounts,
-    samples: telemetry,
+    live,
     enabled: secretResolved && surface === "overview",
   });
   // Empty saved order keeps alphabetical tabs. A saved order is display-only.
@@ -2397,11 +2420,9 @@ function ConsoleApp() {
         {surface === "overview" ? (
           <OverviewDashboard
             stats={stats}
-            samples={telemetry}
             accounts={accounts}
             range={overviewRange}
             onRangeChange={handleOverviewRangeChange}
-            asOfMs={fetchedAt ?? undefined}
             analytics={analytics}
             dimension={overviewDimension}
             metric={overviewMetric}
@@ -2412,97 +2433,99 @@ function ConsoleApp() {
         ) : null}
 
         {surface === "accounts" ? (
-          <AccountsSurface
-            warmup={{
-              selection: warmupPopup,
-              onOpen: (type, id) => {
-                warmupReturnFocus.current =
-                  type === "account"
-                    ? (Array.from(
-                        document.querySelectorAll<HTMLElement>("[data-warm-account]"),
-                      ).find((element) => element.dataset.warmAccount === id) ?? null)
-                    : document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-                setWarmupPopup({ type, id });
-              },
-              returnFocus: warmupReturnFocus.current,
-              onClose: () => setWarmupPopup(null),
-              settings: warmupSettings
-                ? {
-                    providers: { ...warmupSettings.providers, ...warmupProviderDrafts },
-                    accounts: { ...warmupSettings.accounts, ...warmupAccountDrafts },
-                  }
-                : null,
-              status: warmupStatus,
-              error: warmupError,
-              pending: warmupPending,
-              onProviderChange: (id: string, policy: WarmupProviderPolicy) =>
-                setWarmupProviderDrafts((current) => ({ ...current, [id]: policy })),
-              onAccountChange: (id: string, policy: WarmupAccountPolicy) =>
-                setWarmupAccountDrafts((current) => ({ ...current, [id]: policy })),
-              onSaveProvider: (id) => void saveWarmup("provider", id),
-              onSaveAccount: (id) => void saveWarmup("account", id),
-              onReload: () => void loadWarmup(),
-            }}
-            accounts={accounts}
-            providers={providers}
-            selectedProvider={selectedProvider}
-            visibleAccounts={visibleAccounts}
-            showRemaining={showRemaining}
-            clineQuotaDisplay={clineQuotaDisplay}
-            pending={pending}
-            inventoryState={
-              inventoryState === "loading" && loadState !== "loading" && loadState !== "online"
-                ? "error"
-                : inventoryState
-            }
-            credentialsError={credentialsError}
-            dragging={dragging}
-            confirmRemove={confirmRemove}
-            gatewayModels={gatewayModels}
-            modelRegistryStatus={modelRegistryStatus}
-            devinStatusBySlug={devinStatusBySlug}
-            onSelectProvider={setProvider}
-            onRunAccountAction={runAccountAction}
-            onRefresh={handleAccountRefresh}
-            onSetCredentialDisabled={setCredentialDisabled}
-            onReauthenticate={reauthenticate}
-            onReimportCredential={reimportDevinCredential}
-            onRefreshDiscovery={refreshDevinDiscovery}
-            onRemoveCredential={removeCredential}
-            onSetConfirmRemove={setConfirmRemove}
-            onMoveCredential={moveCredential}
-            onDropCredential={dropCredentialOn}
-            onSetDragging={setDragging}
-            onContextMenu={(event, account) => openMenu(event, accountMenuItems(account))}
-            onMoveProvider={moveProvider}
-            onDropProvider={dropProviderOn}
-            onProviderContextMenu={(event, providerId) => {
-              const index = providers.indexOf(providerId);
-              openMenu(event, [
-                ...(index > 0
-                  ? [{ label: "Move left", run: () => moveProvider(providerId, -1) }]
-                  : []),
-                ...(index >= 0 && index < providers.length - 1
-                  ? [{ label: "Move right", run: () => moveProvider(providerId, 1) }]
-                  : []),
-                {
-                  label: "Models…",
-                  run: () => void openProviderModels(providerId),
+          <PollLiveContext value={live}>
+            <AccountsSurface
+              warmup={{
+                selection: warmupPopup,
+                onOpen: (type, id) => {
+                  warmupReturnFocus.current =
+                    type === "account"
+                      ? (Array.from(
+                          document.querySelectorAll<HTMLElement>("[data-warm-account]"),
+                        ).find((element) => element.dataset.warmAccount === id) ?? null)
+                      : document.activeElement instanceof HTMLElement
+                        ? document.activeElement
+                        : null;
+                  setWarmupPopup({ type, id });
                 },
-              ]);
-            }}
-            credits={
-              creditsReady
-                ? {
-                    flags: creditFlags,
-                    pending: pending.startsWith("credits:") ? pending : "",
-                    onToggleAccount: toggleCreditsAfterLimit,
-                  }
-                : undefined
-            }
-          />
+                returnFocus: warmupReturnFocus.current,
+                onClose: () => setWarmupPopup(null),
+                settings: warmupSettings
+                  ? {
+                      providers: { ...warmupSettings.providers, ...warmupProviderDrafts },
+                      accounts: { ...warmupSettings.accounts, ...warmupAccountDrafts },
+                    }
+                  : null,
+                status: warmupStatus,
+                error: warmupError,
+                pending: warmupPending,
+                onProviderChange: (id: string, policy: WarmupProviderPolicy) =>
+                  setWarmupProviderDrafts((current) => ({ ...current, [id]: policy })),
+                onAccountChange: (id: string, policy: WarmupAccountPolicy) =>
+                  setWarmupAccountDrafts((current) => ({ ...current, [id]: policy })),
+                onSaveProvider: (id) => void saveWarmup("provider", id),
+                onSaveAccount: (id) => void saveWarmup("account", id),
+                onReload: () => void loadWarmup(),
+              }}
+              accounts={accounts}
+              providers={providers}
+              selectedProvider={selectedProvider}
+              visibleAccounts={visibleAccounts}
+              showRemaining={showRemaining}
+              clineQuotaDisplay={clineQuotaDisplay}
+              pending={pending}
+              inventoryState={
+                inventoryState === "loading" && loadState !== "loading" && loadState !== "online"
+                  ? "error"
+                  : inventoryState
+              }
+              credentialsError={credentialsError}
+              dragging={dragging}
+              confirmRemove={confirmRemove}
+              gatewayModels={gatewayModels}
+              modelRegistryStatus={modelRegistryStatus}
+              devinStatusBySlug={devinStatusBySlug}
+              onSelectProvider={setProvider}
+              onRunAccountAction={runAccountAction}
+              onRefresh={handleAccountRefresh}
+              onSetCredentialDisabled={setCredentialDisabled}
+              onReauthenticate={reauthenticate}
+              onReimportCredential={reimportDevinCredential}
+              onRefreshDiscovery={refreshDevinDiscovery}
+              onRemoveCredential={removeCredential}
+              onSetConfirmRemove={setConfirmRemove}
+              onMoveCredential={moveCredential}
+              onDropCredential={dropCredentialOn}
+              onSetDragging={setDragging}
+              onContextMenu={(event, account) => openMenu(event, accountMenuItems(account))}
+              onMoveProvider={moveProvider}
+              onDropProvider={dropProviderOn}
+              onProviderContextMenu={(event, providerId) => {
+                const index = providers.indexOf(providerId);
+                openMenu(event, [
+                  ...(index > 0
+                    ? [{ label: "Move left", run: () => moveProvider(providerId, -1) }]
+                    : []),
+                  ...(index >= 0 && index < providers.length - 1
+                    ? [{ label: "Move right", run: () => moveProvider(providerId, 1) }]
+                    : []),
+                  {
+                    label: "Models…",
+                    run: () => void openProviderModels(providerId),
+                  },
+                ]);
+              }}
+              credits={
+                creditsReady
+                  ? {
+                      flags: creditFlags,
+                      pending: pending.startsWith("credits:") ? pending : "",
+                      onToggleAccount: toggleCreditsAfterLimit,
+                    }
+                  : undefined
+              }
+            />
+          </PollLiveContext>
         ) : null}
 
         {surface === "logs" ? (

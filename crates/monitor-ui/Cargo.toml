@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = { workspace = true }
 ico = "0.5"
 png = "0.18"
 

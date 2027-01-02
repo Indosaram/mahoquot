@@ -1,4 +1,4 @@
-import type { NormalizedAccount } from "./accounts";
+import { type NormalizedAccount, formatResetTime } from "./accounts";
 import type { QuotaWindow } from "./schemas";
 import { CLINE_QUOTA_DISPLAY_DEFAULT, clineQuotaSlug } from "./storage";
 
@@ -284,6 +284,15 @@ export const quotaRows = (
   // group limits regardless of coincident values. Do not dedup across group identities.
   return [...flatRows, ...groupRows];
 };
+
+/** The countdowns `quotaRows` renders, for re-rendering only when one changes. */
+export const quotaCountdownText = (
+  account: NormalizedAccount,
+  clineQuotaDisplay?: readonly string[],
+): string =>
+  quotaRows(account, clineQuotaDisplay)
+    .map((row) => formatResetTime(row.resetSeconds))
+    .join("|");
 
 export type ClinePoolModelSummary = {
   readonly model: string;

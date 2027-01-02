@@ -1,5 +1,7 @@
 import { type GatewayClients, GatewayError } from "@/lib/api";
+import { jsonEqual } from "@/lib/json-equal";
 import type { GatewayLifecycleStatus } from "@/lib/native";
+import { EMPTY_POLL_LIVE, createPollLiveStore } from "@/lib/poll-live";
 import {
   type AdminStats,
   type AuthFileItem,
@@ -10,11 +12,10 @@ import {
 } from "@/lib/schemas";
 import {
   DEFAULT_HISTORY_MINUTES,
-  type TelemetrySample,
   appendTelemetrySample,
   persistedTelemetrySamples,
 } from "@/lib/telemetry";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 
 export type LoadState = "loading" | "online" | "starting" | "stopped" | "relay-locked";
 
@@ -61,6 +62,34 @@ const emptyStats: AdminStats = {
   history: [],
 };
 
+/** `uptime_secs` advances on every round and no surface renders it, so it must
+ * not count as a change; the kept snapshot may carry an older uptime. */
+const sameStats = (left: AdminStats, right: AdminStats): boolean =>
+  jsonEqual({ ...left, uptime_secs: 0 }, { ...right, uptime_secs: 0 });
+
+/** State fed by the poll: a payload equal to the current one keeps the current
+ * reference and schedules nothing. Primitives need it too: after a commit React
+ * renders once more for an equal value. Compares against the last value set
+ * rather than the last one rendered, so a reset still pending is never lost. */
+const usePolledState = <T>(
+  initial: T,
+  equal: (left: T, right: T) => boolean = jsonEqual,
+): readonly [T, (next: SetStateAction<T>) => void] => {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(initial);
+  const set = useCallback(
+    (next: SetStateAction<T>) => {
+      const resolved =
+        typeof next === "function" ? (next as (current: T) => T)(latest.current) : next;
+      if (equal(latest.current, resolved)) return;
+      latest.current = resolved;
+      setValue(resolved);
+    },
+    [equal],
+  );
+  return [value, set];
+};
+
 /**
  * Owns the gateway poll. Contract: user-triggered refreshes spin the tray
  * icon; background polls never do, and failed rounds back off exponentially.
@@ -92,21 +121,24 @@ export function useGatewayPolling(
     paused = false,
     allowInitialWhenPaused = false,
   } = options;
-  const [stats, setStats] = useState<AdminStats>(emptyStats);
-  const [credentials, setCredentials] = useState<readonly AuthFileItem[]>([]);
-  const [logs, setLogs] = useState<readonly LogRecord[]>([]);
-  const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [stats, setStats] = usePolledState<AdminStats>(emptyStats, sameStats);
+  const [credentials, setCredentials] = usePolledState<readonly AuthFileItem[]>([]);
+  const [logs, setLogs] = usePolledState<readonly LogRecord[]>([]);
+  const [loadState, setLoadState] = usePolledState<LoadState>("loading");
+  const [live] = useState(() => createPollLiveStore());
   const [refreshing, setRefreshing] = useState(false);
-  const [gatewayLifecycle, setGatewayLifecycle] = useState<GatewayLifecycleStatus>("running");
-  const [telemetry, setTelemetry] = useState<readonly TelemetrySample[]>([]);
-  const [credentialsError, setCredentialsError] = useState("");
-  const [inventoryState, setInventoryState] = useState<"loading" | "ready" | "error">("loading");
-  const [logsError, setLogsError] = useState("");
+  const [gatewayLifecycle, setGatewayLifecycle] = usePolledState<GatewayLifecycleStatus>("running");
+  const [credentialsError, setCredentialsError] = usePolledState("");
+  const [inventoryState, setInventoryState] = usePolledState<"loading" | "ready" | "error">(
+    "loading",
+  );
+  const [logsError, setLogsError] = usePolledState("");
   const [schemaMismatch, setSchemaMismatch] = useState<string | null>(null);
-  const [modelRegistryStatus, setModelRegistryStatus] = useState<ModelRegistryStatus | null>(null);
-  const [modelRegistryError, setModelRegistryError] = useState("");
-  const [gatewayModels, setGatewayModels] = useState<readonly GatewayModelEntry[]>([]);
+  const [modelRegistryStatus, setModelRegistryStatus] = usePolledState<ModelRegistryStatus | null>(
+    null,
+  );
+  const [modelRegistryError, setModelRegistryError] = usePolledState("");
+  const [gatewayModels, setGatewayModels] = usePolledState<readonly GatewayModelEntry[]>([]);
   const firstLoad = useRef(true);
   const hasAttemptedInitialLoad = useRef(false);
   const hasSucceeded = useRef(false);
@@ -163,8 +195,7 @@ export function useGatewayPolling(
   useEffect(() => {
     // Reset server-bound state when clients change to isolate gateways.
     setStats(emptyStats);
-    setTelemetry([]);
-    setFetchedAt(null);
+    live.publish(EMPTY_POLL_LIVE);
     setLoadState("loading");
     // Drop the previous gateway's logs/credentials too, so its tail and auth
     // never linger under the new gateway until the first successful poll.
@@ -328,20 +359,19 @@ export function useGatewayPolling(
         const nextStats = attempt.stats;
         setStats(nextStats);
         const now = Date.now();
+        let { telemetry } = live.getSnapshot();
         if (includeTelemetry) {
-          setTelemetry((samples) => {
-            // A round that asked for history owns the chart state, including an
-            // empty one: that is how a gateway switch clears the previous samples.
-            // A live-only round carries no buckets, so append it to keep the
-            // charts moving between full reads.
-            if (wantsHistory && Array.isArray(nextStats.history)) {
-              return persistedTelemetrySamples(nextStats.history);
-            }
-            return appendTelemetrySample(samples, nextStats, now);
-          });
+          // A round that asked for history owns the chart state, including an
+          // empty one: that is how a gateway switch clears the previous samples.
+          // A live-only round carries no buckets, so append it to keep the
+          // charts moving between full reads.
+          telemetry =
+            wantsHistory && Array.isArray(nextStats.history)
+              ? persistedTelemetrySamples(nextStats.history)
+              : appendTelemetrySample(telemetry, nextStats, now);
         }
         setLoadState("online");
-        setFetchedAt(now);
+        live.publish({ fetchedAt: now, telemetry });
         setGatewayLifecycle("running");
         hasSucceeded.current = true;
         firstLoad.current = false;
@@ -365,7 +395,24 @@ export function useGatewayPolling(
         if (roundAbortRef.current === controller) roundAbortRef.current = null;
       }
     }
-  }, [clients, includeLogTail, includeModels, includeTelemetry]);
+  }, [
+    clients,
+    includeLogTail,
+    includeModels,
+    includeTelemetry,
+    live,
+    setCredentials,
+    setCredentialsError,
+    setGatewayLifecycle,
+    setGatewayModels,
+    setInventoryState,
+    setLoadState,
+    setLogs,
+    setLogsError,
+    setModelRegistryError,
+    setModelRegistryStatus,
+    setStats,
+  ]);
 
   const refresh = useCallback(
     async (): Promise<boolean> => (await runRound()) === "ok",
@@ -545,12 +592,10 @@ export function useGatewayPolling(
     logsError,
     loadState,
     setLoadState,
-    fetchedAt,
+    live,
     refreshing,
     gatewayLifecycle,
     setGatewayLifecycle,
-    telemetry,
-    setTelemetry,
     schemaMismatch,
     modelRegistryStatus,
     setModelRegistryStatus,

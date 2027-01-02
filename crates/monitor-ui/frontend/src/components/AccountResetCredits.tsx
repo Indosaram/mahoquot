@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { NormalizedAccount, ResetCreditView } from "../lib/accounts";
 import { computeAnchoredPosition } from "../lib/floating";
+import { usePollText } from "../lib/poll-live";
 
 const SECONDS_PER_DAY = 86_400;
 const EXPIRY_WARN_DAYS = 7;
@@ -51,6 +52,10 @@ export const AccountResetCredits = ({
   canSpend = false,
   onSelectCredit,
 }: AccountResetCreditsProps) => {
+  usePollText(() => {
+    const now = Math.floor(Date.now() / 1000);
+    return account.resetCredits.map((credit) => daysUntil(credit.expiresAtUnix, now)).join("|");
+  });
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);

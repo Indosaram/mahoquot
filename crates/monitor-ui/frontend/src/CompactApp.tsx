@@ -7,9 +7,10 @@ import {
 import { TrayPanel } from "./components/TrayPanel";
 import { useGatewayPolling } from "./hooks/useGatewayPolling";
 import { useContextMenuGuard, useTauriEvent } from "./hooks/useShellEvents";
-import { mergeAccountsAndCredentials } from "./lib/accounts";
+import { countLapsedDeadlines, mergeAccountsAndCredentials } from "./lib/accounts";
 import { createGatewayClients } from "./lib/api";
 import { getGatewayLifecycle, readDesktopSecret } from "./lib/native";
+import { PollLiveContext, usePollValue } from "./lib/poll-live";
 import {
   getClineQuotaDisplay,
   getGatewayBaseUrl,
@@ -83,7 +84,7 @@ export function CompactApp({ surface }: { readonly surface: CompactSurface }) {
     stats,
     credentials,
     loadState,
-    fetchedAt,
+    live,
     refreshing,
     gatewayLifecycle,
     setGatewayLifecycle,
@@ -144,40 +145,52 @@ export function CompactApp({ surface }: { readonly surface: CompactSurface }) {
     };
   }, [surface]);
 
+  const lapsedDeadlines = usePollValue(live, () => countLapsedDeadlines(stats.accounts));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the merge reads the clock, so a lapsed deadline changes its result under an unchanged payload
   const accounts = useMemo(
     () => mergeAccountsAndCredentials(stats.accounts, credentials),
-    [stats, credentials],
+    [stats, credentials, lapsedDeadlines],
   );
+  const fetchedAgoSecs = usePollValue(live, () => {
+    const { fetchedAt } = live.getSnapshot();
+    return surface !== "tray" || fetchedAt === null
+      ? null
+      : Math.round((Date.now() - fetchedAt) / 1000);
+  });
 
   if (surface === "notch") {
     return (
-      <NotchSurface
-        accounts={accounts}
-        providerOrder={providerOrder}
-        loadState={loadState}
-        showRemaining={showRemaining}
-        clineQuotaDisplay={clineQuotaDisplay}
-        notchExpanded={notchExpanded}
-        nativeCursor={nativeCursor}
-        notchScroll={notchScroll}
-      />
+      <PollLiveContext value={live}>
+        <NotchSurface
+          accounts={accounts}
+          providerOrder={providerOrder}
+          loadState={loadState}
+          showRemaining={showRemaining}
+          clineQuotaDisplay={clineQuotaDisplay}
+          notchExpanded={notchExpanded}
+          nativeCursor={nativeCursor}
+          notchScroll={notchScroll}
+        />
+      </PollLiveContext>
     );
   }
   return (
-    <TrayPanel
-      accounts={accounts}
-      proxyUrl={endpoint}
-      online={loadState === "online"}
-      gatewayLifecycle={gatewayLifecycle}
-      refreshing={refreshing}
-      showRemaining={showRemaining}
-      clineQuotaDisplay={clineQuotaDisplay}
-      fetchedAgoSecs={fetchedAt === null ? null : Math.round((Date.now() - fetchedAt) / 1000)}
-      onRefresh={() => void refreshNow()}
-      onOpenConsole={() => invokeShell("open_console")}
-      onQuit={() => invokeShell("quit_app")}
-      onStartGateway={() => invokeShell("start_gateway")}
-      onStopGateway={() => invokeShell("stop_gateway")}
-    />
+    <PollLiveContext value={live}>
+      <TrayPanel
+        accounts={accounts}
+        proxyUrl={endpoint}
+        online={loadState === "online"}
+        gatewayLifecycle={gatewayLifecycle}
+        refreshing={refreshing}
+        showRemaining={showRemaining}
+        clineQuotaDisplay={clineQuotaDisplay}
+        fetchedAgoSecs={fetchedAgoSecs}
+        onRefresh={() => void refreshNow()}
+        onOpenConsole={() => invokeShell("open_console")}
+        onQuit={() => invokeShell("quit_app")}
+        onStartGateway={() => invokeShell("start_gateway")}
+        onStopGateway={() => invokeShell("stop_gateway")}
+      />
+    </PollLiveContext>
   );
 }

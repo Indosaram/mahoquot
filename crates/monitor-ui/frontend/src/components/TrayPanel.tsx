@@ -11,7 +11,8 @@ import { useMemo, useState } from "react";
 import { type NormalizedAccount, formatResetTime } from "../lib/accounts";
 import type { GatewayLifecycleStatus } from "../lib/native";
 import { getPlanTierColor } from "../lib/plan-tier";
-import { quotaDisplay, quotaRows } from "../lib/quota-rows";
+import { usePollText } from "../lib/poll-live";
+import { quotaCountdownText, quotaDisplay, quotaRows } from "../lib/quota-rows";
 import { quotaTone } from "../lib/quota-tone";
 import { CLINE_QUOTA_DISPLAY_DEFAULT } from "../lib/storage";
 import { ProviderGlyph } from "./ProviderGlyph";
@@ -102,6 +103,9 @@ export const TrayPanel = ({
   onStartGateway,
   onStopGateway,
 }: TrayPanelProps) => {
+  usePollText(() =>
+    accounts.map((account) => quotaCountdownText(account, clineQuotaDisplay)).join("|"),
+  );
   const [filter, setFilter] = useState<string>("all");
 
   const providers = useMemo(
