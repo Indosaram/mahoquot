@@ -1048,7 +1048,16 @@ pub fn parse_kiro_usage_summary(body: &serde_json::Value, now_unix: i64) -> Acco
             Some("CREDIT_POOL") | Some("KIRO_POOLING_SEAT")
         );
 
+    let subscription_title = body
+        .pointer("/subscriptionInfo/subscriptionTitle")
+        .or_else(|| body.pointer("/subscription_info/subscription_title"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut buckets = Vec::new();
+    let mut saw_credit_limit = false;
+    let mut remaining_credits = 0.0_f64;
     for item in items {
         let dim = item.get("dimensionType").and_then(|v| v.as_str());
         let limit = kiro_breakdown_number(item, "usageLimitWithPrecision", "usageLimit");
@@ -1069,6 +1078,68 @@ pub fn parse_kiro_usage_summary(body: &serde_json::Value, now_unix: i64) -> Acco
             .get("displayName")
             .and_then(|v| v.as_str())
             .unwrap_or("Usage");
+        let is_credit_resource = item
+            .get("resourceType")
+            .or_else(|| item.get("resource_type"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|rt| rt.eq_ignore_ascii_case("CREDIT"))
+            || label.eq_ignore_ascii_case("credit")
+            || label.eq_ignore_ascii_case("credits");
+
+        if !unbounded_non_pooled && is_credit_resource {
+            if let Some(l) = limit.filter(|l| l.is_finite() && *l >= 0.0) {
+                saw_credit_limit = true;
+                remaining_credits += (l - used.max(0.0)).max(0.0);
+            }
+            if let Some(trial) = item
+                .get("freeTrialInfo")
+                .or_else(|| item.get("free_trial_info"))
+            {
+                let active = trial
+                    .get("freeTrialStatus")
+                    .or_else(|| trial.get("free_trial_status"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE"));
+                if active {
+                    if let Some(tl) =
+                        kiro_breakdown_number(trial, "usageLimitWithPrecision", "usageLimit")
+                            .filter(|l| l.is_finite() && *l >= 0.0)
+                    {
+                        let tu = kiro_breakdown_number(
+                            trial,
+                            "currentUsageWithPrecision",
+                            "currentUsage",
+                        )
+                        .unwrap_or(0.0);
+                        saw_credit_limit = true;
+                        remaining_credits += (tl - tu.max(0.0)).max(0.0);
+                    }
+                }
+            }
+            if let Some(bonuses) = item.get("bonuses").and_then(|v| v.as_array()) {
+                for bonus in bonuses {
+                    let active = bonus
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE"));
+                    if active {
+                        if let Some(bl) =
+                            kiro_breakdown_number(bonus, "usageLimitWithPrecision", "usageLimit")
+                                .filter(|l| l.is_finite() && *l >= 0.0)
+                        {
+                            let bu = kiro_breakdown_number(
+                                bonus,
+                                "currentUsageWithPrecision",
+                                "currentUsage",
+                            )
+                            .unwrap_or(0.0);
+                            saw_credit_limit = true;
+                            remaining_credits += (bl - bu.max(0.0)).max(0.0);
+                        }
+                    }
+                }
+            }
+        }
 
         let bucket = if unbounded_non_pooled {
             QuotaBucket {
@@ -1098,7 +1169,12 @@ pub fn parse_kiro_usage_summary(body: &serde_json::Value, now_unix: i64) -> Acco
         buckets.push(bucket);
     }
 
+    let credits_balance = saw_credit_limit.then(|| (remaining_credits * 100.0).round() / 100.0);
+
     AccountUsage {
+        plan_type: subscription_title,
+        credits_balance,
+        has_credits: credits_balance.map(|balance| balance > 0.0),
         groups: if buckets.is_empty() {
             Vec::new()
         } else {

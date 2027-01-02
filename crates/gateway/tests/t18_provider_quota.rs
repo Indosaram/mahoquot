@@ -80,6 +80,61 @@ fn cursor_and_kiro_quota_payloads_normalize_to_account_usage() {
     assert_eq!(kiro.observed_at_unix, Some(1_800_000_000));
     assert_eq!(kiro.groups[0].buckets[0].used_percent, Some(30.0));
     assert_eq!(kiro.groups[0].buckets[0].reset_at_unix, Some(1_900_000_000));
+    assert_eq!(kiro.credits_balance, None);
+    assert_eq!(kiro.has_credits, None);
+
+    let kiro_power = parse_kiro_usage_summary(
+        &serde_json::json!({
+            "nextDateReset": 1_801_440_000.0,
+            "subscriptionInfo": {
+                "type": "Q_DEVELOPER_STANDALONE_POWER",
+                "subscriptionTitle": "KIRO POWER"
+            },
+            "usageBreakdownList": [{
+                "resourceType": "CREDIT",
+                "displayName": "Credit",
+                "currentUsageWithPrecision": 136.23,
+                "usageLimitWithPrecision": 10000.0,
+                "nextDateReset": 1_801_440_000.0
+            }]
+        }),
+        1_798_763_000,
+    );
+    assert_eq!(kiro_power.plan_type.as_deref(), Some("KIRO POWER"));
+    assert_eq!(kiro_power.credits_balance, Some(9863.77));
+    assert_eq!(kiro_power.has_credits, Some(true));
+
+    let kiro_pooled = parse_kiro_usage_summary(
+        &serde_json::json!({
+            "nextDateReset": 1_801_440_000.0,
+            "subscriptionInfo": {
+                "type": "KIRO_POOLING_SEAT",
+                "subscriptionTitle": "KIRO PRO+"
+            },
+            "usageBreakdownList": [
+                {
+                    "resourceType": "CREDIT",
+                    "displayName": "Credit",
+                    "dimensionType": "NON_POOLED",
+                    "currentUsageWithPrecision": 0.0,
+                    "usageLimitWithPrecision": 999999.0
+                },
+                {
+                    "resourceType": "CREDIT",
+                    "displayName": "Credit",
+                    "dimensionType": "POOLED",
+                    "currentUsageWithPrecision": 21000.0,
+                    "usageLimitWithPrecision": 23000.0,
+                    "nextDateReset": 1_801_440_000.0
+                }
+            ]
+        }),
+        1_798_763_000,
+    );
+    assert_eq!(kiro_pooled.plan_type.as_deref(), Some("KIRO PRO+"));
+    assert_eq!(kiro_pooled.credits_balance, Some(2000.0));
+    assert_eq!(kiro_pooled.has_credits, Some(true));
+    assert_eq!(kiro_pooled.groups[0].buckets.len(), 1);
 }
 
 #[derive(Clone, Default)]
