@@ -1,4 +1,5 @@
-use bytes::Bytes;
+use bytes::{BufMut, Bytes, BytesMut};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::events::{CodexEvent, Usage};
@@ -259,7 +260,48 @@ impl GeminiChunkRenderer {
     }
 }
 
+/// Size of the slab `ChunkRenderer` cuts its frames from (about 20 frames).
+/// A frame the client has not drained yet pins at most one slab.
+const CHUNK_SLAB_BYTES: usize = 4096;
+
+/// The deltas that make up nearly every frame of a stream, serialized straight
+/// from the event instead of through a `Value`.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StreamDelta<'a> {
+    Content(&'a str),
+    ReasoningContent(&'a str),
+    ToolCalls([ToolArgsChunk<'a>; 1]),
+}
+
+#[derive(Serialize)]
+struct ToolArgsChunk<'a> {
+    index: usize,
+    function: ToolArgsFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct ToolArgsFunction<'a> {
+    arguments: &'a str,
+}
+
+/// Everything a chunk frame carries before its `delta`; constant until the
+/// response id changes.
+fn chunk_prefix(id: &str, created: i64, model: &str) -> String {
+    let head = json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+    })
+    .to_string();
+    let fields = head.trim_end_matches('}');
+    format!(r#"data: {fields},"choices":[{{"index":0,"delta":"#)
+}
+
 pub struct ChunkRenderer {
+    prefix: String,
+    slab: BytesMut,
     id: String,
     model: String,
     created: i64,
@@ -276,8 +318,11 @@ pub struct ChunkRenderer {
 
 impl ChunkRenderer {
     pub fn new(model: String, created: i64, include_usage: bool) -> Self {
+        let id = format!("chatcmpl-{created}");
         Self {
-            id: format!("chatcmpl-{created}"),
+            prefix: chunk_prefix(&id, created, &model),
+            slab: BytesMut::with_capacity(CHUNK_SLAB_BYTES),
+            id,
             model,
             created,
             include_usage,
@@ -305,20 +350,23 @@ impl ChunkRenderer {
         }
     }
 
-    fn chunk(&self, delta: Value, finish_reason: Option<&str>) -> Bytes {
-        frame(&json!({
-            "id": self.id,
-            "object": "chat.completion.chunk",
-            "created": self.created,
-            "model": self.model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-        }))
+    fn chunk(&mut self, delta: &impl Serialize, finish_reason: Option<&str>) -> Bytes {
+        self.slab.extend_from_slice(self.prefix.as_bytes());
+        let delta = serde_json::to_writer((&mut self.slab).writer(), delta);
+        self.slab.extend_from_slice(br#","finish_reason":"#);
+        let finish = serde_json::to_writer((&mut self.slab).writer(), &finish_reason);
+        self.slab.extend_from_slice(b"}]}\n\n");
+        let chunk = self.slab.split();
+        if delta.and(finish).is_err() {
+            return Bytes::new();
+        }
+        chunk.freeze()
     }
 
     fn role_prelude(&mut self, out: &mut Vec<Bytes>) {
         if !self.role_sent {
             self.role_sent = true;
-            out.push(self.chunk(json!({"role": "assistant", "content": ""}), None));
+            out.push(self.chunk(&json!({"role": "assistant", "content": ""}), None));
         }
     }
 
@@ -344,7 +392,7 @@ impl ChunkRenderer {
         }
         let mut out = Vec::new();
         self.role_prelude(&mut out);
-        out.push(self.chunk(json!({}), None));
+        out.push(self.chunk(&json!({}), None));
         out.concat().into()
     }
 
@@ -357,11 +405,12 @@ impl ChunkRenderer {
             CodexEvent::Created { response_id } => {
                 if !response_id.is_empty() {
                     self.id = format!("chatcmpl-{response_id}");
+                    self.prefix = chunk_prefix(&self.id, self.created, &self.model);
                 }
             }
             CodexEvent::TextDelta(text) => {
                 self.role_prelude(&mut out);
-                out.push(self.chunk(json!({"content": text}), None));
+                out.push(self.chunk(&StreamDelta::Content(&text), None));
             }
             CodexEvent::ReasoningDelta(text) => {
                 // Forward reasoning as the de-facto `reasoning_content` delta
@@ -370,7 +419,7 @@ impl ChunkRenderer {
                 // the "responds nothing and stalls" symptom. Parsers that
                 // don't know the field simply ignore it, but bytes still flow.
                 self.role_prelude(&mut out);
-                out.push(self.chunk(json!({"reasoning_content": text}), None));
+                out.push(self.chunk(&StreamDelta::ReasoningContent(&text), None));
             }
             // Claude 5 classifiers read a prior turn without its signed thinking
             // as reasoning dumped into text (`reasoning_extraction` refusal), so
@@ -380,7 +429,7 @@ impl ChunkRenderer {
             CodexEvent::ReasoningSignature(signature) => {
                 self.role_prelude(&mut out);
                 out.push(self.chunk(
-                    json!({"reasoning_details": [signed_reasoning_detail(&signature)]}),
+                    &json!({"reasoning_details": [signed_reasoning_detail(&signature)]}),
                     None,
                 ));
             }
@@ -395,7 +444,7 @@ impl ChunkRenderer {
                 self.saw_tool_call = true;
                 let index = self.slot(output_index);
                 out.push(self.chunk(
-                    json!({"tool_calls": [{
+                    &json!({"tool_calls": [{
                         "index": index,
                         "id": call_id,
                         "type": "function",
@@ -410,13 +459,11 @@ impl ChunkRenderer {
             } => {
                 self.role_prelude(&mut out);
                 let index = self.slot(output_index);
-                out.push(self.chunk(
-                    json!({"tool_calls": [{
-                        "index": index,
-                        "function": {"arguments": delta},
-                    }]}),
-                    None,
-                ));
+                let call = ToolArgsChunk {
+                    index,
+                    function: ToolArgsFunction { arguments: &delta },
+                };
+                out.push(self.chunk(&StreamDelta::ToolCalls([call]), None));
             }
             CodexEvent::OutputLimitReached => self.output_limit_reached = true,
             CodexEvent::ContentFilterReached => self.content_filter_reached = true,
@@ -430,7 +477,7 @@ impl ChunkRenderer {
                     None if self.saw_tool_call => "tool_calls",
                     None => "stop",
                 };
-                out.push(self.chunk(json!({}), Some(reason)));
+                out.push(self.chunk(&json!({}), Some(reason)));
                 if self.include_usage {
                     let usage = usage.as_ref().map(usage_value).unwrap_or(Value::Null);
                     out.push(frame(&json!({
@@ -789,6 +836,75 @@ mod openai_stream_tests {
                 value
             );
         }
+    }
+
+    /// A chunk frame built the plain way, from one `Value`.
+    fn dom_chunk(id: &str, model: &str, delta: Value, finish: Option<&str>) -> Bytes {
+        frame(&json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "created": 7,
+            "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }))
+    }
+
+    #[test]
+    fn slab_frames_are_byte_equal_to_dom_frames() {
+        let model = "vendor/\"m\"\\{}}";
+        let long = "x".repeat(3 * CHUNK_SLAB_BYTES);
+        let texts = [
+            "",
+            "plain",
+            "한국어 é 👩‍👩‍👧‍👦 🚀",
+            "\"quoted\" \\ / \n\r\t\u{8}\u{c}\u{0}\u{1f}\u{7f}\u{2028}",
+            "}]}",
+            long.as_str(),
+        ];
+        let mut r = ChunkRenderer::new(model.into(), 7, false);
+        let mut got = r.open();
+        let mut want = vec![dom_chunk(
+            "chatcmpl-7",
+            model,
+            json!({"role": "assistant", "content": ""}),
+            None,
+        )];
+        for response_id in ["", "msg_\"1}", "msg_2"] {
+            let id = match response_id {
+                "" => "chatcmpl-7".to_string(),
+                named => format!("chatcmpl-{named}"),
+            };
+            got.extend(r.render(CodexEvent::Created {
+                response_id: response_id.into(),
+            }));
+            for text in texts {
+                got.extend(r.render(CodexEvent::TextDelta(text.into())));
+                want.push(dom_chunk(&id, model, json!({"content": text}), None));
+                got.extend(r.render(CodexEvent::ReasoningDelta(text.into())));
+                want.push(dom_chunk(
+                    &id,
+                    model,
+                    json!({"reasoning_content": text}),
+                    None,
+                ));
+                got.extend(r.render(CodexEvent::ToolArgsDelta {
+                    output_index: 9,
+                    delta: text.into(),
+                }));
+                want.push(dom_chunk(
+                    &id,
+                    model,
+                    json!({"tool_calls": [{"index": 0, "function": {"arguments": text}}]}),
+                    None,
+                ));
+            }
+        }
+        got.extend(r.render(CodexEvent::Completed { usage: None }));
+        want.push(dom_chunk("chatcmpl-msg_2", model, json!({}), Some("stop")));
+        want.push(Bytes::from_static(DONE_FRAME));
+        // Every frame is compared after all were cut, so a slab reused under a
+        // live frame would show up here.
+        assert_eq!(got, want);
     }
 
     fn payloads(frames: Vec<Bytes>) -> Vec<Value> {
